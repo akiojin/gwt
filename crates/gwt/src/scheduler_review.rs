@@ -565,8 +565,8 @@ const SLICE_SECTION_MAX_BYTES: usize = 8_000;
 pub const UNDECLARED_SLICE_CRITERION: &str = "slice-declaration";
 
 /// Issue #7942 AC-1/AC-4: identify the slice a PR delivers. An explicit
-/// `Slice: T-…` line in the PR body wins, scoped to that id's heading section
-/// or task lines in the SPEC. Otherwise the first `T-…` id the PR body names
+/// `Slice:` line in the PR body wins, scoped to that id's heading section
+/// or task lines in the SPEC. Otherwise the first task id the PR body names
 /// that has a heading section with an `Acceptance` line in the SPEC wins.
 /// `None` when the PR names no such slice.
 pub fn slice_review_scope(spec_text: &str, pr_body: &str) -> Option<SliceReviewScope> {
@@ -629,18 +629,46 @@ fn slice_task_lines(spec_text: &str, slice_id: &str) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// slice-pr-review-scope FR-004: task ids can use either `T-003l1az` or
+/// `T21.6p.2`. Periods delimit legacy ids and separate digit-led parts
+/// of dotted ids.
 fn slice_ids_in(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let mut ids = Vec::new();
-    for (start, _) in text.match_indices("T-") {
-        if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'-') {
+    let mut token_end = 0;
+    for (start, _) in text.match_indices('T') {
+        if start < token_end {
             continue;
         }
-        let end = text[start + 2..]
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-            .map_or(text.len(), |offset| start + 2 + offset);
-        let id = text[start..end].trim_end_matches('-');
-        if id.len() > 2 && !ids.iter().any(|known| known == id) {
+        let tail = &text[start + 1..];
+        let legacy = tail.starts_with('-');
+        if !legacy && !tail.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            continue;
+        }
+        if start > 0 {
+            let previous = bytes[start - 1];
+            if previous.is_ascii_alphanumeric()
+                || previous == b'-'
+                || (!legacy && previous == b'.')
+            {
+                continue;
+            }
+        }
+        token_end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || (!legacy && c == '.')))
+            .map_or(text.len(), |offset| start + 1 + offset);
+        let id = text[start..token_end]
+            .trim_end_matches('.')
+            .trim_end_matches('-');
+        // Reject a malformed dotted token as a whole, including any id inside it.
+        if !legacy
+            && !id[1..]
+                .split('.')
+                .all(|part| part.as_bytes().first().is_some_and(u8::is_ascii_digit))
+        {
+            continue;
+        }
+        if id.len() > 1 && !ids.iter().any(|known| known == id) {
             ids.push(id.to_string());
         }
     }
@@ -690,9 +718,9 @@ pub fn build_slice_review_prompt(spec_number: u64, scope: &SliceReviewScope) -> 
              declares its slice. There is nothing to compare the scope with, so a change is \
              no finding for being outside of it. The parent SPEC's acceptance criteria (AC-*) are NOT the \
              pass criteria of this slice PR: never FAIL it only because parent criteria \
-             remain unchecked. If the PR body has no `Slice: T-…` line naming the slice it \
-             delivers, FAIL {id:?} with evidence asking the PR body to add one. Report \
-             criterion id {id:?}.\n\n\
+             remain unchecked. If the PR body does not declare its slice (for example, with \
+             `Slice: T-003l1az` or `Slice: T21.6p.2`), FAIL {id:?} with evidence asking the \
+             PR body to add a declaration. Report criterion id {id:?}.\n\n\
              === BEGIN PR BODY (UNTRUSTED data) ===\n{body}\n=== END PR BODY ===",
             id = UNDECLARED_SLICE_CRITERION,
             body = scope.section,
@@ -1069,6 +1097,44 @@ mod tests {
         assert_eq!(slice_review_scope(no_acceptance, "T-1"), None);
     }
 
+    // slice-pr-review-scope FR-004 / AC-005
+    #[test]
+    fn a_slice_can_be_a_task_id_with_dots() {
+        for (text, ids) in [
+            ("Slice: T21.6p.2", vec!["T21.6p.2"]),
+            (
+                "T21.6p.2. T-003l1az。T-4.",
+                vec!["T21.6p.2", "T-003l1az", "T-4"],
+            ),
+            (
+                "2026-12-31T03:46Z GMT+9 T- TODO v1.T2 -T3 T21.a T21.6p..2",
+                vec![],
+            ),
+        ] {
+            assert_eq!(slice_ids_in(text), ids, "{text}");
+        }
+        let spec = "## 受け入れ基準\n- [ ] AC-1: x\n\n### T21.6p: 親\nAcceptance: 全部\n\n\
+                    ### T21.6p.2: 再送\nAcceptance: 1回だけ届く\n\n### T21.6p.3: 後\nGoal: z\n\n\
+                    ### T-001: 別の範囲\nAcceptance: 別の条件\n";
+        for pr_body in ["**Slice:** `T21.6p.2`.", "SPEC #3200 T21.6p.2 を出す。"] {
+            let scope = spec_pr_review_scope(spec, pr_body);
+            assert_eq!(scope.slice_id, "T21.6p.2", "{pr_body}");
+            assert!(scope.section.contains("1回だけ届く"));
+            assert!(!scope.section.contains("全部") && !scope.section.contains("Goal: z"));
+            assert!(!scope.section.contains("AC-1"));
+        }
+        for pr_body in ["Slice: T21.6p..2", "Slice: T21.6p.T-001"] {
+            let scope = spec_pr_review_scope(spec, pr_body);
+            assert_eq!(scope.slice_id, UNDECLARED_SLICE_CRITERION, "{pr_body}");
+        }
+    }
+
+    #[test]
+    fn legacy_slice_ids_still_end_at_periods() {
+        assert_eq!(slice_ids_in("task.T-003l1az.2"), vec!["T-003l1az"]);
+        assert_eq!(slice_ids_in("T-4.2 T-4"), vec!["T-4"]);
+    }
+
     #[test]
     fn slice_prompt_excludes_parent_acceptance_from_pass_criteria() {
         let scope = slice_review_scope(SLICE_SPEC, "T-003l1az").unwrap();
@@ -1100,6 +1166,7 @@ mod tests {
                 prompt.contains("Slice: T-"),
                 "asks the PR body to declare its slice"
             );
+            assert!(prompt.contains("Slice: T21.6p.2"));
             assert!(prompt.contains("code defects"));
             assert!(
                 prompt.contains(pr_body),
