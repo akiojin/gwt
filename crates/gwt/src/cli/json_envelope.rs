@@ -3108,6 +3108,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 record: Box::new(super::pm::turn::parse(params)?),
             })
         }
+        "pm.round" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            CliCommand::Pm(crate::cli::pm::PmCommand::Round {
+                round: super::pm::round::parse(params)?,
+            })
+        }
         "pm.planning_task.create" => {
             params.keys().for_each(|key| param_audit::note(key));
             CliCommand::Pm(crate::cli::pm::PmCommand::PlanningTaskCreate {

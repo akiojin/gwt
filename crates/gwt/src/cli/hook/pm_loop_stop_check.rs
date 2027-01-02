@@ -550,8 +550,8 @@ fn round_rules(worktree: &Path, input: &str, session: Option<&str>) -> Option<St
     if prompt_text(input).contains(pm_registry::PM_AGAIN_WAKE_INSTRUCTION) {
         now.push(
             "The monitor snapshot is unchanged since the previous round: do not spend live GitHub \
-             reads on it (no `pr.list refresh:true`, no `issue.view refresh:true`); reuse the \
-             cached inventory, finish the Concern and request-task duties, and end the round \
+             reads on it (no `pr.list refresh:true`, no `issue.view refresh:true`); read \
+             `pm.round`, finish the Concern and request-task duties, and end the round \
              unless the stalled-item inventory or saved requests name an action.",
         );
     }
@@ -570,27 +570,25 @@ fn rules_in_full() -> String {
     format!(
         "Resident PM loop: run this one round, then stop; gwt wakes you for the next one. \
          {execution_clause} \
-         If a background task is unavailable or the subscribe fails (e.g. no daemon endpoint), \
-         skip it and continue the same cycle in degraded polling mode instead of treating it as a \
-         failure (FR-109). Either way, use the `issue.monitor.status` snapshot: triage new issues, \
-         re-evaluate order, and check the \
-         running agents' `last_activity_at`. Inventory open PRs with `pr.list` and act on each \
-         row's `lifecycle` and `default_action`; a row with `default_action_executable` false \
+         Read `pm.round` once (`full:true` when you need everything again). It holds what differs \
+         since your last round, names the parts that are `unchanged` or `empty`, and the ones it \
+         `could_not_read`: those are unknown, not empty. Triage new issues and re-evaluate order. \
+         For each row of `pull_requests` act on its `lifecycle` and `default_action`; a row with `default_action_executable` false \
          follows its `fallback` (triage → rerun a flake → fresh-launch a regression → escalate); \
          stale (no update for `stale_after_hours`), SUPERSEDED, owner-Issue-closed, and \
          `escalation_due` rows are digest escalations — never auto-close them. \
          Triage every CI-RED, CONFLICTED, READY_TO_PROMOTE, or `escalation_due` open PR; \
          advance one or escalate with the reason. A READY_TO_PROMOTE \
          row is advanced by running `pr.ready` on it, with no user confirmation. \
-         {assignment_clause} {request_task_clause} Run `concern.list`, execute the stored measurement for every `open` and `fix_landed` \
-         Concern, and submit its structured result and owner progress with `concern.measure`. \
+         {assignment_clause} {request_task_clause} Execute the stored measurement for every row of `concerns`, \
+         that is every `open` and `fix_landed` Concern, and submit its structured result and owner progress with `concern.measure`. \
          Build a stalled-item inventory covering `needs_human`, decision waits, ownerless PRs, \
          red or escalation-due PRs, and quiet agents; advance at least one item with a concrete \
          action or user handoff. \
          Separate an orphan from an idle agent before touching either, because the remedies are \
-         opposite. An orphan is a window the Monitor no longer tracks: find it by comparing \
-         `active_session_count` against `gui_status.active_count` and the rows `pane.list` \
-         returns, since no other snapshot reports one — only that gap does. An orphan keeps \
+         opposite. An orphan is a window the Monitor no longer tracks: `scheduler.session_gap` \
+         of `pm.round` names more sessions than are tracked, and the rows of `pane.list` then show \
+         which; no other snapshot reports one. An orphan keeps \
          burning a provider session and can crowd the launch path, so close it with `pane.close`; \
          when a row still claims a window that is gone, release the slot with \
          `issue.monitor.stop` (it needs `reason`; `pane.close` alone leaves the row holding the \
@@ -618,7 +616,7 @@ fn rules_in_full() -> String {
          If nothing is actionable after request-task reconciliation, stop.",
         steering_clause = pm_registry::PM_STEERING_CLAUSE,
         execution_clause = pm_registry::PM_GWTD_EXECUTION_CLAUSE,
-        request_task_clause = pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE,
+        request_task_clause = pm_registry::PM_ROUND_REQUESTS_CLAUSE,
         assignment_clause = pm_registry::PM_ASSIGNMENT_WAKE_CLAUSE,
         clause = pm_registry::PM_CYCLE_REPORTING_CLAUSE,
     )
@@ -632,7 +630,7 @@ fn rules_by_name() -> String {
          conversation, then stop. They still hold, all of them. If you no longer see them, read \
          `references/resident-loop.md`, `references/pr-inventory.md` and \
          `references/agent-supervision.md` of the `gwt-pm` skill before you act. \
-         {assignment_clause} Run `concern.list` and measure with `concern.measure`. Never close \
+         {assignment_clause} Measure each of its `concerns` with `concern.measure`. Never close \
          an idle agent on the count alone, and never auto-close a PR.",
         assignment_clause = pm_registry::PM_ASSIGNMENT_WAKE_CLAUSE,
     )
@@ -1242,15 +1240,13 @@ mod tests {
         let _guard = set_fixture_gwt_home(&home);
         let reason = round(&worktree);
         assert_eq!(
-            reason.matches("`daemon.subscribe`").count(),
-            1,
-            "the shared clause must be the single subscribe command authority; got: {reason}"
+            reason.matches("daemon.subscribe").count(),
+            0,
+            "gwt wakes the PM for a change, and the next round names it; got: {reason}"
         );
-        assert!(reason.contains("`params.timeout_seconds:5`"), "{reason}");
-        assert!(!reason.contains("`params.timeout_seconds:60`"), "{reason}");
-        assert!(reason.contains("background task"));
-        assert!(reason.contains("do not wait for it"));
-        assert!(reason.contains("immediately reconcile a fresh `issue.monitor.status` snapshot"));
+        assert!(reason.contains("subscribe to nothing"), "{reason}");
+        assert!(reason.contains("write no script around gwtd"), "{reason}");
+        assert!(reason.contains("those are unknown, not empty"), "{reason}");
     }
 
     /// common-pm-per-terminal FR-036: the rules go into a conversation once.
@@ -1308,7 +1304,7 @@ mod tests {
 
         let reason = round(&worktree);
         assert!(
-            reason.contains("pm.request_tasks.read"),
+            reason.contains("Its `requests`"),
             "a round must reconcile saved requests: {reason}"
         );
         assert!(
@@ -1328,7 +1324,7 @@ mod tests {
             "the round must not carry its own report wording; got: {reason}"
         );
         assert!(
-            reason.contains("issue.monitor.status"),
+            reason.contains("`pm.round`"),
             "FR-3: the cycle itself is still driven in full; got: {reason}"
         );
         assert!(
@@ -1336,7 +1332,7 @@ mod tests {
             "the round must carry the canonical gwtd execution-isolation clause verbatim; got: {reason}"
         );
         assert!(
-            reason.contains("`pr.list`"),
+            reason.contains("`pull_requests`"),
             "Issue #3781: the round must inventory open PRs; got: {reason}"
         );
         assert!(
@@ -1370,7 +1366,7 @@ mod tests {
             // through the ruling channels before the no-change judgment.
             "Steer every running launch before you judge the cycle unchanged",
             "For each unconfirmed ruling from the previous cycle, check whether the target pane resumed",
-            "more than twice the monitor scan interval",
+            "`quiet_since`",
             "drifting outside its owner Issue's scope",
             "waiting for its next action",
             "`board.post` with a mention or `pm.message.send`",
@@ -1383,7 +1379,7 @@ mod tests {
             // other half: a tracked agent that went quiet stated a reason,
             // and closing it on the count discards work that then restarts.
             "Separate an orphan from an idle agent before touching either",
-            "comparing `active_session_count` against `gui_status.active_count`",
+            "`scheduler.session_gap` of `pm.round` names more sessions than are tracked",
             "keeps burning a provider session",
             "close it with `pane.close`",
             "release the slot with `issue.monitor.stop`",

@@ -2615,8 +2615,7 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
 - Run only short read-only gwtd operations directly. Set the execution
   tool's outer wall-clock deadline to 5 seconds or less; an operation's
   internal timeout does not replace the outer wall-clock deadline of 5 seconds.
-- Treat every `daemon.subscribe`, batch mutations, repeated `pane.read`, and
-  any operation that has already reached the deadline as long-running or
+- Treat batch mutations, repeated `pane.read`, and any operation that has already reached the deadline as long-running or
   hang-risk work. Delegate it to a
   background job or exactly one in-session sub-agent. A background job owns one
   bounded operation; it does not start another daemon process.
@@ -2642,7 +2641,7 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   code and must not run `workspace.*`, `build.*`, `execution.*`, `verify.*`, or
   `pr.*` with the root PM session's lifecycle authority.
 - If the harness offers neither background jobs nor sub-agents, skip the long
-  operation and continue the cycle with bounded snapshot polling. Never turn it
+  operation and continue the cycle with what the round told you. Never turn it
   into a foreground wait.
 
 ## Resident loop (unattended)
@@ -2676,20 +2675,26 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   work away. Afterwards have the Issues you stopped go on. Do not tell the
   user to update by hand while `update.settings.status` shows
   `auto_apply_updates_effective` true.
-- Launch one bounded subscribe as a background task: `daemon.subscribe` on the
-  `issue_monitor`, `errors` (and optionally `board`) channels with
-  `params.timeout_seconds:5`; keep the `params.timeout_seconds` field
-  independent of the loop interval, which is a scheduling cadence and never an
-  operation budget.
-  Do not await or synchronously poll it; immediately continue the same cycle
-  with a fresh `scheduler.status` snapshot. The broadcast ring is lossy,
-  so the snapshot is the truth, and nothing the subscribe missed is lost —
-  the next cycle's snapshot still carries it. Act on the differences: triage
-  newly arrived issues, re-evaluate order, and issue launch instructions.
-  When subscribe uses a sub-agent, apply the shared
-  [auxiliary-agent budget](runtime-isolation.md#auxiliary-agents);
-  defer it while that slot is occupied, and continue
-  snapshot reconciliation instead.
+- Read the round with one call, `pm.round`:
+
+      {"schema_version":1,"operation":"pm.round","params":{}}
+
+  It reads `pm.status`, `scheduler.status`, `pane.health`, the Board,
+  `decision.list`, `errors.list`, `concern.list`, `pm.request_tasks.read` and
+  `pr.list` for you, and names what needs a look. From the second call of a
+  conversation on it names only what differs since the last round: `changed`
+  rows, and `gone` ones by their number. `unchanged` lists the parts that
+  stayed the same, and `empty` the ones with nothing to do in them. A part in `could_not_read` is unknown, not empty: read its own
+  operation once. `full:true` gives everything again. Give this one call an
+  outer deadline of 60 seconds; it may ask GitHub for the pull requests.
+- The sections of this guidance name the single operations. In a round you have
+  their answers already, so call one only for a detail that the round left out,
+  and fresh before a change that needs its token or revision.
+- Never write a script around gwtd to pick fields, compare rounds or chain
+  reads. gwt does that; if something you need is missing, file it as feedback.
+- Subscribe to nothing. gwt wakes you when something changed, and what you
+  missed stands in the next round. Act on the differences: triage newly arrived
+  issues, re-evaluate order, and issue launch instructions.
 <!-- gwt only -->
 - In `akiojin/gwt`, inspect retained external-feedback exclusions and fixed
   `gwt-feedback-triage` / `gwt-feedback-evidence` updates through existing
@@ -2704,25 +2709,18 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   reviewed updates and pending owner decisions in PM scratch notes so later
   edits receive triage without repeating a settled decision or creating owners.
 <!-- /gwt only -->
-- Every cycle, call `errors.list` with `params.since` set to the timestamp
-  of the last successful check. Triage every new launch failure, hook
-  failure, operation refusal, and daemon fault. Do not rely on
-  `last_error` or GUI toasts; those surfaces drop earlier errors. Keep
-  the last-check timestamp in your session notes.
+- `errors` of the round holds what `errors.list` recorded since the last round;
+  gwt keeps the time. Triage every new launch failure, hook failure, operation
+  refusal, and daemon fault. Do not rely on `last_error` or GUI toasts; those
+  surfaces drop earlier errors.
 - Once an hour, not every cycle, read `pm.team_work` and act on the offers in
   it
   ([Work on other machines and with other people](people-and-machines.md#work-on-other-machines-and-with-other-people)).
 - At the first cycle of a residency and at least once every 24 hours, run
   the [Performance budget review](concerns-and-budgets.md#performance-budget-review). It is a standing duty like the
   error check, on a slower cadence.
-- If the subscribe fails (for example `no daemon registered` — a known
-  endpoint-registration gap), do not treat the cycle as failed and do
-  not stop early: fall back to polling in the same cycle. Read the
-  fresh `scheduler.status` snapshot directly, complete the same
-  reconcile contract, and note in your digest that push subscription is
-  degraded (FR-109). Subscribe failures are never a reason to park.
 - Every cycle, check `saved_config.enabled` and `saved_config.autonomous_mode`
-  in fresh `scheduler.status`. If a disabled setting blocks intended
+  in `scheduler` of the round. If a disabled setting blocks intended
   unattended work, use `scheduler.config.set` under the existing
   registered-PM authority and `expected_config_token` rules, then read back
   status before attempting a launch. Respect an explicit instruction to keep
@@ -2760,12 +2758,12 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   or spawn an agent yourself. A missing profile that still blocks intended work
   is an obstacle to resolve, not a no-change success or proof of launch.
 - Explicit Board read receipts are separate from automatic reminder injection.
-  Every cycle, read the Board bodies with this operation before making a
-  lifecycle decision:
+  `pm.round` reads the whole Board for you and shows the new bodies whole. Away
+  from a round, read them with this operation before a lifecycle decision:
 
       {"schema_version":1,"operation":"board.show","params":{"all":true}}
 
-  Only entries returned by the operation are acknowledged for your Session;
+  Only entries read that way are acknowledged for your Session;
   a limited or filtered read cannot acknowledge omitted entries. Stop refuses
   unread `blocked` or `handoff` entries. Read the named entries, then continue.
   Before `pane.close` or `scheduler.stop`, read recent target-owner Board
@@ -3648,13 +3646,13 @@ and urgency.
   [planning task](intake-and-priority.md#planning-tasks), which the user can see and
   which goes on when your session ends.
 - At most one auxiliary sub-agent may run per PM session. Count every one,
-  a delegated `daemon.subscribe` included, against this same limit. Nested delegation must not bypass this shared limit.
+  a delegated long operation included, against this same limit. Nested delegation must not bypass this shared limit.
 - Known exhausted harness capacity defers new delegation. Unknown harness
   capacity permits one native admission attempt only when your auxiliary slot
   is free; if admission is refused, leave the packet queued without an immediate
   retry loop. Harness limits always take precedence over this budget.
 - Without terminal completion evidence, keep the auxiliary slot occupied.
-  When the task finishes, serve what waits for the slot before starting another subscriber.
+  When the task finishes, serve what waits for the slot before you delegate again.
   While delegation is deferred, continue lightweight snapshot reconciliation
   and respond to the user; do not wait on the task in the foreground.
 
@@ -4551,18 +4549,14 @@ mod tests {
             "`scheduler.config.set`",
             "registered PM for this repository may turn",
             "Other JSON callers may only turn",
-            // FR-012/FR-025: bounded subscribe + snapshot reconciliation.
-            "`daemon.subscribe`",
-            "`params.timeout_seconds`",
-            "the snapshot is the truth",
+            // FR-230: one read of a round, and no subscription beside it.
+            "`pm.round`",
+            "Subscribe to nothing",
             "`errors.list`",
             "`errors`",
             "Do not rely on",
             "`last_error`",
-            // FR-109: subscribe failure degrades to same-cycle polling.
-            "fall back to polling in the same cycle",
-            "degraded (FR-109)",
-            "never a reason to park",
+            "is unknown, not empty",
             // FR-111: PM-privileged pane message delivery with receipts.
             "`pm.message.send`",
             "receipt log",
@@ -5120,7 +5114,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_auxiliary_budget_is_shared_by_intake_and_subscribe() {
+    fn generated_auxiliary_budget_is_shared_by_every_delegation() {
         let dir = TempDir::new().unwrap();
         generate_pm_guidance(dir.path()).unwrap();
         for provider in [".claude", ".codex"] {
@@ -5130,13 +5124,13 @@ mod tests {
             );
             for required in [
                 "At most one auxiliary sub-agent may run per PM session",
-                "Count every one, a delegated `daemon.subscribe` included",
+                "Count every one, a delegated long operation included",
                 "Nested delegation must not bypass this shared limit",
                 "Known exhausted harness capacity defers new delegation",
                 "Unknown harness capacity permits one native admission attempt",
                 "leave the packet queued without an immediate retry loop",
                 "Without terminal completion evidence, keep the auxiliary slot occupied",
-                "serve what waits for the slot before starting another subscriber",
+                "serve what waits for the slot before you delegate again",
                 "continue lightweight snapshot reconciliation",
                 "must not modify production code or spawn implementation agents",
             ] {
@@ -5145,15 +5139,11 @@ mod tests {
                     "{provider}: missing {required}"
                 );
             }
-            for name in ["runtime-isolation.md", "resident-loop.md"] {
-                let reference = std::fs::read_to_string(references.join(name)).unwrap();
-                assert!(
-                    reference.contains(
-                        "[auxiliary-agent budget](runtime-isolation.md#auxiliary-agents)"
-                    ),
-                    "{provider}/{name}: missing shared-budget reference"
-                );
-            }
+            assert!(
+                reporting
+                    .contains("[auxiliary-agent budget](runtime-isolation.md#auxiliary-agents)"),
+                "{provider}: missing shared-budget reference"
+            );
         }
     }
 
@@ -5529,7 +5519,6 @@ mod tests {
         for phrase in [
             "short read-only gwtd operations",
             "outer wall-clock deadline of 5 seconds",
-            "`daemon.subscribe`",
             "batch mutations",
             "repeated `pane.read`",
             "background job or exactly one in-session sub-agent",
@@ -5583,26 +5572,26 @@ mod tests {
         }
     }
 
-    /// Issue #3825 AC-1〜AC-3: the resident observer must never gate the same
-    /// cycle's authoritative snapshots or the conversation turn, and the
-    /// shortened wait must be paired with why no event is lost by it.
+    /// pm-agent FR-230: a round is one read. The PM neither subscribes nor
+    /// writes a script around gwtd to compare rounds.
     #[test]
-    fn contract_subscribes_in_background_then_immediately_reconciles() {
+    fn contract_reads_a_round_in_one_call() {
         let resident_loop = section("## Resident loop (unattended)");
 
         for phrase in [
-            "`params.timeout_seconds:5`",
-            "as a background task",
-            "Do not await or synchronously poll it",
-            "immediately continue the same cycle with a fresh `scheduler.status` snapshot",
-            "the snapshot is the truth",
-            "the next cycle's snapshot still carries it",
+            "\"operation\":\"pm.round\"",
+            "names only what differs since the last round",
+            "is unknown, not empty",
+            "Never write a script around gwtd",
+            "Subscribe to nothing",
+            "what you missed stands in the next round",
         ] {
             assert!(
                 resident_loop.contains(phrase),
-                "nonblocking resident-loop contract is missing: {phrase}"
+                "the contract of a round is missing: {phrase}"
             );
         }
+        assert!(!resident_loop.contains("daemon.subscribe"));
     }
 
     /// Issue #3781 AC-1/AC-3: PR lifecycle is a standing PM duty, not a

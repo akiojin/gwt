@@ -899,7 +899,7 @@ fn pm_wake_targets_only_the_registered_pm_pane_on_new_needs_human() {
         "the wake reaches the registered PM pane and nothing else"
     );
     assert!(
-        decision.prompt.contains("issue.monitor.status"),
+        decision.prompt.contains("`pm.round`"),
         "the prompt instructs one reconcile cycle: {}",
         decision.prompt
     );
@@ -1576,7 +1576,7 @@ fn periodic_wake_rearms_a_quiet_pm_with_standing_work() {
         .pm_periodic_wake_decision_at(&repo, "2026-08-10T01:00:00Z")
         .expect("standing work must periodically wake a quiet PM");
     assert_eq!(decision.window_id, pm_window_id);
-    assert!(decision.prompt.contains("issue.monitor.status"));
+    assert!(decision.prompt.contains("`pm.round`"));
     assert!(decision.prompt.ends_with('\r'));
 
     let rearmed = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("state");
@@ -2030,7 +2030,7 @@ fn task_aware_delta_wake_fits_pty_queue_with_maximum_issue_numbers() {
     let wake = runtime
         .pm_wake_decision_at(&repo, &inbox, "2026-08-17T01:01:00Z")
         .expect("new failures wake the PM");
-    assert!(wake.prompt.contains("pm.request_tasks.read"));
+    assert!(wake.prompt.contains(gwt::pm_registry::PM_ROUND_REQUESTS_CLAUSE));
     assert!(wake.prompt.len() < 1024, "{} bytes", wake.prompt.len());
 }
 
@@ -2071,7 +2071,7 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
         .expect("a fresh signal must wake the quiet PM");
     assert_wake_prompt_reports_only_on_change(&delta.prompt, "the delta wake prompt");
     assert!(
-        delta.prompt.contains("pm.request_tasks.read"),
+        delta.prompt.contains(gwt::pm_registry::PM_ROUND_REQUESTS_CLAUSE),
         "a delta wake must direct the PM to reconcile saved requests"
     );
     assert!(delta.prompt.contains("absent or unreadable is unresolved"));
@@ -2083,7 +2083,7 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
         .expect("standing work must periodically wake a quiet PM");
     assert_wake_prompt_reports_only_on_change(&periodic.prompt, "the periodic wake prompt");
     assert!(
-        periodic.prompt.contains("pm.request_tasks.read"),
+        periodic.prompt.contains(gwt::pm_registry::PM_ROUND_REQUESTS_CLAUSE),
         "a periodic wake must direct the PM to reconcile saved requests"
     );
     assert!(periodic
