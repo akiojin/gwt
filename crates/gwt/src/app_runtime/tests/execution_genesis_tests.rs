@@ -398,33 +398,36 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
     assert!(review_session().is_none());
     assert_eq!(folders(), folders_before);
     write_machine_budget(2);
-    // #9836: a record that the start rests on changes all the while, so the
-    // start is refused. Again nothing is made.
-    let policy = gwt::machine_agent_settings::path();
-    let begun = std::sync::Barrier::new(2);
-    let refused = std::thread::scope(|scope| {
-        // Dropped also when the launch panics, which ends the changes.
-        let (launching, launched) = std::sync::mpsc::channel::<()>();
-        let (policy, begun) = (&policy, &begun);
-        scope.spawn(move || {
-            let file = fs::File::options().write(true).open(policy).unwrap();
-            let start = std::time::SystemTime::now();
-            begun.wait();
-            for change in 1.. {
-                if launched.try_recv() == Err(std::sync::mpsc::TryRecvError::Disconnected) {
-                    break;
-                }
-                file.set_modified(start + Duration::from_millis(change))
-                    .unwrap();
-            }
-        });
-        begun.wait();
-        let refused = launch_review(held_id.clone(), "review-records-changed");
-        drop(launching);
-        refused
+    // scheduler AC-079: a record that the start rests on changes after it was
+    // read and before it is checked again, so the start is refused. Again
+    // nothing is made.
+    let refused = owner_fixture_block_on(async {
+        let checkpoint = owner
+            .pause_next_agent_launch_at(
+                gwt::project_runtime::test_support::OwnerLaunchStage::SchedulerAdmissionPrepared,
+            )
+            .await
+            .unwrap();
+        let client = owner.client();
+        let request = review_command(held_id.clone(), "review-records-changed");
+        let launch = tokio::spawn(async move { client.command(request).await });
+        // test-hygiene: allow-wall-clock-deadline Hang guard for the real owner admission checkpoint.
+        tokio::time::timeout(Duration::from_secs(30), checkpoint.wait())
+            .await
+            .unwrap();
+        let policy = fs::File::options()
+            .write(true)
+            .open(gwt::machine_agent_settings::path())
+            .unwrap();
+        let prepared_at = policy.metadata().unwrap().modified().unwrap();
+        policy
+            .set_modified(prepared_at + Duration::from_secs(2))
+            .unwrap();
+        checkpoint.release();
+        launch.await.unwrap().unwrap()
     });
     assert_held(
-        refused.unwrap(),
+        refused,
         gwt::project_runtime::installation::SCHEDULER_SPAWN_ADMISSION_STALE,
     );
     assert!(review_session().is_none());

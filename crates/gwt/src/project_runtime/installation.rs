@@ -3583,6 +3583,8 @@ pub(crate) struct OwnerAgentAdmissionInput<'a> {
     pub window_id: &'a str,
     pub materializer_id: &'a str,
     pub load_host_project_roots: &'a dyn Fn() -> Result<Vec<PathBuf>, String>,
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    pub after_scheduler_admission: Option<&'a dyn Fn()>,
     pub snapshot: crate::SchedulerWindowSnapshot,
     pub snapshot_tabs: std::collections::BTreeSet<String>,
     pub runtime_handles:
@@ -3844,6 +3846,10 @@ pub(crate) fn prepare_owner_agent_admission(
     let mut saved_switch_source = None;
     if let Some(issue_number) = scheduler_issue_number {
         let prepared = prepared.as_mut().expect("Monitor admission");
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        if let Some(after_scheduler_admission) = input.after_scheduler_admission {
+            after_scheduler_admission();
+        }
         prepared.revalidate_if_needed(&SchedulerSpawnAdmissionInput {
             project_root: input.project_root.into(),
             host_project_roots,
@@ -5816,6 +5822,7 @@ mod owner_admission_tests {
                     window_id: "pane",
                     materializer_id: "test",
                     load_host_project_roots: &roots,
+                    after_scheduler_admission: None,
                     snapshot: crate::SchedulerWindowSnapshot {
                         project_tab_id: "tab".into(),
                         observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -5962,6 +5969,7 @@ mod owner_admission_tests {
                     window_id: "pane",
                     materializer_id: "test",
                     load_host_project_roots: &roots,
+                    after_scheduler_admission: None,
                     snapshot: crate::SchedulerWindowSnapshot {
                         project_tab_id: "tab".into(),
                         observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -6152,6 +6160,7 @@ mod owner_admission_tests {
             window_id: "pane",
             materializer_id: "test",
             load_host_project_roots: &roots,
+            after_scheduler_admission: None,
             snapshot: crate::SchedulerWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -6227,6 +6236,7 @@ mod owner_admission_tests {
             window_id: "pane",
             materializer_id: "test",
             load_host_project_roots: &roots,
+            after_scheduler_admission: None,
             snapshot: crate::SchedulerWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: now.to_rfc3339(),
@@ -6308,6 +6318,7 @@ mod owner_admission_tests {
             window_id: "pane",
             materializer_id: "test",
             load_host_project_roots: &roots,
+            after_scheduler_admission: None,
             snapshot: crate::SchedulerWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -6630,6 +6641,7 @@ mod owner_admission_tests {
             window_id: "restore",
             materializer_id: "test",
             load_host_project_roots: &roots,
+            after_scheduler_admission: None,
             snapshot: crate::SchedulerWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -6752,6 +6764,7 @@ mod owner_admission_tests {
                 window_id: "restore",
                 materializer_id: "test",
                 load_host_project_roots: &roots,
+                after_scheduler_admission: None,
                 snapshot: crate::SchedulerWindowSnapshot {
                     project_tab_id: "tab".into(),
                     observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -6994,6 +7007,7 @@ mod owner_admission_tests {
                     window_id: "tab::agent",
                     materializer_id: "gui",
                     load_host_project_roots: &|| Ok(vec![repo.clone()]),
+                    after_scheduler_admission: None,
                     snapshot: crate::SchedulerWindowSnapshot {
                         project_tab_id: "tab".into(),
                         observed_at: now,
