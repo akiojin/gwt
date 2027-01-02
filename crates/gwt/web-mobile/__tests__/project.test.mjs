@@ -457,7 +457,14 @@ test("one sign says that the PM is at work, however many messages wait, and only
   screen.receive(view({ ...quiet, working: true, messages: [...waiting, mine("Three", "arrived", "c")] }));
   assert.equal(signs(), 1);
   assert.equal(screen.log.querySelector(".dots"), node, "it goes on moving");
-  screen.receive(view({ ...quiet, working: true, messages: [mine("One", "read", "a")] }));
+  // Read, and no answer yet: a person took that for a message that was lost.
+  screen.receive(view({ ...quiet, working: true, messages: [mine("One", "read", "a"), mine("Two", "read", "b")] }));
+  assert.equal(signs(), 1);
+  assert.match(screen.thinking.querySelector("small").textContent, /It read your message and is at work\. The answer comes next\./);
+  screen.receive(view({ ...quiet, working: true, messages: [mine("One", "read", "a"), mine("Two", "arrived", "b")] }));
+  assert.match(screen.thinking.querySelector("small").textContent, /It reads your message next\./);
+  screen.receive(view({ ...quiet, working: true, messages: [] }));
+  assert.equal(screen.thinking.querySelector("small"), null);
   assert.match(screen.thinking.textContent, /The PM is thinking/);
   // The PM cannot answer: the reason stands there and nothing moves.
   for (const [pm, words] of [
