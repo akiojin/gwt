@@ -977,6 +977,8 @@ pub(super) fn run_with_data<E: CliEnv>(
             if let Ok(prefs) = crate::load_scheduler_prefs(&prefs) {
                 name_reviewed_merges(&mut read.items, &prefs);
             }
+            let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
+            ci_delivery::withhold_unproven_ready(&worktree, &mut read.items);
             render_pr_inventory(out, &read);
             0
         }
@@ -6782,14 +6784,28 @@ fn main() -> ExitCode {
         assert!(!out.contains("measured Chromium E2E"), "{out}");
     }
 
-    #[test]
-    fn registered_pm_readies_a_draft_using_the_producing_sessions_evidence() {
+    /// A Draft of `work/issue-42` whose producer verified its pushed head, seen
+    /// by the registered PM. The guards drop in reverse order of their making.
+    struct PmReadyFixture {
+        env: crate::cli::TestEnv,
+        pm_path: std::path::PathBuf,
+        record: crate::cli::verification_record::VerificationRunRecord,
+        producer: &'static str,
+        _pm: gwt_core::test_support::ScopedEnvOverride,
+        _producer: gwt_core::test_support::ScopedEnvOverride,
+        fixture: crate::cli::verification_record::tests::WorkEventGitFixture,
+        _home_guard: gwt_core::test_support::ScopedGwtHome,
+        _home: tempfile::TempDir,
+        _lock: gwt_core::test_support::EnvLockGuard,
+    }
+
+    fn pm_ready_fixture() -> PmReadyFixture {
         use crate::cli::verification_record as verification;
-        let _lock = crate::env_test_lock()
+        let lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = verification::tests::WorkEventGitFixture::tracked();
         let git = |args: &[&str]| {
             let output = gwt_core::process::hidden_command("git")
@@ -6815,7 +6831,7 @@ fn main() -> ExitCode {
         let identity = initialize_pr_generation_authority(&fixture.repo, producer);
         persist_pr_generation_session(&fixture.repo, producer, identity.clone());
         enable_autonomous_pr_session(&fixture.repo, producer);
-        let _producer =
+        let producer_guard =
             gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, producer);
         verification::save_plan(
             &fixture.repo,
@@ -6865,7 +6881,7 @@ fn main() -> ExitCode {
             },
         )
         .unwrap();
-        let _pm =
+        let pm_guard =
             gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, pm_id);
         let mut env = crate::cli::TestEnv::new(pm_path.clone());
         seed_prepared_completion_pr(
@@ -6885,6 +6901,159 @@ fn main() -> ExitCode {
                 comments: vec![],
             },
         );
+        PmReadyFixture {
+            env,
+            pm_path,
+            record,
+            producer,
+            _pm: pm_guard,
+            _producer: producer_guard,
+            fixture,
+            _home_guard: home_guard,
+            _home: home,
+            _lock: lock,
+        }
+    }
+
+    /// Issue #9983 (pr-lifecycle-monitoring AC-019): `pr.list` offers
+    /// `pr.ready` exactly when `pr.ready` accepts the same Draft. A Draft whose
+    /// producer is not proven is refused with the reason and the way back, and
+    /// nothing on GitHub changes.
+    #[test]
+    fn the_listed_promotion_and_the_pm_ready_gate_agree_on_the_producer() {
+        let ready = pm_ready_fixture();
+        let PmReadyFixture {
+            mut env,
+            record,
+            fixture,
+            ..
+        } = ready;
+        let verified = record.verified_head.clone().unwrap();
+        let verification_path = crate::cli::verification_record::state_path(&fixture.repo);
+        let listed = |env: &mut crate::cli::TestEnv, head_known: bool| {
+            let snapshot = &env.completion_prs[&7];
+            let mut item = seeded_inventory_item();
+            item.is_draft = true;
+            item.lifecycle = "READY_TO_PROMOTE".into();
+            item.default_action = "mark ready".into();
+            item.default_action_executable = true;
+            item.default_action_operation = Some("pr.ready".into());
+            item.blocker = None;
+            item.fallback = None;
+            item.body = snapshot.inventory.body.clone();
+            item.head_ref_name = snapshot.inventory.head_ref_name.clone();
+            item.head_sha = head_known.then(|| snapshot.head_sha.clone());
+            env.seed_pr_inventory(vec![item]);
+            let mut out = String::new();
+            let list = PrCommand::List {
+                stale_after_hours: None,
+                escalate_after_cycles: None,
+                refresh: false,
+                include: None,
+                force_reason: None,
+            };
+            assert_eq!(run(env, list, &mut out).unwrap(), 0, "{out}");
+            let payload: serde_json::Value = serde_json::from_str(&out).unwrap();
+            payload["pull_requests"][0].clone()
+        };
+
+        for (head, sha, blocker, told) in [
+            // The commit is the verified one: an equal tip proves no producer.
+            (
+                "claude/review-slice-scope",
+                verified.clone(),
+                "producer_unmanaged_head",
+                "managed Issue head",
+            ),
+            (
+                "work/issue-9999",
+                verified.clone(),
+                "producer_unknown",
+                "producing holder",
+            ),
+            (
+                "work/issue-42",
+                "a".repeat(40),
+                "producer_head_mismatch",
+                "complete pushed head",
+            ),
+        ] {
+            let snapshot = env.completion_prs.get_mut(&7).unwrap();
+            snapshot.inventory.head_ref_name = head.into();
+            snapshot.head_sha = sha;
+            let row = listed(&mut env, true);
+            assert_eq!(row["lifecycle"], "READY_TO_PROMOTE", "{row}");
+            assert_eq!(row["default_action_executable"], false, "{row}");
+            assert!(row["default_action_operation"].is_null(), "{row}");
+            assert_eq!(row["blocker"], blocker, "{row}");
+            let fallback = row["fallback"].as_str().unwrap();
+            assert!(fallback.contains(told), "{row}");
+            assert!(fallback.contains("owning Session"), "{row}");
+
+            let mut out = String::new();
+            assert_eq!(
+                run(&mut env, PrCommand::Ready { number: 7 }, &mut out).unwrap(),
+                2,
+                "{out}"
+            );
+            assert!(out.contains(fallback), "the same answer: {out}\n{row}");
+        }
+
+        let snapshot = env.completion_prs.get_mut(&7).unwrap();
+        snapshot.inventory.head_ref_name = "work/issue-42".into();
+        snapshot.head_sha = verified;
+        assert_eq!(
+            listed(&mut env, false)["blocker"],
+            "producer_unknown",
+            "a head the read did not return is unknown, not different"
+        );
+
+        let evidence = std::fs::read(&verification_path).unwrap();
+        let stored = crate::cli::verification_record::load(&fixture.repo)
+            .unwrap()
+            .unwrap();
+        let mut foreign = stored.clone();
+        foreign.verified_head = Some("b".repeat(40));
+        crate::cli::verification_record::save(&fixture.repo, &foreign).unwrap();
+        let row = listed(&mut env, true);
+        assert_eq!(row["blocker"], "producer_evidence_refused", "{row}");
+        let mut out = String::new();
+        assert_eq!(
+            run(&mut env, PrCommand::Ready { number: 7 }, &mut out).unwrap(),
+            2,
+            "{out}"
+        );
+        assert!(out.contains(row["fallback"].as_str().unwrap()), "{out}");
+        assert!(env.pr_ready_call_log.is_empty(), "no refusal reached GitHub");
+        assert!(env.pr_comments.is_empty(), "no refusal reached GitHub");
+
+        crate::cli::verification_record::save(&fixture.repo, &stored).unwrap();
+        assert_eq!(std::fs::read(&verification_path).unwrap(), evidence);
+        let row = listed(&mut env, true);
+        assert_eq!(row["default_action_executable"], true, "{row}");
+        assert_eq!(row["default_action_operation"], "pr.ready", "{row}");
+        assert!(row["blocker"].is_null(), "{row}");
+        let mut out = String::new();
+        assert_eq!(
+            run(&mut env, PrCommand::Ready { number: 7 }, &mut out).unwrap(),
+            0,
+            "{out}"
+        );
+        assert_eq!(env.pr_ready_call_log, vec![7]);
+    }
+
+    #[test]
+    fn registered_pm_readies_a_draft_using_the_producing_sessions_evidence() {
+        use crate::cli::verification_record as verification;
+        let ready = pm_ready_fixture();
+        let PmReadyFixture {
+            mut env,
+            pm_path,
+            record,
+            producer,
+            fixture,
+            ..
+        } = ready;
         let protected = [
             crate::cli::execution_state::state_path(&fixture.repo),
             verification::state_path(&fixture.repo),
