@@ -31,7 +31,9 @@ every code-changing push, run fresh `gwt-verify --mode pre-pr` and satisfy the
 automated Ready PR Gate and any explicitly requested human check. CI checks
 the pushed snapshot before merging.
 
-For a BEHIND PR, use JSON operation `pr.update_branch`. If the PM owns base
+Leave a BEHIND PR as it is when its `pr.list` row has
+`required_status_checks_strict: false` or a `default_action` that starts with
+`leave:`. Otherwise use JSON operation `pr.update_branch`. If the PM owns base
 synchronization, post the delivery handoff on the Board and let the PM perform
 it; do not race another updater. Resolve actual content conflicts through Fix.
 Do not require a Draft/Ready cycle or an unavailable merge operation merely
@@ -105,8 +107,9 @@ the existing Fix Implementation / Comment Response flow in `fix-flow.md` —
   post the reviewer summary (`pr.comment`).
 - `CONFLICT` -> fetch the base, merge it locally, resolve conflicts per
   fix-flow, verify, then push (never rebase).
-- `BRANCH-BEHIND` -> JSON operation `pr.update_branch`, or a Board handoff
-  when the PM owns base synchronization.
+- `BRANCH-BEHIND` -> follow BRANCH-BEHIND in `fix-flow.md`: leave the PR, or
+  JSON operation `pr.update_branch`, or a Board handoff when the PM owns base
+  synchronization.
 
 **Every code-changing push re-runs the Hard PR Gate (Step 1) first.** Keep
 auto-merge enabled while resolving blockers; CI remains the delivery gate.
@@ -150,9 +153,8 @@ Poll JSON operation `pr.view` to observe progress toward merge:
 - The PR is delivered when `pr.view` shows the `[MERGED]` state (GitHub's
   `merged_at` is set). That is the only completion signal — "handed to merge
   automation" is not "merged."
-- If a **new** blocker appears before merge — base advanced (`merge_state:
-  BEHIND`), a required check fails, a new review thread, a new
-  `CHANGES_REQUESTED` — resolve it through the Fix flow (Step 3) while keeping
+- If a **new** blocker appears before merge — a conflict, `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`,
+  a required check fails, a new review thread, a new `CHANGES_REQUESTED` — resolve it through the Fix flow (Step 3) while keeping
   auto-merge enabled. For any code-changing push, **re-run the Hard PR Gate
   (Step 1)** first. Use `pr.update_branch` or the PM handoff for base sync.
 - This poll is **bounded**. If required checks stay pending/queued with no
