@@ -592,9 +592,11 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
       rig.sendPage({ kind: "set_account_used", account_id: "codex", on });
       await rig.until(`Codex is ${on ? "on" : "off"}`, () => {
         assert.equal(said("execution_environment_error", from)?.message, undefined);
+        // A view that was read just before the switch may come last.
+        rig.sendPage({ kind: "get_execution_environments" });
         const view = said("execution_environments", from)?.view;
         return view?.accounts.some(row => row.id === "codex") && view.accounts_off.includes("codex") === !on;
-      });
+      }, 60_000, 1000);
     };
     await step("the person switches Codex off", async () => {
       await rig.until("Codex is registered", () => { rig.sendPage({ kind: "get_execution_environments" }); return said("execution_environments")?.view.accounts.some(row => row.id === "codex"); }, 60_000, 1000);
