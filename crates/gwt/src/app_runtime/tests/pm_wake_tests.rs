@@ -779,7 +779,7 @@ fn agent_idle_wake_survives_busy_pm_and_recent_loop_clock() {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            last_continued_at: Some("2026-08-10T01:00:00Z".into()),
+            last_user_prompt_at: Some("2026-08-10T01:00:00Z".into()),
             ..Default::default()
         },
     )
@@ -866,13 +866,12 @@ fn pm_wake_targets_only_the_registered_pm_pane_on_new_needs_human() {
     let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
 
-    // Parked long ago: budget exhausted, last continuation stale.
+    // Quiet for a long time.
     let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            consecutive_continuations: 12,
-            last_continued_at: Some("2026-08-08T00:00:00Z".to_string()),
+            last_user_prompt_at: Some("2026-08-08T00:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )
@@ -910,10 +909,7 @@ fn pm_wake_targets_only_the_registered_pm_pane_on_new_needs_human() {
     );
 
     let rearmed = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("loop state");
-    assert_eq!(
-        rearmed.consecutive_continuations, 0,
-        "a wake re-arms the parked loop budget"
-    );
+    assert!(rearmed.in_round, "the wake asks for a round");
 
     // The same snapshot again is consumed: no second wake for old news.
     assert!(
@@ -939,8 +935,7 @@ fn pm_wake_suppression_during_active_loop_retries_on_the_next_snapshot() {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            consecutive_continuations: 3,
-            last_continued_at: Some("2026-08-08T01:00:30Z".to_string()),
+            last_user_prompt_at: Some("2026-08-08T01:00:30Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )
@@ -984,7 +979,7 @@ fn pm_wake_holds_the_delta_while_the_pm_pane_is_busy_and_fires_once_idle() {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            last_continued_at: Some("2026-08-08T01:00:00Z".to_string()),
+            last_user_prompt_at: Some("2026-08-08T01:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )
@@ -1053,7 +1048,7 @@ fn periodic_wake_holds_while_the_pm_pane_is_busy_and_fires_once_idle() {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            last_continued_at: Some("2026-08-10T00:58:30Z".to_string()),
+            last_user_prompt_at: Some("2026-08-10T00:58:30Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )
@@ -1188,7 +1183,7 @@ fn pm_wake_next_decision_reloads_updated_loop_interval() {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            last_continued_at: Some("2026-08-08T01:00:00Z".to_string()),
+            last_user_prompt_at: Some("2026-08-08T01:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )
@@ -1454,7 +1449,7 @@ fn malformed_or_old_quiet_timestamps_can_select_a_prompt_but_never_refresh_head(
     gwt::pm_registry::save_pm_loop_state(
         &gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo),
         &gwt::pm_registry::PmLoopState {
-            last_continued_at: Some("malformed".to_string()),
+            last_wake_at: Some("malformed".to_string()),
             last_user_prompt_at: Some("2020-01-01T00:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
@@ -1571,8 +1566,7 @@ fn periodic_wake_rearms_a_quiet_pm_with_standing_work() {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            consecutive_continuations: 12,
-            last_continued_at: Some("2026-08-10T00:00:00Z".to_string()),
+            last_user_prompt_at: Some("2026-08-10T00:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )
@@ -1586,7 +1580,7 @@ fn periodic_wake_rearms_a_quiet_pm_with_standing_work() {
     assert!(decision.prompt.ends_with('\r'));
 
     let rearmed = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("state");
-    assert_eq!(rearmed.consecutive_continuations, 0, "budget re-armed");
+    assert!(rearmed.in_round, "the wake asks for a round");
     assert!(rearmed.last_wake_at.is_some(), "wake clock stamped");
 
     // The wake clock suppresses an immediate repeat.
@@ -1653,18 +1647,14 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
         .unwrap();
     assert!(woken(&monitor, "23:01"));
     let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
-    let is_one_round = || {
-        let state = gwt::pm_registry::load_pm_loop_state(&loop_path);
-        state.expect("loop state").is_one_round
-    };
-    assert!(!is_one_round());
 
     gwt::overall_pm::set_enabled(false).unwrap();
     assert!(
         woken(&monitor, "23:05"),
         "off, it looks on its own after a while"
     );
-    assert!(is_one_round());
+    let state = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("loop state");
+    assert!(state.in_round);
     assert!(!woken(&monitor, "23:06"), "and less often after each look");
     assert!(woken(&monitor, "23:07"));
 
@@ -1757,8 +1747,7 @@ fn periodic_wake_rearms_a_quiet_pm_with_an_unresolved_concern() {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            consecutive_continuations: 12,
-            last_continued_at: Some("2026-08-10T00:00:00Z".to_string()),
+            last_user_prompt_at: Some("2026-08-10T00:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )
@@ -1795,8 +1784,7 @@ fn periodic_wake_remains_eligible_when_the_concern_store_is_unreadable() {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            consecutive_continuations: 12,
-            last_continued_at: Some("2026-08-10T00:00:00Z".to_string()),
+            last_user_prompt_at: Some("2026-08-10T00:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )
@@ -1835,8 +1823,7 @@ fn periodic_wake_uses_the_scheduled_snapshot_for_queue_only_work() {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            consecutive_continuations: 12,
-            last_continued_at: Some("2026-08-10T00:00:00Z".to_string()),
+            last_user_prompt_at: Some("2026-08-10T00:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )
@@ -1902,8 +1889,7 @@ fn scheduled_completion_rearms_periodic_wake_for_needs_human_work() {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            consecutive_continuations: 12,
-            last_continued_at: Some("2026-08-10T00:00:00Z".to_string()),
+            last_user_prompt_at: Some("2026-08-10T00:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )

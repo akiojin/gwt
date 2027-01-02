@@ -129,7 +129,7 @@ pub(super) fn turn_stopped(
     let Some(session) = super::pm_reporting::registered_pm_session(worktree, session) else {
         return;
     };
-    if held && !says_something(input) {
+    if held && words_for_the_user(input).is_none() {
         return;
     }
     let ended = AnswerDue {
@@ -142,16 +142,12 @@ pub(super) fn turn_stopped(
     }
 }
 
-/// Whether the words that end the turn are there for the user.
-fn says_something(stop: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(stop).is_ok_and(|stop| {
-        stop["last_assistant_message"]
-            .as_str()
-            .is_some_and(|words| {
-                let words = words.trim();
-                !words.is_empty() && words != gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE
-            })
-    })
+/// The words that end the turn, where they are there for the user.
+pub(super) fn words_for_the_user(stop: &str) -> Option<String> {
+    let stop: serde_json::Value = serde_json::from_str(stop).ok()?;
+    let words = stop["last_assistant_message"].as_str()?.trim();
+    (!words.is_empty() && words != gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE)
+        .then(|| words.to_owned())
 }
 
 /// What the PM is told with a message that joins its turn and before its tool
@@ -198,9 +194,10 @@ fn notice_for(path: &Path, input: &str, now: UtcTimestamp) -> io::Result<Option<
         };
         format!(
             "The user wrote {when} and still sees no answer: only the words that end your turn \
-             reach them. Do or start what they asked for, then end this turn with the answer: \
-             what you did or started, and what is still open. Leave the rest of your round of \
-             supervision for later; gwt wakes you for it."
+             reach them. Look up no more than it needs, and end this turn with the answer now: \
+             what is so, or what you start and what is still open. Search, Issue, queue, \
+             records and the rest of your round come after it: gwt gives you the turn back for \
+             them at once, and wakes you for the round."
         )
     }))
 }

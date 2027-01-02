@@ -485,11 +485,8 @@ pub(super) fn supervision_prompt(instruction: &str) -> String {
     )
 }
 
-/// An actively-looping PM picks new events up in its own next cycle, and a PM
-/// a human just prompted is busy with that conversation — the wake is only
-/// for a loop quiet on both clocks (parked on the budget cap, or dead after a
-/// within-floor stop, with no recent user contact). Same interval knob as the
-/// Stop-gate driver.
+/// A PM that took up a prompt or a wake just now is busy with it: the next wake
+/// is only for one that is quiet on both clocks.
 fn pm_wake_loop_is_quiet(state: &pm_registry::PmLoopState, interval_secs: u64, now: &str) -> bool {
     let instant_is_quiet = |instant: Option<&str>| {
         let Some(instant) = instant else {
@@ -506,8 +503,7 @@ fn pm_wake_loop_is_quiet(state: &pm_registry::PmLoopState, interval_secs: u64, n
             _ => true,
         }
     };
-    instant_is_quiet(state.last_continued_at.as_deref())
-        && instant_is_quiet(state.last_user_prompt_at.as_deref())
+    instant_is_quiet(state.last_user_prompt_at.as_deref())
         && instant_is_quiet(state.last_wake_at.as_deref())
 }
 
@@ -2319,19 +2315,19 @@ impl AppRuntime {
         self.project_state_mut(&context)?
             .pm_wake_seen
             .insert(project_root.to_path_buf(), signals);
-        // Re-arm the budget and stamp the wake clock: new actionable work is
-        // exactly what the park was waiting for, and the stamp keeps the
-        // periodic wake from stacking a second prompt in the same window.
+        // The stamp keeps the periodic wake from stacking a second prompt in
+        // the same window.
         let wake_id = Some(uuid::Uuid::new_v4().to_string());
         if let Err(error) = pm_registry::save_pm_loop_state(
             &loop_path,
             &pm_registry::PmLoopState {
                 last_wake_at: Some(now.to_string()),
                 last_wake_id: wake_id.clone(),
+                in_round: true,
                 ..pm_registry::PmLoopState::default()
             },
         ) {
-            tracing::warn!(%error, "PM wake could not re-arm the loop budget");
+            tracing::warn!(%error, "PM wake could not be recorded");
             return None;
         }
         let mut reasons = fresh;
@@ -2344,11 +2340,12 @@ impl AppRuntime {
             unconfirmed: false,
             idle_notifications: Default::default(),
             prompt: format!(
-                "[gwt] Monitor activity while the PM was idle ({}). Reconcile now: fresh \
+                "{}{}). Reconcile now: fresh \
                  `issue.monitor.status`, triage new items, inventory PRs with `pr.list` \
                  (stale/SUPERSEDED/owner-closed rows: digest, never auto-close). \
                  {PM_REQUEST_TASK_WAKE_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
                  {PM_CYCLE_REPORTING_CLAUSE}\r",
+                pm_registry::PM_ACTIVITY_WAKE_PREFIX,
                 reasons.join(", "),
             ),
         })
@@ -2954,11 +2951,11 @@ impl AppRuntime {
             &pm_registry::PmLoopState {
                 last_wake_at: Some(now.to_string()),
                 last_wake_id: wake_id.clone(),
-                is_one_round: reason == gwt::pm_quiet::Reason::Again,
+                in_round: !matches!(reason, gwt::pm_quiet::Reason::Due(_)),
                 ..pm_registry::PmLoopState::default()
             },
         ) {
-            tracing::warn!(%error, "PM periodic wake could not re-arm the loop budget");
+            tracing::warn!(%error, "PM periodic wake could not be recorded");
             return Err(Skip::LoopStateUnwritable);
         }
         Ok(PmWakeDecision {

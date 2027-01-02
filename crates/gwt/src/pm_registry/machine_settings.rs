@@ -157,7 +157,6 @@ fn collect_policy(path: &Path, name: &str) -> io::Result<Machine> {
         let activity =
             load_pm_loop_state(&project.with_file_name("pm-loop.json")).unwrap_or_default();
         let last_activity_ms = [
-            activity.last_continued_at,
             activity.last_user_prompt_at,
             activity.last_wake_at,
             prefs.registration.and_then(|r| r.created_at),
