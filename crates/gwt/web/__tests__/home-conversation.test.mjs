@@ -571,6 +571,108 @@ test("a reply that did not go is not changed into one for another project when i
   assert.deepEqual(ways(), [["Send again", "Dismiss"], ["Send again", "Edit", "Dismiss"], ["Send again", "Dismiss"]]);
 });
 
+// A reply to one message of Alpha, own or the PM's, beside Beta. Nothing is sent
+// for real: `told` is what the page gave the socket, and for which project.
+async function replying(role, words) {
+  const shown = fixture(), { home, load, sends, socket } = shown;
+  const messages = [{ id: "x-1", role, text: words, timestamp: "2026-12-31T05:10:00Z" }];
+  const open = async (...sources) => {
+    load(sources, sources.map(one => project(one, [], { conversation: { messages: one === alpha ? messages : [] } })));
+    await settle();
+  };
+  const box = () => handlers(home().querySelector(".gwt-home__draft"));
+  const type = async value => { box().onChange({ target: { value } }); await settle(); };
+  const send = async () => { handlers(home().querySelector(".gwt-home__composer")).onSubmit({ preventDefault() {} }); await settle(); };
+  const refuse = async () => {
+    socket.deliver({ kind: "pane_send_result", request_id: sends().at(-1).request_id, ok: false, error: "No Project Manager is running for this project." });
+    await settle();
+  };
+  const accept = async () => {
+    socket.deliver({ kind: "pane_send_result", request_id: sends().at(-1).request_id, ok: true });
+    await settle();
+  };
+  const press = async selector => click(home().querySelector(selector));
+  const pick = async source => { handlers(home().querySelector("[data-home-project]")).onChange({ target: { value: source.project_key } }); await settle(); };
+  await open(alpha, beta);
+  return { open, type, send, refuse, accept, press, pick, draft: () => box().value, chip: () => home().querySelector("[data-home-replychip]")?.textContent ?? null,
+    status: () => home().querySelector(".gwt-home__composer-status").textContent, told: () => sends().map(({ project_key, text }) => [project_key, text]),
+    reply: () => press(`[data-home-reply="${alpha.project_key}:x-1"]`) };
+}
+const ROLES = [["user", "**Me:** "], ["assistant", ""]];
+
+test("a reply waits for its project when that is closed, and does not go to the one that is left", async () => {
+  for (const [role, who] of ROLES) {
+    for (const isPutBack of [false, true]) {
+      const page = await replying(role, "Keep it");
+      await page.reply();
+      await page.type("Sure?");
+      if (isPutBack) {
+        await page.send();
+        await page.refuse();
+        await page.press("[data-home-edit]");
+      }
+      const before = page.told().length;
+      await page.open(beta);
+      await page.send();
+      assert.equal(page.told().length, before);
+      assert.match(page.chip(), /Keep it/);
+      assert.equal(page.draft(), "Sure?");
+      assert.match(page.status(), /^The project you are replying to is not open\./);
+      await page.open(alpha, beta);
+      assert.equal(page.status(), "");
+      await page.send();
+      assert.deepEqual(page.told().slice(before), [[alpha.project_key, `> ${who}Keep it\n\nSure?\r`]]);
+    }
+  }
+});
+
+test("a project that is only named in a quote does not change where the message goes", async () => {
+  for (const [role, who] of ROLES) {
+    for (const endsReply of [false, true]) {
+      const page = await replying(role, "Move it to @Beta now");
+      await page.reply();
+      await page.type("Sure?");
+      await page.send();
+      await page.refuse();
+      if (endsReply) await page.reply();
+      else await page.pick(alpha);
+      await page.type("Hello");
+      await page.press("[data-home-edit]");
+      if (endsReply) await page.press(".gwt-home__replychip-clear");
+      await page.send();
+      assert.deepEqual(page.told()[1], [alpha.project_key, `Hello\n\n> ${who}Move it to @Beta now\n\nSure?\r`]);
+      await page.accept();
+      await page.type("Tell @Beta");
+      await page.send();
+      assert.deepEqual(page.told()[2], [beta.project_key, "Tell @Beta\r"]);
+    }
+  }
+});
+
+test("a quote that came back below other words does not go to the project that is left", async () => {
+  for (const [role] of ROLES) {
+    for (const endsReply of [false, true]) {
+      const page = await replying(role, "Keep it");
+      await page.reply();
+      await page.type("Sure?");
+      await page.send();
+      await page.refuse();
+      if (endsReply) await page.reply();
+      else await page.pick(alpha);
+      await page.type("Hello");
+      await page.press("[data-home-edit]");
+      if (endsReply) await page.press(".gwt-home__replychip-clear");
+      await page.open(beta);
+      await page.send();
+      assert.equal(page.told().length, 1);
+      assert.match(page.status(), /^The project you wrote this for is not open\./);
+      await page.type("Hello");
+      await page.send();
+      assert.deepEqual(page.told()[1], [beta.project_key, "Hello\r"]);
+    }
+  }
+});
+
 test("a message that did not go comes back for its own project", async () => {
   const { app, home, load, sends, socket } = fixture();
   load([alpha, beta], [project(alpha, []), project(beta, [])]);

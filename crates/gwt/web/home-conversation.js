@@ -304,11 +304,9 @@ function withProjects(state, projects) {
   const takenBack = new Set(queues.flatMap(project => project.withdrawn.map(item => topicId(project.key, item.id))));
   // An answer that was taken back, here or on another screen, settles nothing.
   const settled = state.settled.filter(entry => !(live.get(entry.id) > entry.earlier) && !takenBack.has(entry.id));
-  const { replyTo } = state;
-  // A question that ended keeps the reply: without it, the words meant for the
-  // question would go to the PM.
-  const stands = !replyTo?.message || replyTo.message.projectKey === OVERALL_PM || projects.some(project => project.key === replyTo.message.projectKey);
-  return { ...state, projects, settled, replyTo: stands ? replyTo : null };
+  // The reply stays when its question ended or its project was closed: without
+  // it, the words would go to the PM, or to the PM of another project.
+  return { ...state, projects, settled };
 }
 
 // What the queue's reply to an answer or a deferral changes. The reply

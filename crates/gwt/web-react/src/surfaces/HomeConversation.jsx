@@ -12,6 +12,7 @@ import { useSteadyPress } from "../hosts/useSteadyPress.js";
 import { followEnd, restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 import { clockTime } from "../../../web/time-format.js";
+import { hasQuote } from "../../../web/pm-reply.js";
 import { MarkdownTree, TaskWords } from "../hosts/MarkdownTree.jsx";
 import { PixelIcon } from "../components/Pixel.jsx";
 
@@ -75,6 +76,8 @@ const COPY = {
   chooseProject: "Choose a project…",
   noProject: "Open a project first. Its Project Manager reads what you write here.",
   needProject: "Choose the project this is for, or name it with @Project name.",
+  replyNotOpen: "The project you are replying to is not open. To send what you wrote as a new message instead, close the reply.",
+  quoteNotOpen: project => `The project you wrote this for is not open. Take out the quoted words to send the rest to ${project}.`,
   noPm: project => `No Project Manager is running for ${project}. Open the project to start one.`,
   guide: {
     github: { label: "Import from GitHub", hint: "Pick a repository and it becomes a project." },
@@ -599,23 +602,27 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
     if (!back) return;
     setRefused(back.notice ?? "");
     if (back.notice) return;
-    if (!draft.trim()) setChosenProject(back.projectKey);
+    // Also where the reply or the words already lead there: those can go, and
+    // the quote stays.
+    if (!draft.trim() || back.projectKey === target?.key) setChosenProject(back.projectKey);
     setDraft(typed => [typed, back.text].filter(Boolean).join("\n\n"));
     focusElement(draftRef.current);
   };
 
   // Where a new message goes: the project it names, else the one chosen, else
-  // the only open project. Never a silent pick among several.
+  // the only open project. Never a silent pick among several, nor the one that
+  // is left for a quote from a project that was closed.
   const projects = composer.projects;
+  const isLeft = projects.length === 1 && Boolean(chosenProject) && projects[0].key !== chosenProject && hasQuote(draft);
   const mentioned = mentionProject(draft, projects);
   // An answer goes to a decision, a reply to the PM that wrote the message.
   const answering = Boolean(composer.replyTo && !composer.replyTo.message);
   const target = answering ? { key: composer.replyTo.projectKey }
     : composer.replyTo ? projects.find(project => project.key === composer.replyTo.projectKey) ?? null
-    : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
+    : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 && !isLeft ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && (draft.trim() !== "" || composer.files.length > 0);
   // The answer to a decision goes to the project's queue, which needs no PM.
-  const pmHint = answering ? "" : !projects.length ? ((draft.trim() || composer.files.length) && !view.overall ? COPY.noProject : "") : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const pmHint = answering ? "" : composer.replyTo && !target ? COPY.replyNotOpen : isLeft && !target ? COPY.quoteNotOpen(projects[0].title) : !projects.length ? ((draft.trim() || composer.files.length) && !view.overall ? COPY.noProject : "") : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
   const reachable = answering || Boolean(target?.pmAvailable && target.sendable);
   const files = answering ? [] : composer.files;
   const written = Boolean(draft.trim() || files.length);
@@ -756,7 +763,7 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
                   {projects.map(project => <option key={project.key} value={project.key}>{project.title}</option>)}
                 </select>
               </label>
-            ) : <span className="gwt-home__to" data-home-to>{COPY.toWhom} <b>{view.inProject || view.overall ? view.pm.name : COPY.pmOf(projects[0].title)}</b></span>}
+            ) : target ? <span className="gwt-home__to" data-home-to>{COPY.toWhom} <b>{view.inProject || view.overall ? view.pm.name : COPY.pmOf(projects[0].title)}</b></span> : null}
             <button type="submit" className="wizard-button primary gwt-home__send" data-home-send disabled={!canSend}
               aria-label={composer.replyTo ? COPY.sendReply : COPY.send} title={composer.replyTo ? COPY.sendReply : COPY.send}><SendArrow /></button>
           </div>
@@ -770,9 +777,10 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
 }
 
 // `@Project name` in the draft names the project (design item 123). The
-// longest title wins so "@Alpha Two" never resolves to "Alpha".
+// longest title wins so "@Alpha Two" never resolves to "Alpha". One in a quote
+// is only told about.
 function mentionProject(text, projects) {
-  const lower = String(text ?? "").toLowerCase();
+  const lower = String(text ?? "").replace(/^> .*$/gm, "").toLowerCase();
   return [...projects].sort((a, b) => b.title.length - a.title.length).find(project => {
     if (project.mentionable === false) return false;
     const needle = `@${project.title.toLowerCase()}`;

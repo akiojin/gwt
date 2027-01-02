@@ -214,6 +214,79 @@ function readLogin(text, typed = []) {
 }
 });
 
+define("../web/pm-reply.js", (module, require) => {
+var pm_reply_exports = {};
+__export(pm_reply_exports, {
+  BOX_IS_TAKEN: () => BOX_IS_TAKEN,
+  hasQuote: () => hasQuote,
+  putBack: () => putBack,
+  quoteOf: () => quoteOf,
+  readReplies: () => readReplies,
+  splitQuote: () => splitQuote,
+  withQuote: () => withQuote
+});
+module.exports = __toCommonJS(pm_reply_exports);
+const QUOTE_LENGTH = 200;
+const TIME_UNKNOWN = "time unknown";
+function quoteOf(text) {
+  const words = String(text ?? "").replace(/[#*`|]/g, "").replace(/\s+/g, " ").trim();
+  return words.length > QUOTE_LENGTH ? `${words.slice(0, QUOTE_LENGTH - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…` : words;
+}
+const withQuote = (quote, text) => quote ? `> ${quote}
+
+${text}` : text;
+function splitQuote(text) {
+  const [, quote, rest] = /^> ([^\n]+)\n\n([\s\S]*)$/.exec(text ?? "") ?? [];
+  return quote ? { quote, text: rest } : { quote: "", text };
+}
+function readQuote(quote) {
+  const [, who, at, words] = /^\*\*(You|Me)(?:, ([^*]+))?:\*\* (.*)$/.exec(quote) ?? [];
+  return who ? { isNamed: true, mine: who === "Me", at, words } : { isNamed: false, mine: false, words: quote };
+}
+function splitReply(text, hasFiles, isSaid) {
+  const reply = splitQuote(text);
+  if (reply.quote || !hasFiles) return reply;
+  const alone = splitQuote(`${text ?? ""}
+
+`), quote = alone.quote && readQuote(alone.quote);
+  return quote && (quote.isNamed || isSaid(quote)) ? alone : reply;
+}
+const secondOf = (at) => {
+  const time = Date.parse(at ?? "");
+  return Number.isNaN(time) ? TIME_UNKNOWN : new Date(time).toISOString();
+};
+function readReplies(messages) {
+  const said = /* @__PURE__ */ new Map();
+  const keyOf = ({ mine, words }) => `${mine}:${words}`;
+  const read = messages.map(({ id, mine, text, files = [], at }) => {
+    const { quote: line, text: own } = mine ? splitReply(text, files.length > 0, (quote2) => said.has(keyOf(quote2))) : { quote: "", text };
+    const quote = line ? readQuote(line) : null;
+    const before = quote ? said.get(keyOf(quote)) ?? [] : [];
+    const fits = quote?.at ? before.filter((one2) => one2.at === quote.at) : before.slice(-1);
+    const one = { id, mine, words: quoteOf(own) || quoteOf(files.join(", ")), at: secondOf(at) };
+    if (said.has(keyOf(one))) said.get(keyOf(one)).push(one);
+    else said.set(keyOf(one), [one]);
+    return { one, text: own, quote: quote && { id: fits.length === 1 ? fits[0].id : null, isNamed: quote.isNamed || fits.length > 0, mine: quote.mine, text: quote.words, line } };
+  });
+  return read.map(({ one, text, quote }) => {
+    const { mine, words, at } = one, isTwice = said.get(keyOf(one)).length > 1;
+    const name = [mine ? "Me" : isTwice && "You", isTwice && at].filter(Boolean).join(", ");
+    return { text, quote, cite: words && { mine, words, line: name ? `**${name}:** ${words}` : words } };
+  });
+}
+const hasQuote = (text) => /^> /m.test(text);
+const BOX_IS_TAKEN = "Send or clear your current message and reply first.";
+function putBack({ text, reply, draft, isAnswer = false, isElsewhere = false, replyTo }) {
+  const isBelow = isAnswer || draft.trim() !== "";
+  const isQuoting = Boolean(splitQuote(`${text}
+
+`).quote);
+  if (isQuoting && (isBelow ? /(?:^|\n)> [^\n]*\s*$/.test(draft) : replyTo)) return null;
+  if (isElsewhere && (isBelow || replyTo) && hasQuote(text)) return null;
+  return !isBelow && reply ? reply : { text, replyTo };
+}
+});
+
 define("../web/recent.js", (module, require) => {
 var recent_exports = {};
 __export(recent_exports, {
@@ -7926,6 +7999,7 @@ var import_useSteadyPress = require("src/hosts/useSteadyPress.js");
 var import_scroll = require("src/hosts/scroll.js");
 var import_time_labels = require("src/surfaces/time-labels.js");
 var import_time_format = require("../web/time-format.js");
+var import_pm_reply = require("../web/pm-reply.js");
 var import_MarkdownTree = require("src/hosts/MarkdownTree.jsx");
 var import_Pixel = require("src/components/Pixel.jsx");
 const selectView = (state) => state;
@@ -7977,6 +8051,8 @@ const COPY = {
   chooseProject: "Choose a project…",
   noProject: "Open a project first. Its Project Manager reads what you write here.",
   needProject: "Choose the project this is for, or name it with @Project name.",
+  replyNotOpen: "The project you are replying to is not open. To send what you wrote as a new message instead, close the reply.",
+  quoteNotOpen: (project) => `The project you wrote this for is not open. Take out the quoted words to send the rest to ${project}.`,
   noPm: (project) => `No Project Manager is running for ${project}. Open the project to start one.`,
   guide: {
     github: { label: "Import from GitHub", hint: "Pick a repository and it becomes a project." },
@@ -8559,16 +8635,17 @@ function HomeConversation({ store, actions, drafts, side = null }) {
     if (!back) return;
     setRefused(back.notice ?? "");
     if (back.notice) return;
-    if (!draft.trim()) setChosenProject(back.projectKey);
+    if (!draft.trim() || back.projectKey === target?.key) setChosenProject(back.projectKey);
     setDraft((typed) => [typed, back.text].filter(Boolean).join("\n\n"));
     (0, import_focus.focusElement)(draftRef.current);
   };
   const projects = composer.projects;
+  const isLeft = projects.length === 1 && Boolean(chosenProject) && projects[0].key !== chosenProject && (0, import_pm_reply.hasQuote)(draft);
   const mentioned = mentionProject(draft, projects);
   const answering = Boolean(composer.replyTo && !composer.replyTo.message);
-  const target = answering ? { key: composer.replyTo.projectKey } : composer.replyTo ? projects.find((project) => project.key === composer.replyTo.projectKey) ?? null : mentioned ?? projects.find((project) => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
+  const target = answering ? { key: composer.replyTo.projectKey } : composer.replyTo ? projects.find((project) => project.key === composer.replyTo.projectKey) ?? null : mentioned ?? projects.find((project) => project.key === chosenProject) ?? (projects.length === 1 && !isLeft ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && (draft.trim() !== "" || composer.files.length > 0);
-  const pmHint = answering ? "" : !projects.length ? (draft.trim() || composer.files.length) && !view.overall ? COPY.noProject : "" : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const pmHint = answering ? "" : composer.replyTo && !target ? COPY.replyNotOpen : isLeft && !target ? COPY.quoteNotOpen(projects[0].title) : !projects.length ? (draft.trim() || composer.files.length) && !view.overall ? COPY.noProject : "" : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
   const reachable = answering || Boolean(target?.pmAvailable && target.sendable);
   const files = answering ? [] : composer.files;
   const written = Boolean(draft.trim() || files.length);
@@ -8731,11 +8808,11 @@ function HomeConversation({ store, actions, drafts, side = null }) {
                 ]
               }
             )
-          ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-home__to", "data-home-to": true, children: [
+          ] }) : target ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-home__to", "data-home-to": true, children: [
             COPY.toWhom,
             " ",
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: view.inProject || view.overall ? view.pm.name : COPY.pmOf(projects[0].title) })
-          ] }),
+          ] }) : null,
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
             "button",
             {
@@ -8755,7 +8832,7 @@ function HomeConversation({ store, actions, drafts, side = null }) {
   ] });
 }
 function mentionProject(text, projects) {
-  const lower = String(text ?? "").toLowerCase();
+  const lower = String(text ?? "").replace(/^> .*$/gm, "").toLowerCase();
   return [...projects].sort((a, b) => b.title.length - a.title.length).find((project) => {
     if (project.mentionable === false) return false;
     const needle = `@${project.title.toLowerCase()}`;
