@@ -118,7 +118,9 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   // A daemon names no home on its command line, only in its surroundings.
   const own = pid => { try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`REHEARSAL_HOME=${home}`); } catch { return false; } };
   // A Mac has no /proc. Its `ps -E` writes the environment behind the arguments.
-  const ownOnMac = () => new Set(execFileSync("ps", ["-E", "-ww", "-axo", "pid=,args="], { encoding: "utf8", maxBuffer: 1 << 28 }).split("\n").filter(row => `${row} `.includes(` REHEARSAL_HOME=${home} `)).map(row => parseInt(row, 10)));
+  // Those of other programs are in it too, so a failure tells nothing of what it read.
+  const surroundings = () => { try { return execFileSync("ps", ["-E", "-ww", "-axo", "pid=,args="], { encoding: "utf8", maxBuffer: 1 << 28 }); } catch { throw new Error("`ps -E` failed"); } };
+  const ownOnMac = () => new Set(surroundings().split("\n").filter(row => `${row} `.includes(` REHEARSAL_HOME=${home} `)).map(row => parseInt(row, 10)));
   const mine = (onMac = process.platform === "darwin" ? ownOnMac() : null) => execFileSync("ps", ["-ww", "-eo", "pid=,ppid=,args="], { encoding: "utf8" }).split("\n").map(row => row.trim()).filter(Boolean)
     .map(row => /^(\d+)\s+(\d+)\s+(.*)$/.exec(row)).filter(Boolean).map(([, pid, parent, row]) => ({ pid: Number(pid), parent: Number(parent), row })).filter(({ pid, row }) => pid !== process.pid && (row.includes(home) || (onMac ? onMac.has(pid) : own(pid))));
 

@@ -834,7 +834,12 @@ fn required_linux_live_job_walks_a_task_from_the_request_to_the_report() {
     ] {
         assert_eq!(flows.matches(row).count(), 1, "{row}");
     }
-    assert!(!flows.contains(".skip") && !flows.contains(".only"));
+    let (_, rows) = flows.split_once("goes] of [\n").unwrap();
+    let (rows, _) = rows.split_once("\n  ]) test(`").unwrap();
+    assert_eq!(rows.lines().count(), 2, "{rows}");
+    for left_out in [".skip", ".only", "skip: true"] {
+        assert!(!flows.contains(left_out), "{left_out}");
+    }
 }
 
 /// Every test stood on screens that somebody had written by hand, and a new input
