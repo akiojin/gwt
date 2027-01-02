@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
-import { Asks, ProjectScreen, justMoved, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
+import { Asks, ProjectScreen, hasUnsent, justMoved, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
 import { UNREAD } from "../uploads.js";
 
 const NOW = new Date(2026, 11, 26, 18, 0);
@@ -660,6 +660,22 @@ test("words typed for one project never turn up in another", () => {
   assert.equal(wordsFor(kept, "a of this one"), first, "the same project again, also after another one");
 });
 
+test("an answer in own words can be closed again", () => {
+  const { screen, press } = open();
+  press("Answer in your own words");
+  assert.ok(hasUnsent(screen.kept), "it says which question they are about to answer");
+  press("Cancel");
+  assert.equal(screen.questions.querySelector("textarea"), null);
+  assert.equal(hasUnsent(screen.kept), false);
+  screen.receive(view({ questions: [{ ...view().questions[0], options: [] }] }));
+  const field = screen.questions.querySelector("textarea");
+  for (const [words, unsent] of [["Keep", true], ["", false]]) {
+    field.value = words;
+    field.oninput();
+    assert.equal(hasUnsent(screen.kept), unsent, "a field that is always there says nothing while it is empty");
+  }
+});
+
 test("an answer outlives a list that could not be read", () => {
   const { screen, press } = open();
   press("Answer in your own words");
@@ -1144,4 +1160,22 @@ test("a message shows the names of its files, not where they are", () => {
   const words = screen.log.querySelector(".words");
   assert.equal(words.textContent, "You: Lookshot.png");
   assert.equal(words.querySelector(".file").textContent, "shot.png");
+});
+
+// mobile-remote-access FR-038
+test("words, files, lines and answers that did not go yet are unsent", () => {
+  const words = (change = {}) => ({ message: "", files: [], outbox: { items: [] }, answers: new Map(), lines: new Map(), ...change });
+  assert.equal(hasUnsent(words()), false);
+  assert.equal(hasUnsent(words({ message: " \n", lines: new Map([["w1", ""]]) })), false);
+  for (const change of [
+    { message: "half" },
+    { files: [{ name: "shot.png" }] },
+    { outbox: { items: [{ text: "on its way" }] } },
+    { answers: new Map([["q1", "Keep"]]) },
+    // Opened, and nothing written yet.
+    { answers: new Map([["q1", ""]]) },
+    { lines: new Map([["w1", "cargo te"]]) },
+    // A terminal takes an empty line too.
+    { lines: new Map([["w1", "\n"]]) },
+  ]) assert.equal(hasUnsent(words(change)), true, Object.keys(change)[0]);
 });

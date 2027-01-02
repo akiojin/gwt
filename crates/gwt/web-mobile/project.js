@@ -155,6 +155,12 @@ function pastedFiles({ files, items, types }) {
 /// screen's size, and which one. It outlives a lost connection.
 export const keptWords = () => ({ tab: "pm", message: "", files: [], outbox: new Outbox(), answers: new Map(), notes: new Map(), terminal: null, picked: null, fits: false, size: null, lines: new Map(), names: new Map() });
 
+/// Whether the person wrote or chose something here that did not go yet. A
+/// terminal takes empty lines too, and an answer that is open says which
+/// question they are about to answer.
+export const hasUnsent = ({ message, files, outbox, answers, lines }) =>
+  Boolean(message.trim() || files.length || outbox.items.length || answers.size) || [...lines.values()].some(Boolean);
+
 /// What was typed for this project of this computer, or nothing yet. Each of
 /// the person's computers and projects has its own in `kept`.
 export function wordsFor(kept, place) {
@@ -955,10 +961,10 @@ export class ProjectScreen {
         ),
       );
       if (choices.length) body.push(element("div", { className: "choices" }, ...choices));
-      if (!options.length || this.kept.answers.has(id)) body.push(this.ownAnswer(id, busy));
+      if (!options.length || this.kept.answers.has(id)) body.push(this.ownAnswer(id, busy, !options.length));
       const others = [];
-      if (options.length && !this.kept.answers.has(id)) {
-        others.push(button("Answer in your own words", () => this.write(id), "quiet"));
+      if (options.length) {
+        others.push(this.kept.answers.has(id) ? button("Cancel", () => this.write(id, false), "quiet") : button("Answer in your own words", () => this.write(id), "quiet"));
       }
       if (!later) others.push(button("Decide later", () => this.run(id, { ask: "later", question: id }), "quiet"));
       if (others.length) body.push(element("div", { className: "others" }, ...others));
@@ -990,19 +996,22 @@ export class ProjectScreen {
     return node;
   }
 
-  write(id) {
+  /// The person opens the field for their own answer, or closes it again.
+  write(id, opens = true) {
     endConversion(this.questions);
     this.composing = false;
-    this.kept.answers.set(id, "");
+    if (opens) this.kept.answers.set(id, "");
+    else this.kept.answers.delete(id);
     this.drawQuestions();
     [...this.questions.querySelectorAll("textarea")].find(field => field.dataset.question === id)?.focus();
   }
 
-  ownAnswer(id, busy) {
+  /// `isOpen`: the field is always there, so an empty one says nothing.
+  ownAnswer(id, busy, isOpen) {
     const { element } = this;
     const field = element("textarea", { rows: 2, ariaLabel: "Your answer", value: this.kept.answers.get(id) ?? "", readOnly: busy });
     field.dataset.question = id;
-    field.oninput = () => this.kept.answers.set(id, field.value);
+    field.oninput = () => (field.value || !isOpen ? this.kept.answers.set(id, field.value) : this.kept.answers.delete(id));
     const form = element("form", { className: "typing" }, field, element("button", { type: "submit", className: "primary", disabled: busy }, "Send"));
     form.onsubmit = event => {
       event.preventDefault();

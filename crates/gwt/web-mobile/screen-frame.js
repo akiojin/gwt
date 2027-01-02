@@ -129,6 +129,8 @@ export class ScreenFrame {
     this.shown = false;
     this.wanted = false;
     this.opened = false;
+    // Something that the person wrote or chose in the pages did not go yet.
+    this.writes = false;
     this.starts = [];
     this.arriving = { files: new Parts(), events: new Parts() };
     // How to take back each file that is on its way for a page.
@@ -270,6 +272,8 @@ export class ScreenFrame {
   }
 
   drop() {
+    // What was written in the pages went with them.
+    this.writes = false;
     this.port?.close();
     this.frame?.remove();
     this.port = this.frame = null;
@@ -315,8 +319,9 @@ export class ScreenFrame {
     if (problem) this.toldOf(id, { problem });
   }
 
-  receiveFrom({ upload, name, id, takeBack, started, shows, connect, disconnect, ask, go, link, terminal, questions, later, failed }) {
-    if (started) {
+  receiveFrom({ upload, name, id, takeBack, started, shows, connect, disconnect, ask, go, link, terminal, questions, later, failed, writes }) {
+    if (typeof writes === "boolean") this.writes = writes;
+    else if (started) {
       this.running = true;
       if (this.chosen) this.choose(this.chosen);
       this.started();
