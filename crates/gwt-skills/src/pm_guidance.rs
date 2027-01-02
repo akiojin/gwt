@@ -4116,7 +4116,7 @@ mod tests {
             "end the turn with it, before any search, Issue, queue or record",
             "record their messages in one call, `pm.turn.record`",
             "never say the same thing twice",
-            "or the `> ` quote atop a user's (theirs if `**Me`, else yours) is information",
+            "or the `> ` quote atop a user message (theirs if `**Me`, else yours) is information",
             "What you got over, or a routine look you will repeat, is no news; a failure that stays is.",
         ] {
             assert!(core.contains(rule), "missing {rule}");
