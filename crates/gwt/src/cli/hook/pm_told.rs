@@ -36,6 +36,12 @@ fn path(session: &str) -> io::Result<PathBuf> {
         .join(format!("{session}.told.json")))
 }
 
+/// Where the supervision rounds keep what they told this conversation, a file
+/// for each project (pm-agent FR-230).
+pub(in crate::cli) fn rounds(session: &str) -> io::Result<PathBuf> {
+    Ok(path(session)?.with_extension("rounds"))
+}
+
 /// What cannot be read counts as not told.
 fn read(session: &str) -> Told {
     path(session)
@@ -83,14 +89,18 @@ pub(super) fn gave(session: Option<&str>, name: &str, text: &str, in_full: bool)
 
 /// A conversation that starts, is opened again or was shortened may hold none.
 pub(super) fn forget(session: Option<&str>) {
-    let Some(path) = session.and_then(|session| path(session).ok()) else {
+    let Some((texts, rounds)) =
+        session.and_then(|session| Some((path(session).ok()?, rounds(session).ok()?)))
+    else {
         return;
     };
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            tracing::warn!(%error, "what the PM was told could not be cleared");
+    for cleared in [std::fs::remove_file(texts), std::fs::remove_dir_all(rounds)] {
+        match cleared {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                tracing::warn!(%error, "what the PM was told could not be cleared");
+            }
+            _ => {}
         }
-        _ => {}
     }
 }
 
