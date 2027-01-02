@@ -10,6 +10,7 @@ import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } fro
 import { Outbox, isHeldBack, reasonOf } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
 import { treeOf, wordsOf } from "./plain-words.js";
+import { UNREAD } from "./uploads.js";
 
 const TABS = [
   ["pm", "PM"],
@@ -32,6 +33,13 @@ const isNow = ({ state, window }) => state === "waiting" || state === "running" 
 const PM_BRANCH = "pm/resident";
 /// The words for a send whose answer never came. It is never sent again by itself.
 const UNSURE = `The connection ended before ${THERE} confirmed this. Check before you send it again.`;
+
+/// Why a file cannot go with a message, and what to do instead.
+const CHOOSE_IT = `This ${HERE} could not read it. Use + to choose it instead.`;
+const NEEDS_NEWER = `Photos and files for the PM need a newer gwt on ${THERE}.`;
+/// Stands for a pasted file that the browser named and did not hand over.
+const NOT_HANDED_OVER = { name: "Pasted file", type: "" };
+const because = reason => Object.assign(new Error(reason), { reason });
 
 /// A time as the phone writes it: the hour today, the day before that.
 export function timeLabel(iso, now = new Date()) {
@@ -131,7 +139,7 @@ export class Asks {
   }
 }
 
-/// The files of what the person pasted, and whether some could not be read.
+/// The files of what the person pasted, also those that could not be read.
 /// mobile-remote-access FR-054: one browser lists them in `files`, another in
 /// `items`, and Safari the same ones in both, so only one of the lists counts.
 function pastedFiles({ files, items, types }) {
@@ -139,7 +147,8 @@ function pastedFiles({ files, items, types }) {
   const parts = [...(items ?? [])].filter(({ kind }) => kind === "file");
   const read = parts.map(part => part.getAsFile()).filter(Boolean);
   const pasted = read.length > listed.length ? read : listed;
-  return { pasted, isUnread: parts.length > pasted.length || (!pasted.length && Boolean(types?.includes("Files"))) };
+  const count = Math.max(parts.length, pasted.length, types?.includes("Files") ? 1 : 0);
+  return [...pasted, ...Array(count - pasted.length).fill(NOT_HANDED_OVER)];
 }
 
 /// What is typed and not yet sent, and whether the terminal in use has this
@@ -185,13 +194,16 @@ export class ProjectScreen {
     // The question that is asked once more, and those whose details are open.
     this.twice = null;
     this.unfoldedMore = new Set();
-    this.pmTakesFiles = false;
+    // The files whose reason was shown.
+    this.failed = new Set();
+    // Not known before the computer says it.
+    this.pmTakesFiles = null;
     // The page may show no picture that is not its own, so none has a preview
     // here: see `pictures.js`.
     kept.composer ??= createComposerFiles({
       upload: (file, signal) => kept.upload(file, signal),
       // Of the message that is being written, or of one in the outbox.
-      read: name => (name ? kept.outbox.find(name)?.files ?? [] : kept.files),
+      read: name => (name ? kept.outbox.find(name)?.files ?? [] : kept.files.filter(({ held }) => !held)),
       write: (name, change) => {
         const item = name && kept.outbox.find(name);
         if (item) {
@@ -203,7 +215,12 @@ export class ProjectScreen {
       urls: { createObjectURL: () => null, revokeObjectURL() {} },
     });
     kept.upload = async (file, signal) => {
-      const uploaded = await this.upload(file, signal);
+      if (this.pmTakesFiles === false) throw because(NEEDS_NEWER);
+      const uploaded = await this.upload(file, signal).catch(error => {
+        if (error?.message === UNREAD) throw because(CHOOSE_IT);
+        // The computer came back with an earlier gwt meanwhile.
+        throw this.pmTakesFiles === false ? because(NEEDS_NEWER) : error;
+      });
       this.pictures.take(uploaded.upload_id, file);
       return uploaded;
     };
@@ -250,7 +267,7 @@ export class ProjectScreen {
     this.picker.onchange = () => {
       const chosen = [...this.picker.files];
       this.picker.value = "";
-      if (chosen.length) this.note("message", this.kept.composer.choose(null, chosen));
+      if (chosen.length) this.take(chosen);
     };
     this.attach = element("button", { type: "button", className: "attach", ariaLabel: "Attach photos or files", hidden: true }, "+");
     this.attach.onclick = () => this.picker.click();
@@ -360,6 +377,8 @@ export class ProjectScreen {
     this.tabs.at(-1).tab.hidden = !screens.length;
     this.pmTakesFiles = pmTakesFiles;
     this.attach.hidden = !pmTakesFiles;
+    // The computer was updated meanwhile.
+    if (pmTakesFiles) for (const { id, error } of this.kept.files) if (error === NEEDS_NEWER) this.kept.composer.retry(null, id);
     // An earlier gwt has less, and what is missing is not left unsaid.
     this.older.hidden = pmTakesFiles && Boolean(screens.length);
     this.older.textContent = `${screens.length ? "Photos and files for the PM" : "Photos, files and gwt's other screens"} need a newer gwt on ${THERE}.`;
@@ -372,10 +391,14 @@ export class ProjectScreen {
     if (this.view) this.redraw();
   }
 
-  /// The files of the message that is being written, each until it is sent.
+  /// The files of the message that is being written, each until it is sent. What
+  /// holds the message back comes first, as a long list shows only its start.
   drawFiles() {
     const { element, kept } = this;
-    this.files.replaceChildren(...kept.files.map(({ id, name, state, error }) => {
+    const failed = kept.files.filter(({ state }) => state === "failed");
+    const isNew = failed.some(({ id }) => !this.failed.has(id));
+    this.failed = new Set(failed.map(({ id }) => id));
+    this.files.replaceChildren(...[...failed, ...kept.files.filter(file => !failed.includes(file))].map(({ id, name, state, error, held }) => {
       const drop = element("button", { type: "button", className: "quiet", ariaLabel: `Remove ${name}` }, "×");
       drop.onclick = () => {
         kept.composer.drop(null, id);
@@ -384,9 +407,10 @@ export class ProjectScreen {
       const again = element("button", { type: "button", className: "quiet" }, "Try again");
       again.onclick = () => kept.composer.retry(null, id);
       const now = { adding: "Adding…", failed: error }[state];
-      return element("li", {}, element("span", {}, element("b", {}, name), ...(now ? [element("small", { role: "status" }, now)] : [])), ...(state === "failed" ? [again] : []), drop);
+      return element("li", {}, element("span", {}, element("b", {}, name), ...(now ? [element("small", { role: "status" }, now)] : [])), ...(state === "failed" && !held ? [again] : []), drop);
     }));
     this.files.hidden = !kept.files.length;
+    if (isNew) this.files.scrollTop = 0;
     this.drawSend();
   }
 
@@ -770,16 +794,31 @@ export class ProjectScreen {
   }
 
   /// A picture or a file that is pasted joins those chosen with "+". Words, also
-  /// those beside it, stay the browser's to put in.
+  /// those beside it, stay the browser's to put in. One that cannot go holds the
+  /// message back until the person takes it out, so the words never go alone.
   paste(event) {
     const { clipboardData: data } = event;
     if (!data) return;
-    const { pasted, isUnread } = pastedFiles(data);
-    if (!pasted.length && !isUnread) return;
+    const pasted = pastedFiles(data);
+    if (!pasted.length) return;
     if (!data.getData("text/plain")) event.preventDefault();
-    if (!this.pmTakesFiles) return this.note("message", `Photos and files for the PM need a newer gwt on ${THERE}.`);
-    const problem = pasted.length ? this.kept.composer.choose(null, pasted) : "";
-    this.note("message", problem || (isUnread ? `This ${HERE} could not read what you pasted. Use + to choose it instead.` : ""));
+    this.take(pasted);
+  }
+
+  /// Files for the message that is being written. Those that cannot join it
+  /// stand there too, with the reason.
+  take(files) {
+    const read = files.filter(file => file !== NOT_HANDED_OVER);
+    this.note("message");
+    for (let left = files.length - read.length; left; left--) this.hold(NOT_HANDED_OVER.name, CHOOSE_IT);
+    const refused = read.length && this.kept.composer.choose(null, read);
+    if (refused) this.hold(read.length > 1 ? `${read.length} files` : read[0].name || "file", `${refused} Remove this, then use + to choose fewer.`);
+  }
+
+  /// It counts as no file of the message, and there is nothing to try again.
+  hold(name, error) {
+    this.kept.files = [...this.kept.files, { id: Symbol(name), name, state: "failed", error, held: true }];
+    this.kept.drawFiles();
   }
 
   /// It stands in the talk at once, and the field is free for the next one.
