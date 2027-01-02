@@ -371,11 +371,12 @@ fn pr_mutation_body<E: CliEnv>(env: &mut E, cmd: &PrCommand) -> std::io::Result<
     if let Some(body) = body.as_deref() {
         if let PrCommand::Edit { number, .. } | PrCommand::EditBody { number, .. } = cmd {
             let previous = env.fetch_pr_quarantine_context(*number)?;
-            let preserved = crate::session_launch::preserve_named_pr_author(body, &previous.body);
-            return Ok(Some(crate::session_launch::stamp_github_body(
-                &preserved,
+            return crate::session_launch::stamp_edited_github_body(
+                body,
+                &previous.body,
                 env.github_writer().as_ref(),
-            )));
+            )
+            .map(Some);
         }
     }
     Ok(body)
@@ -995,6 +996,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             ..
         } => {
             let body = mutation_body.as_deref().expect("PR creation body");
+            let title = crate::process::public_text(&title).map_err(super::io_as_api_error)?;
             let pr = dispatch_pr_mutation(
                 mutation_binding.as_ref(),
                 verification_guard.as_ref().map(|guard| {
@@ -1018,11 +1020,11 @@ pub(super) fn run_with_data<E: CliEnv>(
                         mutation_binding.as_ref().map(|binding| binding.owner_number),
                         body,
                     );
-                    let mut checked_body = crate::session_launch::with_named_pr_author(&body, author_session.as_ref());
+                    let mut checked_body = crate::session_launch::with_named_pr_author(&body, author_session.as_ref())?;
                     checked_body = crate::session_launch::stamp_github_body(
                         &checked_body,
                         env.github_writer().as_ref(),
-                    );
+                    )?;
                     let mut checked_head = head.clone();
                     if !draft {
                         let worktree = mutation_worktree.as_deref().expect("mutation worktree");
@@ -1132,6 +1134,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             add_labels,
             ..
         } => {
+            let title = title.as_deref().map(crate::process::public_text).transpose().map_err(super::io_as_api_error)?;
             let pr = dispatch_pr_mutation(
                 mutation_binding.as_ref(),
                 verification_guard.as_ref().map(|guard| {
@@ -1171,6 +1174,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             0
         }
         PrCommand::Close { number, comment } => {
+            let comment = comment.as_deref().map(crate::process::public_text).transpose().map_err(super::io_as_api_error)?;
             let pr = env
                 .close_pr(number, comment.as_deref())
                 .map_err(super::io_as_api_error)?;
@@ -1350,7 +1354,8 @@ pub(super) fn run_with_data<E: CliEnv>(
         PrCommand::Comment { number, file } => {
             let body = env.read_file(&file).map_err(super::io_as_api_error)?;
             let body =
-                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
+                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref())
+                    .map_err(super::io_as_api_error)?;
             env.comment_on_pr(number, &body)
                 .map_err(super::io_as_api_error)?;
             out.push_str(&format!("created comment on PR #{number}\n"));
@@ -1358,7 +1363,8 @@ pub(super) fn run_with_data<E: CliEnv>(
         }
         PrCommand::CommentBody { number, body } => {
             let body =
-                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
+                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref())
+                    .map_err(super::io_as_api_error)?;
             env.comment_on_pr(number, &body)
                 .map_err(super::io_as_api_error)?;
             out.push_str(&format!("created comment on PR #{number}\n"));
@@ -1380,6 +1386,7 @@ pub(super) fn run_with_data<E: CliEnv>(
         }
         PrCommand::ReviewThreadsReplyAndResolve { number, file } => {
             let body = env.read_file(&file).map_err(super::io_as_api_error)?;
+            let body = crate::process::public_text(&body).map_err(super::io_as_api_error)?;
             let resolved = env
                 .reply_and_resolve_pr_review_threads(number, &body, None)
                 .map_err(super::io_as_api_error)?;
@@ -1393,6 +1400,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             body,
             thread_id,
         } => {
+            let body = crate::process::public_text(&body).map_err(super::io_as_api_error)?;
             let resolved = env
                 .reply_and_resolve_pr_review_threads(number, &body, thread_id.as_deref())
                 .map_err(super::io_as_api_error)?;
@@ -3170,7 +3178,8 @@ mod tests {
         assert!(!env.pr_create_call_log[0].draft);
         assert!(env.pr_create_call_log[0]
             .body
-            .contains("— Codex · session "));
+            .lines()
+            .any(|line| line.trim() == "— Codex"));
         assert!(env
             .client
             .comments(gwt_github::IssueNumber(42))
@@ -4171,7 +4180,8 @@ mod tests {
             .last()
             .unwrap()
             .body
-            .contains("— Codex · session "));
+            .lines()
+            .any(|line| line.trim() == "— Codex"));
         // pr-management FR-007: the section is there, the words are not.
         let created = &env.pr_create_call_log.last().unwrap().body;
         assert!(
@@ -5958,13 +5968,14 @@ fn main() -> ExitCode {
     #[test]
     fn pr_edit_body_retains_the_original_named_producer() {
         let repo = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path());
         let mut producer =
             gwt_agent::Session::new(repo.path(), "work/issue-42", gwt_agent::AgentId::Codex);
         producer.id = "producer".into();
         let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
         seed_readable_pr_body(&mut env);
         env.pr_quarantine_contexts.get_mut(&7).unwrap().body =
-            crate::session_launch::with_named_pr_author("Original description", Some(&producer));
+            crate::session_launch::with_named_pr_author("Original description", Some(&producer)).unwrap();
         let body = pr_mutation_body(
             &mut env,
             &PrCommand::EditBody {
@@ -5978,11 +5989,12 @@ fn main() -> ExitCode {
         .unwrap()
         .unwrap();
         assert!(body.starts_with("Rewritten description"));
-        assert!(body.contains("— Codex · session producer"), "{body}");
+        assert!(!body.contains("producer"));
+        assert!(body.contains("— Codex"), "{body}");
         assert!(body.contains("\"phase\":\"pr_author\""), "{body}");
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— Codex · session producer")
+                .filter(|line| line.trim() == "— Codex")
                 .count(),
             1,
             "{body}"
@@ -5990,15 +6002,38 @@ fn main() -> ExitCode {
     }
 
     #[test]
+    fn pr_edit_refuses_a_malformed_private_writer_marker() {
+        let repo = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path());
+        let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
+        seed_readable_pr_body(&mut env);
+        let body = "Rewritten\n\n<!-- gwt-agent-work {\"session_id\":\"8f7e6d5c-fixture\",} -->";
+        assert!(pr_mutation_body(
+            &mut env,
+            &PrCommand::EditBody {
+                number: 7,
+                base: None,
+                title: None,
+                body: Some(body.into()),
+                add_labels: vec![],
+            },
+        ).is_err());
+    }
+
+    #[test]
     fn pr_edit_and_comment_stamp_a_different_editor_once() {
         let repo = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path());
         let mut producer =
             gwt_agent::Session::new(repo.path(), "work/issue-42", gwt_agent::AgentId::Codex);
         producer.id = "producer".into();
         let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
         seed_readable_pr_body(&mut env);
         env.pr_quarantine_contexts.get_mut(&7).unwrap().body =
-            crate::session_launch::with_named_pr_author("Original description", Some(&producer));
+            crate::session_launch::stamp_github_body(
+                "Original description",
+                Some(&crate::session_launch::github_writer_for_session(repo.path(), &producer)),
+            ).unwrap();
         env.github_writer = Some(crate::session_launch::GithubWriter {
             name: String::new(),
             detail: "Grok Build".to_string(),
@@ -6022,14 +6057,14 @@ fn main() -> ExitCode {
         .unwrap();
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— Codex · session producer")
+                .filter(|line| line.trim() == "— Codex · Writer 1")
                 .count(),
             1,
             "{body}"
         );
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— Grok Build · session editor")
+                .filter(|line| line.trim() == "— Grok Build · Writer 2")
                 .count(),
             1,
             "{body}"
@@ -6041,7 +6076,7 @@ fn main() -> ExitCode {
                 number: 7,
                 base: None,
                 title: None,
-                body: Some(body.clone()),
+                body: Some("Rewritten description".into()),
                 add_labels: vec![],
             },
         )
@@ -6063,11 +6098,12 @@ fn main() -> ExitCode {
         let comment = env.pr_comments.last().expect("stored comment");
         assert_eq!(comment.0, 7);
         assert!(comment.1.contains("レビューメモ"));
+        assert!(!comment.1.contains("editor"));
         assert_eq!(
             comment
                 .1
                 .lines()
-                .filter(|line| line.trim() == "— Grok Build · session editor")
+                .filter(|line| line.trim() == "— Grok Build")
                 .count(),
             1
         );

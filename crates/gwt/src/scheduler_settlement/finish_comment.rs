@@ -89,6 +89,16 @@ impl FinishComment {
         format!("{}\n", parts.collect::<Vec<_>>().join("\n\n"))
     }
 
+    fn prepare_publication(&mut self) -> io::Result<()> {
+        for part in [&mut self.merged, &mut self.certified, &mut self.signature, &mut self.worked]
+            .into_iter()
+            .flatten()
+        {
+            *part = crate::session_launch::refresh_github_stamp(part)?;
+        }
+        Ok(())
+    }
+
     fn says_something(&self) -> bool {
         self.merged.is_some() || self.certified.is_some() || self.worked.is_some()
     }
@@ -109,7 +119,7 @@ impl FinishComment {
         }
     }
 
-    fn tell(&mut self, step: FinishStep, issue_number: u64) {
+    fn tell(&mut self, step: FinishStep, issue_number: u64) -> io::Result<()> {
         match step {
             FinishStep::Worked(text) => self.worked = Some(text),
             FinishStep::Merged {
@@ -140,11 +150,12 @@ impl FinishComment {
                         delivery.pr_number,
                         delivery.merge_sha.as_deref(),
                         &MergedIssueSettlementAction::Close { delegated: false },
-                    ));
+                    )?);
                 }
                 self.told = Told::Closed;
             }
         }
+        Ok(())
     }
 }
 
@@ -199,21 +210,25 @@ pub(crate) fn tell<C: IssueClient + ?Sized>(
         .filter(|_| lock.is_ok())
         .filter(|earlier| earlier.takes(&step, snapshot.state));
     let mut told = FinishComment::default();
-    told.tell(step.clone(), number.0);
+    told.tell(step.clone(), number.0).map_err(settlement_stamp_error)?;
+    told.prepare_publication().map_err(settlement_stamp_error)?;
     let mut written = None;
-    let joined = earlier.and_then(|earlier| {
-        let mut joined = earlier.clone();
-        joined.tell(step, number.0);
+    let joined = if let Some((earlier, on_issue)) = earlier.and_then(|earlier| {
+        snapshot.comments.iter().find(|comment| comment.id.0 == earlier.comment_id)
+            .map(|comment| (earlier, comment))
+    }) {
         // Somebody may have edited or removed it.
-        let on_issue = snapshot
-            .comments
-            .iter()
-            .find(|comment| comment.id.0 == earlier.comment_id)?;
+        let mut joined = earlier.clone();
+        joined.tell(step, number.0).map_err(settlement_stamp_error)?;
+        joined.prepare_publication().map_err(settlement_stamp_error)?;
+        let body = joined.body();
         // An attempt whose save failed already wrote the new text.
-        let done = same_text(&on_issue.body, &joined.body());
+        let done = same_text(&on_issue.body, &body);
         let ours = done || same_text(&on_issue.body, &earlier.body());
-        (ours && joined.body().len() <= LONGEST).then_some((joined, done))
-    });
+        (ours && body.len() <= LONGEST).then_some((joined, done))
+    } else {
+        None
+    };
     let mut stays = false;
     if let Some((joined, done)) = joined {
         stays = done

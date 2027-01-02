@@ -20656,14 +20656,14 @@ impl SchedulerState {
         diagnostic
     }
 
-    fn record_claim_update_success(&mut self, claim: &ClaimComment, now: &str) {
+    fn record_claim_update_success(&mut self, claim: &ClaimComment, owner: &str, now: &str) {
         let diagnostic = self
             .claim_diagnostics
             .entry(claim.issue_number)
             .or_default();
         diagnostic.state = SchedulerClaimHealth::Active;
         diagnostic.claim_id = Some(claim.claim_id.clone());
-        diagnostic.owner = Some(claim.owner.clone());
+        diagnostic.owner = Some(owner.to_string());
         diagnostic.expires_at = Some(claim.expires_at.clone());
         diagnostic.last_attempt_at = Some(now.to_string());
         diagnostic.last_success_at = Some(now.to_string());
@@ -20704,7 +20704,7 @@ impl SchedulerState {
         };
         match result {
             Ok(ClaimAcquireOutcome::Acquired(claim)) => {
-                self.record_claim_update_success(claim, now)
+                self.record_claim_update_success(claim, &claim.owner, now)
             }
             Ok(ClaimAcquireOutcome::Blocked(claim))
             | Ok(ClaimAcquireOutcome::Lost {
@@ -20755,7 +20755,9 @@ impl SchedulerState {
                 claim,
                 conflicting_claims,
             }) => {
-                self.record_claim_update_success(claim, now);
+                // The public owner may have been migrated. The pending
+                // release still uses the exact identity saved by the scheduler.
+                self.record_claim_update_success(claim, owner, now);
                 conflicting_claims
             }
             Ok(ClaimRenewOutcome::NotRenewed {
@@ -25200,7 +25202,7 @@ impl SchedulerState {
                             &effect.effect_id,
                             now,
                         ) {
-                            self.record_claim_update_success(&claim, now);
+                            self.record_claim_update_success(&claim, &claim.owner, now);
                             launches.extend(
                                 self.launch_request_for(&format!("launch:{}", effect.effect_id)),
                             );

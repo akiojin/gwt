@@ -60,6 +60,10 @@ impl LazyIssueClient {
 }
 
 impl IssueClient for LazyIssueClient {
+    fn viewer_can_update_issue(&self, number: IssueNumber) -> Result<bool, gwt_github::client::ApiError> {
+        self.resolve()?.viewer_can_update_issue(number)
+    }
+
     fn authenticated_login(&self) -> Result<Option<String>, gwt_github::client::ApiError> {
         self.resolve()?.authenticated_login()
     }
@@ -78,6 +82,13 @@ impl IssueClient for LazyIssueClient {
         since: Option<&gwt_github::client::UpdatedAt>,
     ) -> Result<gwt_github::client::FetchResult, gwt_github::client::ApiError> {
         self.resolve()?.fetch(number, since)
+    }
+
+    fn fetch_for_staged_cleanup(
+        &self,
+        number: IssueNumber,
+    ) -> Result<IssueSnapshot, gwt_github::client::ApiError> {
+        self.resolve()?.fetch_for_staged_cleanup(number)
     }
 
     fn patch_body(

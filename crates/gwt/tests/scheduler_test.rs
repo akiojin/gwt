@@ -3693,7 +3693,7 @@ fn live_claim_renewal_retains_ttl_without_relaunch_and_reports_failures() {
     });
     monitor.set_gui_connected(true);
     scan_queued_candidates(&mut monitor, &[issue(42, &["bug"])], "2026-10-08T10:00:00Z");
-    monitor.claim_next_launch_requests(&client, "host-a/user/1", "2026-10-08T10:00:00Z");
+    monitor.claim_next_launch_requests(&client, "pc-aabbccdd11223344:gwt:1", "2026-10-08T10:00:00Z");
     let launches = monitor.take_pending_launch_requests();
     let identity = monitor.prefs().claim_identities[0].clone();
     monitor.set_update_drain(
@@ -3789,6 +3789,57 @@ fn live_claim_renewal_retains_ttl_without_relaunch_and_reports_failures() {
 /// pre-identity-migration claims (old owner format, still marked active) plus
 /// one live current-format claim. While the live claim holds, the issue is
 /// blocked; once it lapses the issue must recover instead of starving.
+#[test]
+fn renewal_with_a_public_owner_retains_the_saved_identity_for_release() {
+    use gwt_github::issue_auto_claim::{ClaimReleaseOutcome, ClaimRenewOutcome};
+
+    let client = FakeIssueClient::new();
+    client.seed(github_issue_number(42, vec![]));
+    let mut monitor = test_monitor(SchedulerConfig {
+        enabled: true,
+        claim_ttl_secs: 30,
+        ..Default::default()
+    });
+    monitor.set_gui_connected(true);
+    let now = "2026-10-08T10:00:11Z";
+    let owner = "fixture-host:fixture-account:1";
+    scan_queued_candidates(&mut monitor, &[issue(42, &["bug"])], "2026-10-08T10:00:00Z");
+    monitor.claim_next_launch_requests(&client, owner, "2026-10-08T10:00:00Z");
+    let identity = monitor.prefs().claim_identities[0].clone();
+    let renewal = gwt::SchedulerEffectPayload::RenewClaim {
+        issue_number: identity.issue_number,
+        claim_id: identity.claim_id.clone(),
+        owner: owner.into(),
+        generation_id: "live-generation".into(),
+        ttl_secs: 30,
+    };
+    let observed = ClaimComment {
+        comment_id: None,
+        claim_id: identity.claim_id.clone(),
+        owner: "pc-aabbccdd11223344:gwt:1".into(),
+        issue_number: identity.issue_number,
+        status: ClaimStatus::Active,
+        heartbeat_at: now.into(),
+        expires_at: "2026-10-08T10:00:41Z".into(),
+        launched_work_id: Some("work/issue-42".into()),
+    };
+    monitor.record_claim_renewal_result(&renewal, &Ok(ClaimRenewOutcome::Renewed {
+        claim: observed.clone(),
+        conflicting_claims: vec![],
+    }), now);
+
+    let release = gwt::SchedulerEffectPayload::ReleaseClaim {
+        issue_number: identity.issue_number,
+        claim_id: identity.claim_id,
+        owner: owner.into(),
+    };
+    monitor.record_claim_release_result(
+        &release, &Ok(ClaimReleaseOutcome::Released(observed)), now
+    );
+    let status = serde_json::to_value(monitor.agent_status_at(now)).unwrap();
+    assert_eq!(status["inbox"][0]["claim_diagnostics"]["state"], "released");
+}
+
 #[test]
 fn issue_3287_expired_old_format_claims_recover_after_current_claim_lapses() {
     let client = FakeIssueClient::new();

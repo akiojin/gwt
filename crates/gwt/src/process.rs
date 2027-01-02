@@ -39,12 +39,99 @@ fn normalize_hostname(value: Option<&str>) -> String {
         .unwrap_or_else(|| "unknown-host".to_string())
 }
 
-/// Stable owner identity for remote Issue claims. The host component prevents
-/// same-user/PID collisions across machines; old persisted claims remain
-/// readable because parsing still treats owner as an opaque string.
+/// Who a claim on an Issue belongs to. The claim is public, so it names this
+/// computer by a random marker. Earlier versions wrote `host:account:pid`; the
+/// form is the same, and what they left here still counts as this computer's.
 pub fn current_claim_owner() -> String {
-    let hostname = current_hostname();
-    format!("{}:{}:{}", hostname, current_username(), std::process::id())
+    gwt_core::public_identity::owner(&public_marker(), std::process::id())
+}
+
+/// The marker of this computer, made once and kept beside the shared requests.
+/// While that file cannot be read or made, a marker of this process stands in
+/// and the file is tried again: no name gets out, and as soon as the lasting
+/// marker is there, both count as this computer.
+fn public_marker() -> String {
+    use gwt_core::{
+        public_identity::{marker, remember_this_computer},
+        sharing::MachineId,
+    };
+    static LASTING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static STAND_IN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(marker) = LASTING.get() {
+        return marker.clone();
+    }
+    let known = |id: &MachineId| {
+        let host = current_hostname();
+        let marker = marker(id, &host);
+        remember_this_computer(format!("{host}:{}", current_username()), &marker);
+        marker
+    };
+    // A scan that has used its time up must not lose who it is.
+    let _own = gwt_core::operation_deadline::ScopedOperationDeadline::enter_own(
+        gwt_core::operation_deadline::now() + std::time::Duration::from_secs(2),
+    );
+    match crate::request_task_sharing::this_machine() {
+        Ok(id) => LASTING.get_or_init(|| known(&id)).clone(),
+        Err(error) => {
+            tracing::warn!(%error, "the lasting marker of this computer is not there");
+            STAND_IN
+                .get_or_init(|| known(&MachineId::generate()))
+                .clone()
+        }
+    }
+}
+
+/// The computer that holds a claim, for a screen of this person: this one and
+/// the person's other computers by name, one of somebody else by its marker.
+pub fn claim_computer_name(owner: &str) -> String {
+    let own = current_claim_owner();
+    if same_host_and_user(owner, &own) {
+        return current_hostname();
+    }
+    let name = match gwt_core::public_identity::marker_of(owner) {
+        Some(marker) => crate::request_task_sharing::own_computer_name(marker)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not read the names of the other computers");
+                None
+            })
+            .unwrap_or_else(|| format!("Computer {}", &marker[marker.len() - 4..])),
+        None => owner.split(':').next().unwrap_or(owner).to_string(),
+    };
+    name.chars().filter(|c| !c.is_control()).take(100).collect()
+}
+
+/// `text` as it may go to an Issue, a PR or a tracked file. See
+/// [`gwt_core::public_identity::hide_private_places`].
+pub fn public_text(text: &str) -> std::io::Result<String> {
+    say_local_names()?;
+    Ok(gwt_core::public_identity::hide_private_places(text))
+}
+
+/// Load the names a public text must hide before preparing a public write.
+pub fn say_local_names() -> std::io::Result<()> {
+    let host = current_host_identity();
+    let mut computer = vec![host.host_id.clone(), host.system_hostname.clone()];
+    computer.extend(crate::request_task_sharing::own_computer_names().map_err(|error| {
+        std::io::Error::new(error.kind(), format!("cannot load computer names for public redaction: {error}"))
+    })?);
+    gwt_core::public_identity::set_local_names(gwt_core::public_identity::LocalNames {
+        computer,
+        account: current_username(),
+    });
+    Ok(())
+}
+
+/// `text` for a screen of this person, with a name for every computer that a
+/// claim shows by its marker.
+pub fn with_computer_names(text: &str) -> String {
+    static OWNER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\bpc-[0-9a-f]{16}:gwt:[0-9]+").expect("owners by marker")
+    });
+    OWNER
+        .replace_all(text, |owner: &regex::Captures<'_>| {
+            claim_computer_name(&owner[0])
+        })
+        .into_owned()
 }
 
 /// The source is explicit so CLI and daemon cannot silently choose different
@@ -101,34 +188,12 @@ pub fn current_hostname() -> String {
     current_host_identity().host_id.clone()
 }
 
-/// Issue #4852 AC-2: the `hostname:user` prefix of a claim owner minted by
-/// [`current_claim_owner`], without the pid. `None` when the owner does not
-/// carry the three-part shape (a bare hostname from `queue push`, or an
-/// opaque legacy owner), so a prefix is never invented for it.
-pub fn claim_owner_host_user(owner: &str) -> Option<&str> {
-    let (prefix, pid) = owner.trim().rsplit_once(':')?;
-    if pid.is_empty() || !pid.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    prefix.contains(':').then_some(prefix)
-}
-
-/// Issue #4852 AC-2: whether two claim owners name the same `hostname:user`,
-/// whatever pid each carries. A Monitor process that restarted keeps meeting
-/// the claim comments its predecessor pid wrote on the same host; those are
-/// its own claims, not a foreign hold, so pid is deliberately not compared.
-/// Owners without the `hostname:user:pid` shape only match exactly.
+/// Issue #4852 AC-2: whether two claim owners name the same computer, whatever
+/// pid each carries. A Monitor process that restarted keeps meeting the claim
+/// comments its predecessor pid wrote here; those are its own claims, not a
+/// foreign hold, so pid is deliberately not compared.
 pub fn same_host_and_user(owner_a: &str, owner_b: &str) -> bool {
-    if owner_a.trim() == owner_b.trim() {
-        return true;
-    }
-    match (
-        claim_owner_host_user(owner_a),
-        claim_owner_host_user(owner_b),
-    ) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
+    gwt_core::public_identity::same_computer(owner_a, owner_b)
 }
 
 /// Return the current username, falling back to the platform environment.
@@ -736,39 +801,51 @@ mod tests {
     }
 
     #[test]
-    fn claim_owner_contains_host_username_and_pid() {
+    fn claim_owner_shows_neither_computer_nor_account() {
         let owner = current_claim_owner();
+        assert!(gwt_core::public_identity::marker_of(&owner).is_some());
         assert_eq!(owner.split(':').count(), 3);
         assert!(owner.ends_with(&format!(":{}", std::process::id())));
+        assert!(!owner.contains(&current_hostname()));
+        assert_eq!(current_claim_owner(), owner);
     }
 
-    /// Issue #4852 AC-2: a claim written by an earlier pid of this host/user
-    /// is our own; another host or user with the same pid is not.
+    /// Issue #4852 AC-2: a claim written by an earlier pid of this computer is
+    /// our own, also one an earlier version of gwt left under its name; that of
+    /// another computer or account is not.
     #[test]
-    fn same_host_and_user_ignores_pid_but_not_host_or_user() {
+    fn same_host_and_user_ignores_pid_but_not_computer_or_account() {
         let mine = current_claim_owner();
-        let other_pid = format!(
-            "{}:{}:{}",
-            current_hostname(),
-            current_username(),
-            std::process::id().wrapping_add(1)
-        );
-        assert!(same_host_and_user(&mine, &mine));
-        assert!(same_host_and_user(&mine, &other_pid));
-        assert!(same_host_and_user(&other_pid, &mine));
-        assert!(same_host_and_user("host-a:alice:10", "host-a:alice:20"));
-        assert!(!same_host_and_user("host-a:alice:10", "host-b:alice:10"));
-        assert!(!same_host_and_user("host-a:alice:10", "host-a:bob:10"));
-        // Owners without the three-part shape never gain a prefix match.
-        assert!(!same_host_and_user("host-a", "host-a:alice:10"));
-        assert!(!same_host_and_user("host-a/session", "host-a/session-2"));
-        assert!(same_host_and_user("host-a/session", "host-a/session"));
+        let (host, account) = (current_hostname(), current_username());
+        for own in [
+            gwt_core::public_identity::owner(&public_marker(), 1),
+            format!("{host}:{account}:2"),
+        ] {
+            assert!(same_host_and_user(&mine, &own), "{own}");
+            assert!(same_host_and_user(&own, &mine), "{own}");
+            assert_eq!(claim_computer_name(&own), host);
+        }
+        for other in [
+            format!("other-host:{account}:2"),
+            format!("{host}:other-user:2"),
+            "pc-0123456789abcdef:gwt:2".to_string(),
+            host.clone(),
+        ] {
+            assert!(!same_host_and_user(&mine, &other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_claim_of_another_computer_has_a_name_for_the_screen() {
+        assert_eq!(claim_computer_name("studio:hana:7"), "studio");
         assert_eq!(
-            claim_owner_host_user("host-a:alice:10"),
-            Some("host-a:alice")
+            claim_computer_name("pc-0123456789abcdef:gwt:7"),
+            "Computer cdef"
         );
-        assert_eq!(claim_owner_host_user("host-a:alice:x"), None);
-        assert_eq!(claim_owner_host_user("alice:10"), None);
+        assert_eq!(
+            with_computer_names("pc-0123456789abcdef:gwt:7 has queued the Issue"),
+            "Computer cdef has queued the Issue"
+        );
     }
 
     #[test]
