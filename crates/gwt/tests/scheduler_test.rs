@@ -3785,10 +3785,6 @@ fn live_claim_renewal_retains_ttl_without_relaunch_and_reports_failures() {
     );
 }
 
-/// Issue #3683 AC-4: the exact shape observed on #3287 — two expired
-/// pre-identity-migration claims (old owner format, still marked active) plus
-/// one live current-format claim. While the live claim holds, the issue is
-/// blocked; once it lapses the issue must recover instead of starving.
 #[test]
 fn renewal_with_a_public_owner_retains_the_saved_identity_for_release() {
     use gwt_github::issue_auto_claim::{ClaimReleaseOutcome, ClaimRenewOutcome};
@@ -3840,6 +3836,10 @@ fn renewal_with_a_public_owner_retains_the_saved_identity_for_release() {
     assert_eq!(status["inbox"][0]["claim_diagnostics"]["state"], "released");
 }
 
+/// Issue #3683 AC-4: the exact shape observed on #3287 — two expired
+/// pre-identity-migration claims (old owner format, still marked active) plus
+/// one live current-format claim. While the live claim holds, the issue is
+/// blocked; once it lapses the issue must recover instead of starving.
 #[test]
 fn issue_3287_expired_old_format_claims_recover_after_current_claim_lapses() {
     let client = FakeIssueClient::new();
