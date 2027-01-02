@@ -19031,6 +19031,10 @@ impl AppRuntime {
             && !pending_pm_restart_resume)
             .then(|| window_id.clone());
         if let Some(detail) = pm_failure {
+            let for_now = pm::pm_refusal_is_for_now(detail);
+            if !for_now {
+                self.give_up_the_left_conversation(&context.project_root);
+            }
             // An RPC error can leave the exact launch in cleanup. Only the
             // worker's ACK (including proof it never sent the request) permits
             // reuse. Completed owner failure receipts need no cancellation.
@@ -19041,7 +19045,7 @@ impl AppRuntime {
                     .is_ok_and(|ack| matches!(ack.acknowledgement, Some(Ok(()))))
             {
                 self.report_pm_launch_failure(&context, &window_id, detail);
-            } else if pending_pm_restart_resume && !Self::a_step_comes_first(detail) {
+            } else if pending_pm_restart_resume && !for_now {
                 if let Some(state) = self.project_state_mut(&context) {
                     state.pending_pm_launches.remove(&window_id);
                 }

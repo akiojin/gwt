@@ -4479,7 +4479,137 @@ fn resumable_claude_account(home: &Path) -> gwt_agent::ExecutionAccount {
     }
 }
 
+/// launch-resolver FR-039: a refusal that passes by itself says nothing against
+/// the conversation, so the next start goes on with it. Who starts that one goes
+/// by the setting.
+#[test]
+fn a_restart_refused_for_now_keeps_its_conversation() {
+    let capacity = "Machine Agent capacity observation is unavailable; wait for the next fresh measurement";
+    let place = "The saved Session worktree already has a live or pending owner pane";
+    for (detail, cleaned, auto_start) in [
+        (capacity, true, false),
+        (capacity, false, false),
+        (place, true, false),
+        (capacity, true, true),
+    ] {
+        eprintln!("{detail}, cleaned: {cleaned}, auto_start: {auto_start}");
+        let failure = RestartFailure::ForNow {
+            detail,
+            cleaned,
+            auto_start,
+        };
+        check_pm_restart(true, true, false, Some(failure));
+    }
+}
+
+/// The same for a move to another account, whose launch opens a copy. Once a
+/// refusal speaks against the conversation, it is only handed over.
+#[test]
+fn a_move_refused_for_now_still_takes_its_conversation_along() {
+    use gwt_core::usage::{account_limits, LimitObservation, UsageProvider};
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    fs::create_dir_all(temp.path().join(".claude/projects/p")).unwrap();
+    let notice = r#"{"skipDangerousModePermissionPrompt":true}"#;
+    fs::write(temp.path().join(".claude/settings.json"), notice).unwrap();
+    let (_, (first, second)) = gwt::execution_environments::mutate(|store| {
+        let first = store.register_account("claude").unwrap().id.clone();
+        Ok((first, store.add_pool_account("claude")?))
+    })
+    .unwrap();
+    fs::write(
+        Path::new(second.credential_home.as_ref().unwrap()).join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#,
+    )
+    .unwrap();
+    let limit = account_limits::AccountLimit {
+        provider: UsageProvider::ClaudeCode,
+        account_id: first.clone(),
+        observation: LimitObservation {
+            detected_at: gwt_core::timestamp::UtcTimestamp::now(),
+            resets_at: Some("2999-01-01T00:00:00Z".parse().unwrap()),
+            series: None,
+        },
+    };
+    account_limits::record_account_limit(&account_limits::account_limits_path(), limit).unwrap();
+
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, recorded_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let mut session = gwt_agent::Session::new(&worktree, "", gwt_agent::AgentId::ClaudeCode);
+    session.agent_session_id = Some("conversation".into());
+    session.execution_account = Some(gwt_agent::ExecutionAccount {
+        account_id: first,
+        env_key: "CLAUDE_CONFIG_DIR".into(),
+        credential_home: None,
+        owner_identity: None,
+    });
+    session.save(&runtime.sessions_dir).unwrap();
+    let reply = serde_json::json!({
+        "type": "assistant", "uuid": "m0", "sessionId": "conversation", "cwd": worktree,
+        "timestamp": "2026-12-25T01:00:00Z",
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}],
+            "usage": {"input_tokens": 10, "output_tokens": 5}},
+    });
+    let transcript = temp.path().join(".claude/projects/p/conversation.jsonl");
+    fs::write(transcript, format!("{reply}\n")).unwrap();
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let registration = pm_registration_fixture(&session.id, &worktree);
+    gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+    gwt::pm_registry::set_pm_auto_start(&repo, true).unwrap();
+    let started_over = || {
+        let prefs = gwt::pm_registry::load_pm_prefs(&prefs).unwrap();
+        prefs.new_conversations.len()
+    };
+    let context = runtime.test_context();
+    let refuse = |runtime: &mut AppRuntime, detail: &str| {
+        let launches = &runtime.pending_launch_completions;
+        let (id, pending) = launches.iter().next().expect("a launch");
+        let cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        let refused = super::super::RemoteOwnerLaunchComplete {
+            context: context.clone(),
+            window_id: id.clone(),
+            generation: pending.generation,
+            owner_pane_id: pending.owner_pane_id.clone(),
+            operation_id: pending.operation_id.clone(),
+            client_cell: pending.client_cell.clone(),
+            cancel_ack: std::sync::Arc::new(tokio::sync::Mutex::new(cancellation)),
+            restore_refusal: None,
+            restore_feedback: None,
+            result: Err(detail.into()),
+        };
+        runtime.handle_remote_owner_launch_complete(refused);
+        assert!(!runtime.pm_start_in_flight(&context));
+        runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Automatic);
+        drain_pm_worktree_preparation(runtime, &recorded_events);
+        assert_eq!(runtime.pending_launch_completions.len(), 1);
+    };
+
+    runtime.restart_pm(&context, false).unwrap();
+    drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+    assert_eq!(started_over(), 0, "the first launch opens a copy");
+    for _ in 0..2 {
+        refuse(
+            &mut runtime,
+            "Machine Agent census is uncertain; wait for the next fresh measurement",
+        );
+        assert_eq!(started_over(), 0, "and so does the next");
+    }
+    refuse(&mut runtime, "Original account unavailable");
+    assert_eq!(started_over(), 1, "a new conversation");
+}
+
 enum RestartFailure {
+    /// `cleaned`: the owner confirms that nothing of the launch is left.
+    ForNow {
+        detail: &'static str,
+        cleaned: bool,
+        auto_start: bool,
+    },
     Cleaned,
     CleanupPending,
     Registered,
@@ -4695,6 +4825,58 @@ fn check_pm_restart(
         assert!(
             gwt_agent::Session::load(&runtime.sessions_dir.join("pm-session-live.toml")).is_ok()
         );
+    }
+    if let Some(RestartFailure::ForNow {
+        detail,
+        cleaned,
+        auto_start,
+    }) = failure_mode
+    {
+        gwt::pm_registry::set_pm_auto_start(&repo, auto_start).unwrap();
+        let mut cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        if !cleaned {
+            cancellation.acknowledgement = Some(Err("cleanup pending".into()));
+        }
+        runtime.handle_remote_owner_launch_complete(super::super::RemoteOwnerLaunchComplete {
+            context: runtime.test_context(),
+            window_id: id,
+            generation: pending.generation,
+            owner_pane_id: pending.owner_pane_id.clone(),
+            operation_id: pending.operation_id.clone(),
+            client_cell: pending.client_cell.clone(),
+            cancel_ack: std::sync::Arc::new(tokio::sync::Mutex::new(cancellation)),
+            restore_refusal: None,
+            restore_feedback: None,
+            result: Err(detail.into()),
+        });
+        let context = runtime.test_context();
+        assert!(!runtime.pm_start_in_flight(&context), "nothing at once");
+        let prefs = gwt::pm_registry::load_pm_prefs(&prefs_path).unwrap();
+        assert!(prefs.start_block.unwrap().reason.contains(detail));
+        // The next look, and the project that is opened again.
+        runtime.retry_transient_pm_launch_failures();
+        let mut tabs = std::mem::take(&mut runtime.pending_startup_pm_tabs);
+        assert!(!auto_start || tabs == ["tab-1"], "it is looked at again");
+        tabs.push("tab-1".into());
+        for tab in tabs {
+            let trigger = runtime.queued_pm_ensure_trigger(&tab);
+            runtime.ensure_pm_agent_for_tab(&tab, trigger);
+        }
+        assert_eq!(runtime.pm_start_in_flight(&context), auto_start);
+        if !auto_start {
+            runtime.handle_frontend_event(
+                "client-1".into(),
+                FrontendEvent::RestartPmAgent {
+                    new_conversation: false,
+                },
+            );
+        }
+        drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+        let launches = runtime.pending_launch_completions.values();
+        let goes_on: Vec<bool> = launches.map(|launch| launch.pm_restart_resume).collect();
+        assert_eq!(goes_on, [true], "one start, with the same conversation");
+        assert!(told().is_empty(), "no new conversation was told of");
+        return;
     }
     if let Some(mode) = failure_mode {
         if !matches!(mode, RestartFailure::Cleaned) {

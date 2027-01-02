@@ -114,9 +114,16 @@ pub(crate) struct PmFallbackRestarts {
     /// The Session whose place the next Project Manager takes. Its registration
     /// is released before the start, which can fail, so it is kept until one is
     /// registered: that one reads the handover, whichever start it was.
-    left_behind: Option<String>,
+    left_behind: Option<LeftBehind>,
     /// The next start is one that waited for the person's answer to a notice.
     after_an_answer: bool,
+}
+
+struct LeftBehind {
+    session: String,
+    /// Nothing has spoken against its conversation yet, so the next start goes
+    /// on with it, and does not only read the handover.
+    goes_on: bool,
 }
 
 /// The PMs that wait for the person's answer to Claude Code's notice
@@ -151,9 +158,8 @@ impl PmFallbackRestarts {
         self.not_before = None;
     }
 
-    #[cfg(test)]
     pub(super) fn left_behind(&self) -> Option<&str> {
-        self.left_behind.as_deref()
+        Some(&self.left_behind.as_ref()?.session)
     }
 
     fn is_waiting(&self, now: Instant) -> bool {
@@ -519,6 +525,14 @@ fn pm_place_may_be_taken(detail: &str) -> bool {
     ]
     .iter()
     .any(|refusal| detail.contains(refusal))
+}
+
+/// Whether `detail` passes by itself, or after a step of the person. It says
+/// nothing against the conversation.
+pub(super) fn pm_refusal_is_for_now(detail: &str) -> bool {
+    pm_launch_refusal_is_transient(detail)
+        || pm_place_may_be_taken(detail)
+        || AppRuntime::a_step_comes_first(detail)
 }
 
 /// Who asked for the PM.
@@ -973,20 +987,16 @@ impl AppRuntime {
                 PmEnsureTrigger::Restart(source) if prefs.registration.is_none() => (source, None),
                 PmEnsureTrigger::StartOver => (None, Some(STARTED_OVER.to_string())),
                 PmEnsureTrigger::RestartFallback(reason) => (None, Some(reason)),
-                _ => (
-                    None,
-                    prefs
-                        .registration
-                        .is_some()
-                        .then(|| CONVERSATION_GONE.to_string()),
-                ),
+                _ if prefs.registration.is_some() => (None, Some(CONVERSATION_GONE.to_string())),
+                _ => (self.conversation_that_goes_on(&project_root), None),
             };
             if asked {
                 if let Some(state) = self.project_state_for_root_mut(&project_root) {
-                    state
-                        .pm_fallback_restarts
-                        .left_behind
-                        .clone_from(&restart_source);
+                    state.pm_fallback_restarts.left_behind =
+                        restart_source.clone().map(|session| LeftBehind {
+                            session,
+                            goes_on: true,
+                        });
                 }
             }
             events.extend(self.spawn_pm_agent(tab_id, &project_root, restart_source, left_behind));
@@ -1323,7 +1333,7 @@ impl AppRuntime {
             // The conversation goes on after the answer.
             if let Some(state) = self.project_state_mut(context) {
                 let restarts = &mut state.pm_fallback_restarts;
-                let source = restarts.left_behind.clone();
+                let source = restarts.left_behind().map(str::to_string);
                 restarts.deferred_source = restarts.deferred_source.take().or(source);
             }
             self.hold_pm_until_the_notice_is_answered(&context.tab_id);
@@ -1331,6 +1341,24 @@ impl AppRuntime {
             self.report_pm_launch_failure(context, window_id, detail);
         }
         true
+    }
+
+    /// The conversation of a start that was refused only for now.
+    fn conversation_that_goes_on(&self, project_root: &Path) -> Option<String> {
+        let restarts = &self
+            .project_state_for_root(project_root)?
+            .pm_fallback_restarts;
+        let left = restarts.left_behind.as_ref().filter(|left| left.goes_on)?;
+        Some(left.session.clone())
+    }
+
+    /// The next PM starts a new conversation and reads the handover of this one.
+    pub(super) fn give_up_the_left_conversation(&mut self, project_root: &Path) {
+        let state = self.project_state_for_root_mut(project_root);
+        if let Some(left) = state.and_then(|state| state.pm_fallback_restarts.left_behind.as_mut())
+        {
+            left.goes_on = false;
+        }
     }
 
     /// Whether `detail` names a step of the person that comes before this
@@ -2382,7 +2410,8 @@ impl AppRuntime {
         let mut restart_source = self
             .project_state(context)
             .filter(|_| !new_conversation)
-            .and_then(|state| state.pm_fallback_restarts.left_behind.clone());
+            .and_then(|state| state.pm_fallback_restarts.left_behind())
+            .map(str::to_string);
         match pm_registry::pending_pm_review(&prefs_path) {
             Ok(Some(review)) if new_conversation && registration.is_none() => {
                 if let Err(error) = pm_registry::set_aside_pm_review(&prefs_path, &review) {
@@ -4222,7 +4251,10 @@ impl AppRuntime {
         };
         state.failed_pm_windows.extend(window);
         let restarts = &mut state.pm_fallback_restarts;
-        restarts.left_behind = Some(session.to_owned());
+        restarts.left_behind = Some(LeftBehind {
+            session: session.to_owned(),
+            goes_on: false,
+        });
         let starts_now = restarts.admit(Instant::now());
         tracing::warn!(
             project_root = %context.project_root.display(),
@@ -4530,7 +4562,8 @@ impl AppRuntime {
     ) -> Vec<OutboundEvent> {
         let taken_over = self
             .project_state_for_root(project_root)
-            .and_then(|state| state.pm_fallback_restarts.left_behind.clone());
+            .and_then(|state| state.pm_fallback_restarts.left_behind())
+            .map(str::to_string);
         let session = |id| (self.sessions_dir.as_path(), id);
         let (config, fallback, carried_on) = match Self::pm_launch_draft(
             project_root,
@@ -4583,6 +4616,7 @@ impl AppRuntime {
                 events.extend(spawned);
                 events.extend(self.close_failed_pm_windows(&context));
                 if !carried_on {
+                    self.give_up_the_left_conversation(project_root);
                     Self::record_new_conversation(project_root, fallback.or(left_behind));
                 }
             }
