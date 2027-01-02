@@ -388,6 +388,28 @@ for (const [name, viewport] of Object.entries({ desktop: SIZES.desktop, phone: S
   });
 }
 
+// The face of the PM waves once for something new (PmFigure), and a face out of sight
+// loses what it was told. It draws itself while it waves, and its cells go on after.
+test("a face that waves once draws itself, and its cells take over after it", async ({ page }) => {
+  await open(page, "?view=issues", { built: 16, running: 3 });
+  await expect(page.locator(".town__plot .site-person").first()).toBeInViewport();
+  // The face as PmFigure writes it.
+  await page.evaluate(() => {
+    const face = document.createElement("span"), person = document.createElement("span");
+    face.className = "site-window";
+    person.className = "site-person";
+    Object.assign(person.dataset, { trade: "foreman", does: "work", told: "waves" });
+    for (let cell = 0; cell < 6; cell += 1) person.append(Object.assign(document.createElement("span"), { className: "site-pose" }));
+    face.append(person);
+    document.querySelector(".town")!.prepend(face);
+  });
+  const face = ".town > .site-window > .site-person";
+  expect(await drawnBy(page, face)).toMatchObject({ self: true, cells: 0, motions: ["site-works"] });
+  await page.locator(face).evaluate(person => { delete person.dataset.told; });
+  expect(await drawnBy(page, face)).toMatchObject({ self: false, cells: 6 });
+  expect((await drawnBy(page, face)).motions).toContain("site-works-pose-1");
+});
+
 // What was told once is not told again, and who waits keeps the beat of the page,
 // when the site comes to stand on whole pixels or leaves them: a window is made one
 // pixel wider or narrower.

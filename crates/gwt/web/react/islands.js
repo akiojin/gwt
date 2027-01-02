@@ -1519,7 +1519,7 @@ var import_react = require("react");
 var import_useInSight = require("src/hosts/useInSight.js");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 const cellsOf = (count) => Array.from({ length: count }, (_, pose) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-pose" }, pose));
-const Person = ({ trade, does = "wait", cells = 6, roams = false, ...told }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-person", "data-trade": trade, "data-does": does, ...told, children: roams ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-act", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-turn", children: cellsOf(16) }) }) : cellsOf(cells) });
+const Person = ({ trade, does = "wait", roams = false, ...told }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-person", "data-trade": trade, "data-does": does, ...told, children: roams ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-act", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-turn", children: cellsOf(16) }) }) : cellsOf(6) });
 const doingOf = ({ trade, busy }) => busy ? trade === "carrier" ? "walk" : "work" : "wait";
 function Worker({ trade, busy, whole = false }) {
   const ref = (0, import_useInSight.useInSight)();
@@ -1527,7 +1527,7 @@ function Worker({ trade, busy, whole = false }) {
 }
 function PmFigure({ stance = "still", told }) {
   const ref = (0, import_useInSight.useInSight)();
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-window", "aria-hidden": "true", ref, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "foreman", does: stance === "still" ? "wait" : "work", cells: told ? 0 : 6, "data-told": told ? "waves" : void 0 }, `${stance} ${told ?? ""}`) });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-window", "aria-hidden": "true", ref, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "foreman", does: stance === "still" ? "wait" : "work", "data-told": told ? "waves" : void 0 }, `${stance} ${told ?? ""}`) });
 }
 const CELL = 96, at = (row, stage) => ({ "--row": row, "--stage": stage });
 const HOUSE = { lines: { 2: [62, 44, 33], 3: [66, 53, 42], 4: [53, 31, 18] }, scaffold: { 2: [59, 58], 3: [59, 58], 4: [59, 58] } };

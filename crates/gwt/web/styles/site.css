@@ -220,9 +220,10 @@
 .site__core { --site-half: calc(round(up, 50cqw, 1px) - 50cqw); }
 @media (resolution: 1dppx), (resolution: 2dppx) {
   @media (prefers-reduced-motion: no-preference) {
-    :is(.site-window, .town__plot, .town__street) > .site-person:not(:empty) { background-image: none; animation: none; }
+    /* A face that waves once draws itself for as long as that is told. */
+    :is(.site-window, .town__plot, .town__street) > .site-person:not(:empty, [data-told]) { background-image: none; animation: none; }
     .town__street > .site-person:not(:empty) { animation: town-strolls calc(650 * var(--site-beat)) steps(650) infinite; }
-    :is(.site-window, .town__plot, .town__street) > .site-person > .site-pose { display: block; }
+    :is(.site-window, .town__plot, .town__street) > .site-person:not([data-told]) > .site-pose { display: block; }
     .site-pose { position: absolute; inset: 0; opacity: 0; background: url("/site/people.png") calc(var(--pose-frame, 0) * -1 * var(--cell)) calc(var(--row) * -1 * var(--cell)) / calc(32 * var(--cell)) calc(6 * var(--cell)) no-repeat; }
     .site-pose:first-child { opacity: 1; }
     .site-person[data-does="walk"] .site-pose { --pose-frame: var(--walks-frame); animation: var(--walks-pose) infinite; }
