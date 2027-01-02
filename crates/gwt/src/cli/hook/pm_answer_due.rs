@@ -14,7 +14,9 @@ use std::{
 use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 
-/// How long a PM works on a message before gwt says anything.
+/// How long a PM works on a message before gwt says anything. One that comes in
+/// the middle of a turn is not what that turn is for, so the PM hears of it at
+/// once as well.
 const FIRST_NOTICE_SECS: i64 = 60;
 /// How long until it is told again in the same turn.
 const NEXT_NOTICE_SECS: i64 = 120;
@@ -29,14 +31,33 @@ struct AnswerDue {
     /// The oldest message of the user that no turn has ended for.
     #[serde(default)]
     since: Option<UtcTimestamp>,
+    /// A message came while the PM was at work on something else.
+    #[serde(default)]
+    joined: bool,
     #[serde(default)]
     told_at: Option<UtcTimestamp>,
     /// The last prompt or end of a turn. Only what came later is new.
     #[serde(default)]
     settled_at: Option<UtcTimestamp>,
+    /// A prompt came, and no end of its turn yet.
+    #[serde(default)]
+    at_work: bool,
 }
 
-fn state_path(worktree: &Path, session: &str) -> PathBuf {
+impl AnswerDue {
+    fn is_to_be_told(&self, since: UtcTimestamp, now: UtcTimestamp) -> bool {
+        let waited = now.whole_seconds_since(since);
+        match self.told_at {
+            None => self.joined || waited >= FIRST_NOTICE_SECS,
+            Some(told) if told.whole_seconds_since(since) < FIRST_NOTICE_SECS => {
+                waited >= FIRST_NOTICE_SECS
+            }
+            Some(told) => now.whole_seconds_since(told) >= NEXT_NOTICE_SECS,
+        }
+    }
+}
+
+pub(super) fn state_path(worktree: &Path, session: &str) -> PathBuf {
     super::pm_reporting::project_store(worktree)
         .join("project-state/pm-answer-due")
         .join(format!(
@@ -69,7 +90,7 @@ fn is_from_the_user(prompt: &str) -> bool {
 }
 
 /// A prompt reached the registered PM `session`. One of gwt leaves a message
-/// of the user that still waits as it is.
+/// of the user that still waits as it is, and starts no new wait.
 pub(super) fn prompt_came(
     worktree: &Path,
     session: &str,
@@ -78,23 +99,42 @@ pub(super) fn prompt_came(
 ) -> io::Result<()> {
     let path = state_path(worktree, session);
     let mut due = read(&path)?.unwrap_or_default();
-    if prompt.is_some_and(is_from_the_user) {
-        due.since = due
-            .since
-            .filter(|since| now.whole_seconds_since(*since) < SAME_TURN_SECS)
-            .or(Some(now));
+    if due
+        .since
+        .is_some_and(|since| now.whole_seconds_since(since) >= SAME_TURN_SECS)
+    {
+        due = AnswerDue::default();
     }
+    if prompt.is_some_and(is_from_the_user) {
+        due.since.get_or_insert(now);
+        if due.at_work {
+            due.joined = true;
+            due.told_at = None;
+        }
+    }
+    due.at_work = true;
     due.settled_at = Some(now);
     write(&path, &due)
 }
 
-/// The turn ended, and the user has read its last words.
-pub(super) fn turn_ended(worktree: &Path, session: Option<&str>, now: UtcTimestamp) {
+/// The PM wants to end its turn. One that gwt holds goes on, and then only
+/// words that the user was shown are an answer.
+pub(super) fn turn_stopped(
+    worktree: &Path,
+    session: Option<&str>,
+    input: &str,
+    held: bool,
+    now: UtcTimestamp,
+) {
     let Some(session) = super::pm_reporting::registered_pm_session(worktree, session) else {
         return;
     };
+    if held && !says_something(input) {
+        return;
+    }
     let ended = AnswerDue {
         settled_at: Some(now),
+        at_work: held,
         ..Default::default()
     };
     if let Err(error) = write(&state_path(worktree, &session), &ended) {
@@ -102,7 +142,20 @@ pub(super) fn turn_ended(worktree: &Path, session: Option<&str>, now: UtcTimesta
     }
 }
 
-/// What the PM is told before its next tool call, while the user waits.
+/// Whether the words that end the turn are there for the user.
+fn says_something(stop: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(stop).is_ok_and(|stop| {
+        stop["last_assistant_message"]
+            .as_str()
+            .is_some_and(|words| {
+                let words = words.trim();
+                !words.is_empty() && words != gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE
+            })
+    })
+}
+
+/// What the PM is told with a message that joins its turn and before its tool
+/// calls, while the user waits.
 pub(super) fn notice(
     worktree: &Path,
     session: Option<&str>,
@@ -125,15 +178,12 @@ fn notice_for(path: &Path, input: &str, now: UtcTimestamp) -> io::Result<Option<
         due.since = due
             .settled_at
             .and_then(|settled| written_into_the_turn(input, settled));
+        due.joined = due.since.is_some();
     }
     let Some(since) = due.since else {
         return Ok(None);
     };
-    let waited = now.whole_seconds_since(since);
-    let tell = waited >= FIRST_NOTICE_SECS
-        && due
-            .told_at
-            .is_none_or(|told| now.whole_seconds_since(told) >= NEXT_NOTICE_SECS);
+    let tell = due.is_to_be_told(since, now);
     if tell {
         due.told_at = Some(now);
     }
@@ -141,13 +191,16 @@ fn notice_for(path: &Path, input: &str, now: UtcTimestamp) -> io::Result<Option<
         write(path, &due)?;
     }
     Ok(tell.then(|| {
-        let minutes = waited / 60;
-        let unit = if minutes == 1 { "minute" } else { "minutes" };
+        let when = match now.whole_seconds_since(since) / 60 {
+            0 => "in the middle of this turn".into(),
+            1 => "1 minute ago".into(),
+            minutes => format!("{minutes} minutes ago"),
+        };
         format!(
-            "The user wrote {minutes} {unit} ago and still sees no answer: only the words that \
-             end your turn reach them. Do or start what they asked for, then end this turn with \
-             the answer: what you did or started, and what is still open. Leave the rest of your \
-             round of supervision for later; gwt wakes you for it."
+            "The user wrote {when} and still sees no answer: only the words that end your turn \
+             reach them. Do or start what they asked for, then end this turn with the answer: \
+             what you did or started, and what is still open. Leave the rest of your round of \
+             supervision for later; gwt wakes you for it."
         )
     }))
 }
@@ -166,9 +219,9 @@ fn written_into_the_turn(input: &str, settled: UtcTimestamp) -> Option<UtcTimest
     String::from_utf8_lossy(&record)
         .lines()
         .filter_map(crate::pm_conversation::written_into_a_turn)
-        .filter(|(_, prompt)| is_from_the_user(prompt))
-        .map(|(at, _)| at)
-        .find(|at| *at > settled)
+        .filter(|message| is_from_the_user(&message.text))
+        .find(|message| message.taken_in > settled)
+        .map(|message| message.written)
 }
 
 #[cfg(test)]
@@ -183,6 +236,13 @@ mod tests {
 
     fn at(seconds: i64) -> UtcTimestamp {
         UtcTimestamp::from_unix_seconds(1_800_000_000 + seconds).unwrap()
+    }
+
+    fn settled_at(seconds: i64) -> AnswerDue {
+        AnswerDue {
+            settled_at: Some(at(seconds)),
+            ..Default::default()
+        }
     }
 
     struct Pm {
@@ -210,10 +270,12 @@ mod tests {
             notice_for(&self.path, &input, at(seconds)).unwrap()
         }
 
+        /// Claude Code took the message in ten seconds after it was written.
         fn records(&self, seconds: i64, prompt: &str, kind: &str) {
             self.adds(
-                &json!({"type": "attachment", "timestamp": at(seconds).to_rfc3339_millis(),
+                &json!({"type": "attachment", "timestamp": at(seconds + 10).to_rfc3339_millis(),
                 "attachment": {"type": "queued_command", "prompt": prompt,
+                    "timestamp": at(seconds).to_rfc3339_millis(),
                     "humanTurn": kind == "human", "origin": {"kind": kind}}}),
             );
         }
@@ -236,8 +298,7 @@ mod tests {
             &pm.path,
             &AnswerDue {
                 since: Some(at(0)),
-                settled_at: Some(at(0)),
-                told_at: None,
+                ..settled_at(0)
             },
         )
         .unwrap();
@@ -253,18 +314,26 @@ mod tests {
     #[test]
     fn a_message_taken_into_a_running_turn_of_claude_code_counts() {
         let pm = Pm::new();
-        let settled = AnswerDue {
-            settled_at: Some(at(100)),
-            ..Default::default()
-        };
+        let settled = settled_at(100);
         write(&pm.path, &settled).unwrap();
         pm.records(50, "Of a turn before.", "human");
         pm.records(120, "<task-notification>done</task-notification>", "tool");
         assert_eq!(pm.told(900), None);
         assert_eq!(read(&pm.path).unwrap(), Some(settled));
+        pm.records(95, "Written before the last look at the record.", "human");
+        let told = pm.told(140).unwrap();
+        assert!(
+            told.contains("wrote in the middle of this turn and"),
+            "{told}"
+        );
+        assert_eq!(pm.told(154), None);
+        assert!(pm.told(155).unwrap().contains("1 minute ago"));
+        assert_eq!(pm.told(274), None);
+        assert!(pm.told(275).unwrap().contains("3 minutes ago"));
+        write(&pm.path, &settled_at(400)).unwrap();
         pm.records(900, "Start both now.", "human");
         pm.records(930, "And tell me.", "human");
-        assert_eq!(pm.told(940), None);
+        assert!(pm.told(940).is_some());
         // The record can grow past what one look reads.
         fs::write(&pm.record, "").unwrap();
         assert!(pm.told(1_020).unwrap().contains("2 minutes ago"));
@@ -273,10 +342,7 @@ mod tests {
     #[test]
     fn a_message_taken_into_a_running_turn_of_codex_counts() {
         let pm = Pm::new();
-        let settled = AnswerDue {
-            settled_at: Some(at(100)),
-            ..Default::default()
-        };
+        let settled = settled_at(100);
         write(&pm.path, &settled).unwrap();
         let said = |seconds, role: &str, kind: &str, text: &str| {
             pm.adds(
@@ -295,6 +361,7 @@ mod tests {
         said(103, "assistant", "output_text", "I look at the queue.");
         assert_eq!(pm.told(900), None);
         said(900, "user", "input_text", "Start both now.");
+        assert!(pm.told(905).unwrap().contains("in the middle"));
         assert!(pm.told(960).unwrap().contains("1 minute ago"));
     }
 
@@ -319,18 +386,54 @@ mod tests {
         assert_eq!(told(pm, 600), None);
         // The user writes into it, and gwt after that.
         came("Start both now.", 600);
-        came(ROUND, 630);
+        came(ROUND, 610);
+        // Several in a row wait since the first, also one with a picture.
+        let picture = "0123456789abcdef0123456789abcdef-shot.png";
+        came(
+            &format!("This one\n\nFile: \"/work/.gwt/drop-files/{picture}\""),
+            640,
+        );
         assert_eq!(told(Some("another-session"), 660), None);
-        assert!(told(pm, 660).is_some());
-        turn_ended(&worktree, Some("another-session"), at(700));
+        assert!(told(pm, 645).unwrap().contains("in the middle"));
+        assert_eq!(told(pm, 650), None, "once for all three");
+        assert!(told(pm, 660).unwrap().contains("1 minute ago"));
+        // The next one is heard at once as well, and the first still waits.
+        came("How far are you?", 661);
+        assert!(told(pm, 662).unwrap().contains("1 minute ago"));
+        assert_eq!(told(pm, 663), None);
+        let stopped = |session, words: &str, held, seconds| {
+            let input = json!({"last_assistant_message": words}).to_string();
+            turn_stopped(&worktree, session, &input, held, at(seconds));
+        };
+        stopped(Some("another-session"), "Started.", false, 700);
+        stopped(pm, "", true, 710);
+        stopped(
+            pm,
+            gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE,
+            true,
+            720,
+        );
         assert!(told(pm, 800).is_some());
-        turn_ended(&worktree, pm, at(810));
+        stopped(pm, "Started.", true, 810);
         assert_eq!(told(pm, 2_000), None);
+        // The held turn went on, so this one joined it.
+        came("And the second?", 2_000);
+        assert!(told(pm, 2_001).is_some());
+        stopped(pm, "It runs.", false, 2_010);
+        // A turn that the message begins has a minute for it.
+        came("Thank you.", 2_100);
+        assert_eq!(told(pm, 2_159), None);
+        stopped(pm, "", false, 2_160);
+        assert_eq!(told(pm, 2_300), None);
 
-        // A turn that was broken off is no measure for the next message.
+        // A turn that was broken off has no end. It is no measure for what
+        // comes later, and its last notice holds back no new one.
         came("Never mind.", 3_000);
-        came("Good morning.", 30_000);
-        assert_eq!(told(pm, 30_030), None);
-        assert!(told(pm, 30_060).unwrap().contains("1 minute ago"));
+        assert!(told(pm, 4_790).is_some());
+        came("Good morning.", 4_800);
+        assert_eq!(told(pm, 4_850), None);
+        assert!(told(pm, 4_860).unwrap().contains("1 minute ago"));
+        came(ROUND, 30_000);
+        assert_eq!(told(pm, 30_600), None);
     }
 }

@@ -1028,16 +1028,21 @@ pub(crate) fn as_written(text: String) -> String {
     plain.trim().to_owned()
 }
 
-/// What a person wrote into a running turn, and when, by one line of the
-/// record of Claude Code or Codex. Only Codex may also record here the words
-/// that began the turn.
-pub(crate) fn written_into_a_turn(
-    line: &str,
-) -> Option<(gwt_core::timestamp::UtcTimestamp, String)> {
+/// What somebody wrote into a running turn.
+pub(crate) struct WrittenIntoATurn {
+    pub(crate) text: String,
+    pub(crate) written: gwt_core::timestamp::UtcTimestamp,
+    /// When the tool put it into the conversation, which a long tool call
+    /// delays.
+    pub(crate) taken_in: gwt_core::timestamp::UtcTimestamp,
+}
+
+/// Read one line of the record of Claude Code or Codex. Only Codex also records
+/// here the words that began the turn.
+pub(crate) fn written_into_a_turn(line: &str) -> Option<WrittenIntoATurn> {
     use gwt_core::timestamp::UtcTimestamp;
 
-    let claude = line.contains("\"queued_command\"");
-    if !claude && !line.contains("\"input_text\"") {
+    if !line.contains("\"queued_command\"") && !line.contains("\"input_text\"") {
         return None;
     }
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -1055,8 +1060,13 @@ pub(crate) fn written_into_a_turn(
             .filter(|message| message.role == PmConversationRole::User)?
             .text
     };
-    let at = UtcTimestamp::parse_rfc3339(value["timestamp"].as_str()?)?;
-    Some((at, text))
+    let time = |value: &serde_json::Value| UtcTimestamp::parse_rfc3339(value["timestamp"].as_str()?);
+    let taken_in = time(&value).or_else(|| time(waited))?;
+    Some(WrittenIntoATurn {
+        text,
+        written: time(waited).unwrap_or(taken_in),
+        taken_in,
+    })
 }
 
 pub(crate) fn internal_prompt(text: &str) -> bool {

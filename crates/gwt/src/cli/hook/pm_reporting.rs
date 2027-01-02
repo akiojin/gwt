@@ -580,12 +580,16 @@ pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Res
         }
         write_receipt(worktree, &receipt)
     })?;
-    super::pm_answer_due::prompt_came(
+    // The prompt counts without this: what fails here costs a reminder.
+    if let Err(error) = super::pm_answer_due::prompt_came(
         worktree,
         &session_id,
         prompt.as_deref(),
         gwt_core::timestamp::UtcTimestamp::now(),
-    )
+    ) {
+        tracing::warn!(%error, "when the user wrote to the PM was not kept");
+    }
+    Ok(())
 }
 
 /// Capture before posting. A later prompt cannot be settled by a post that
