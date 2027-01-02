@@ -7797,7 +7797,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-home__meta-name {
   color: var(--color-text-strong);
   font-weight: 500;
-  white-space: nowrap;
   font-size: var(--type-caption);
 }
 

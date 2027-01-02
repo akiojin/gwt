@@ -418,6 +418,28 @@ test.describe("the time of each message", () => {
       expect(errors).toEqual([]);
     });
 
+    // FR-069 (AC-070), Issue #9942: the longest name a PM can get, in letters
+    // that have no place to break, leaves its role and the time in sight.
+    test(`stands beside the longest name of a PM at ${width}px`, async ({ page }, info) => {
+      const errors = collectBrowserErrors(page);
+      await page.clock.setFixedTime(now);
+      await page.setViewportSize({ width, height: 1000 });
+      const name = "監".repeat(40);
+      await openHome(page, themeOf(info.project.name), { projects: [alpha], conversation: [{ ...twoProjects.conversation[0], decisions: [],
+        conversation: { availability: "available", messages: [
+          { id: "m-1", role: "assistant", text: "Shall it stay?", timestamp: "2026-12-25T14:58:00Z" },
+          { id: "m-2", role: "assistant", text: "It can also wait.", timestamp: "2026-12-25T14:59:00Z" },
+        ] } }] });
+      await page.evaluate(name => (window as any).__homeEvent({ kind: "side_list", full: true, removed: [], projects: [], tasks: [], pm: null, pm_look: { name, drawing: "fox" } }), name);
+      await expect.poll(() => messagesOf(page)).toEqual([
+        line("Shall it stay?", name, "Dec 25, 23:58"), line("It can also wait.", null, "Dec 25, 23:59"),
+      ]);
+      await expect(page.locator(".gwt-home__msg:not([data-home-greeting]) [data-pm-role]")).toHaveText(["Alpha PM"]);
+      expect(await page.locator(".gwt-home__timeline").evaluate(node => node.scrollWidth - node.clientWidth), "nothing to scroll to the side").toBeLessThanOrEqual(0);
+      await page.screenshot({ path: info.outputPath(`times-long-name-${width}.png`) });
+      expect(errors).toEqual([]);
+    });
+
     test(`is seen in the chat with the overall PM at ${width}px`, async ({ page }, info) => {
       const errors = collectBrowserErrors(page);
       await page.clock.setFixedTime(now);
