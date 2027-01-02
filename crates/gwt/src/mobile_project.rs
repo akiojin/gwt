@@ -123,6 +123,9 @@ pub struct MobileMessage {
     pub id: String,
     /// The PM wrote it, not the person.
     pub pm: bool,
+    /// The person did not write it to this PM: the overall PM passed it on, or
+    /// gwt wrote it. Always sent, so that the page knows this gwt says so.
+    pub passed_on: bool,
     pub text: String,
     /// `text` of the PM as it is drawn, when that is more than plain words.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -375,6 +378,7 @@ fn message(message: &PmConversationMessage, names: &HashMap<String, String>) -> 
     MobileMessage {
         id: message.id.clone(),
         pm,
+        passed_on: message.author.is_some(),
         tree: if pm { drawn(&text) } else { Vec::new() },
         text,
         about: None,
@@ -392,6 +396,7 @@ fn unread(view: &HomeProjectConversationView) -> impl Iterator<Item = MobileMess
     let mine = |id: String, text: &str, at: &str| MobileMessage {
         id,
         pm: false,
+        passed_on: false,
         text: shortened(text),
         tree: Vec::new(),
         about: None,
@@ -455,6 +460,7 @@ fn answer(given: &AnsweredDecision) -> MobileMessage {
     MobileMessage {
         id: format!("answer:{}", given.id),
         pm: false,
+        passed_on: false,
         text: shortened(words),
         tree: Vec::new(),
         about: Some(shortened(&given.question)),
@@ -763,6 +769,7 @@ impl MobileAsk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pm_conversation::{HomeConversationPage, PmConversationSnapshot};
     use gwt_core::{decision_queue::QueueSnapshot, pm_change};
     use serde_json::json;
 
@@ -826,6 +833,40 @@ mod tests {
         assert!(seen.messages[0].waits && !seen.messages[0].pm);
     }
 
+    // mobile-remote-access FR-058, AC-089
+    #[test]
+    fn a_message_says_whether_it_was_passed_on() {
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        let mut view = view(Vec::new());
+        let said: Vec<PmConversationMessage> = serde_json::from_value(json!([
+            {"id": "mine", "role": "user", "text": "Look at the footer"},
+            {"id": "passed", "role": "user", "text": "And the header", "author": "overall_pm"},
+            {"id": "pm", "role": "assistant", "text": "Done"},
+        ]))
+        .unwrap();
+        view.conversation = Some(HomeConversationPage {
+            latest: PmConversationSnapshot {
+                conversation_id: None,
+                availability: PmConversationAvailability::Ready,
+                messages: said,
+                detail: None,
+            },
+            older_messages: Vec::new(),
+            has_older: false,
+            work: Vec::new(),
+            asking: None,
+        });
+        let seen = MobileProjectView::new(&project, &view, &[]).unwrap();
+        let passed: Vec<_> = serde_json::to_value(&seen.messages)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|said| said["passed_on"].clone())
+            .collect();
+        assert_eq!(passed, [json!(false), json!(true), json!(false)]);
+    }
+
     #[test]
     fn a_pm_that_asks_in_its_terminal_says_where_and_the_answers_stay() {
         let project = ProjectKey::parse(PROJECT).unwrap();
@@ -859,8 +900,8 @@ mod tests {
         assert_eq!(
             seen["messages"],
             json!([
-                {"id": "answer:early", "pm": false, "text": "Rename", "about": "Which name?", "at": "2026-12-26T08:00:00Z"},
-                {"id": "answer:late", "pm": false, "text": "Rename", "about": "Which name?", "at": "2026-12-26T09:00:00Z"},
+                {"id": "answer:early", "pm": false, "text": "Rename", "about": "Which name?", "at": "2026-12-26T08:00:00Z", "passed_on": false},
+                {"id": "answer:late", "pm": false, "text": "Rename", "about": "Which name?", "at": "2026-12-26T09:00:00Z", "passed_on": false},
             ])
         );
     }

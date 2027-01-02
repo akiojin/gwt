@@ -7958,7 +7958,7 @@ const COPY = {
   later: "Decide later",
   own: "Answer in your own words",
   openTask: (number) => `Open task #${number}`,
-  replyingTo: "Replying to",
+  replyingTo: (name) => `Replying to ${name}`,
   clearReply: "Stop replying",
   draft: "Message to the Project Manager",
   draftNew: "Start a new topic… (name a project with @Project name)",
@@ -8151,10 +8151,21 @@ function continues(before, topic) {
   const [from, to] = [before, topic].map(({ sortAt, createdAt }) => Date.parse(sortAt ?? createdAt));
   return !(Math.abs(to - from) > CONTINUES_MS);
 }
-function Quote({ quote, onJump }) {
+function whoseWords(view, { mine, message, project }) {
+  const where = message && !view.overall ? project : "";
+  if (mine) return where ? `you in ${where}` : "you";
+  return where ? `${where} PM` : view.pm.name;
+}
+function Quote({ quote, name, onJump }) {
   const words = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "aria-hidden": "true", children: "↩" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: quote.text })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+      quote.isNamed ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: name }),
+        " "
+      ] }) : null,
+      quote.text
+    ] })
   ] });
   return quote.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "gwt-home__quote", "data-home-quote": quote.id, title: COPY.quoted, onClick: () => onJump(quote.id), children: words }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__quote", "data-home-quote": "", children: words });
 }
@@ -8348,18 +8359,21 @@ function Said({ topic, view, continued, highlighted, place, actions, onReply, on
       "data-home-sent": topic.name || topic.status ? topic.id : void 0,
       mark: topic.mark,
       files: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Attachments, { attachments: topic.attachments }),
-      tools: fromPm ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ReplyButton, { id: topic.id, label: COPY.replyMessage, onReply }) : route?.cancellable && !asking ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        "button",
-        {
-          type: "button",
-          className: "text-button",
-          "data-home-cancel": true,
-          disabled: view.busy,
-          onClick: () => route.passedTo.length ? setAsking(true) : cancel(),
-          children: COPY.cancelMessage
-        }
-      ) : null,
-      quote: topic.quote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Quote, { quote: topic.quote, onJump }) : null,
+      tools: topic.cite || route?.cancellable && !asking ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        route?.cancellable && !asking ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "text-button",
+            "data-home-cancel": true,
+            disabled: view.busy,
+            onClick: () => route.passedTo.length ? setAsking(true) : cancel(),
+            children: COPY.cancelMessage
+          }
+        ) : null,
+        topic.cite ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ReplyButton, { id: topic.id, label: COPY.replyMessage, onReply }) : null
+      ] }) : null,
+      quote: topic.quote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Quote, { quote: topic.quote, name: topic.quote.mine ? COPY.you : topic.author?.name ?? speaker(view, topic), onJump }) : null,
       words: topic.textTree?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.MarkdownTree, { nodes: topic.textTree, fallback: topic.lines[0], onTask, taskLabel: COPY.openTask }) : topic.lines.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lines, { lines: topic.lines, onTask }) : null,
       children: [
         asking && route.cancellable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ConfirmCancel, { passedTo: route.passedTo, busy: view.busy, onKeep: () => setAsking(false), onCancel: cancel }) : null,
@@ -8662,7 +8676,7 @@ function HomeConversation({ store, actions, drafts, side = null }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__box", children: [
         composer.replyTo ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__replychip", "data-home-replychip": true, children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "gwt-home__replychip-target", onClick: () => jumpTo(composer.replyTo.id), children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: COPY.replyingTo }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: COPY.replyingTo(whoseWords(view, composer.replyTo)) }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: composer.replyTo.subject })
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "gwt-home__replychip-clear", "aria-label": COPY.clearReply, title: COPY.clearReply, onClick: actions.clearReply, children: "×" })

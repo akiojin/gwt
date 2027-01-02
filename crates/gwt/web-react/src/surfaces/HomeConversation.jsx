@@ -58,7 +58,7 @@ const COPY = {
   later: "Decide later",
   own: "Answer in your own words",
   openTask: number => `Open task #${number}`,
-  replyingTo: "Replying to",
+  replyingTo: name => `Replying to ${name}`,
   clearReply: "Stop replying",
   draft: "Message to the Project Manager",
   draftNew: "Start a new topic… (name a project with @Project name)",
@@ -232,9 +232,17 @@ function continues(before, topic) {
   return !(Math.abs(to - from) > CONTINUES_MS);
 }
 
+// Whose words a reply answers. Beside several projects it goes to one of them,
+// and nothing else in the box says which.
+function whoseWords(view, { mine, message, project }) {
+  const where = message && !view.overall ? project : "";
+  if (mine) return where ? `you in ${where}` : "you";
+  return where ? `${where} PM` : view.pm.name;
+}
+
 // What a reply answers. It leads back there while that message is loaded.
-function Quote({ quote, onJump }) {
-  const words = <><span aria-hidden="true">↩</span><span>{quote.text}</span></>;
+function Quote({ quote, name, onJump }) {
+  const words = <><span aria-hidden="true">↩</span><span>{quote.isNamed ? <><b>{name}</b> </> : null}{quote.text}</span></>;
   return quote.id
     ? <button type="button" className="gwt-home__quote" data-home-quote={quote.id} title={COPY.quoted} onClick={() => onJump(quote.id)}>{words}</button>
     : <p className="gwt-home__quote" data-home-quote="">{words}</p>;
@@ -408,10 +416,12 @@ function Said({ topic, view, continued, highlighted, place, actions, onReply, on
   return (
     <Message side={fromPm || topic.author ? "pm" : "me"} avatar={topic.author?.avatar ?? view.pm.avatar} name={topic.author?.name ?? (fromPm ? speaker(view, topic) : COPY.you)}
       about={about} at={topic.createdAt} continued={continued} highlighted={highlighted} place={place} told={fromPm && isNew ? "instruct" : undefined} data-home-sent={topic.name || topic.status ? topic.id : undefined} mark={topic.mark} files={<Attachments attachments={topic.attachments} />}
-      tools={fromPm ? <ReplyButton id={topic.id} label={COPY.replyMessage} onReply={onReply} />
-        : route?.cancellable && !asking ? <button type="button" className="text-button" data-home-cancel disabled={view.busy}
+      tools={topic.cite || route?.cancellable && !asking ? <>
+        {route?.cancellable && !asking ? <button type="button" className="text-button" data-home-cancel disabled={view.busy}
           onClick={() => (route.passedTo.length ? setAsking(true) : cancel())}>{COPY.cancelMessage}</button> : null}
-      quote={topic.quote ? <Quote quote={topic.quote} onJump={onJump} /> : null}
+        {topic.cite ? <ReplyButton id={topic.id} label={COPY.replyMessage} onReply={onReply} /> : null}
+      </> : null}
+      quote={topic.quote ? <Quote quote={topic.quote} name={topic.quote.mine ? COPY.you : topic.author?.name ?? speaker(view, topic)} onJump={onJump} /> : null}
       words={topic.textTree?.length ? <MarkdownTree nodes={topic.textTree} fallback={topic.lines[0]} onTask={onTask} taskLabel={COPY.openTask} />
         : topic.lines.length ? <Lines lines={topic.lines} onTask={onTask} /> : null}>
       {asking && route.cancellable ? <ConfirmCancel passedTo={route.passedTo} busy={view.busy} onKeep={() => setAsking(false)} onCancel={cancel} /> : null}
@@ -696,7 +706,7 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
           {composer.replyTo ? (
             <div className="gwt-home__replychip" data-home-replychip>
               <button type="button" className="gwt-home__replychip-target" onClick={() => jumpTo(composer.replyTo.id)}>
-                <span>{COPY.replyingTo}</span>
+                <span>{COPY.replyingTo(whoseWords(view, composer.replyTo))}</span>
                 <b>{composer.replyTo.subject}</b>
               </button>
               <button type="button" className="gwt-home__replychip-clear" aria-label={COPY.clearReply} title={COPY.clearReply} onClick={actions.clearReply}>×</button>

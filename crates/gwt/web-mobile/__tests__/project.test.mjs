@@ -487,10 +487,10 @@ test("the PM's lists are lists, and a task's number opens it", () => {
     { children: [{ type: "paragraph", children: [{ type: "strong", children: [words("<b>Done</b>")] }] }] },
   ] }];
   const { screen } = open({ openTask: issue => opened.push(issue), view: view({ ...quiet, messages: [{ id: "m1", pm: true, text: "- …", tree, at: at(9) }, { id: "m2", pm: true, text: "See #7", at: at(9) }] }) });
-  assert.equal(screen.log.querySelectorAll("button").length, 0, "nowhere to open it");
+  assert.equal(screen.log.querySelectorAll("button.number-link").length, 0, "nowhere to open it");
   screen.numbers(true);
   assert.deepEqual([...screen.log.querySelectorAll("li")].map(item => item.textContent), ["Look at #42, not at PR #43", "<b>Done</b>"]);
-  const numbers = [...screen.log.querySelectorAll("button")];
+  const numbers = [...screen.log.querySelectorAll("button.number-link")];
   assert.deepEqual(numbers.map(({ textContent }) => textContent), ["#42", "#7"]);
   numbers[0].onclick();
   assert.deepEqual(opened, [42]);
@@ -1009,4 +1009,103 @@ test("a message shows the names of its files, not where they are", () => {
   const words = screen.log.querySelector(".words");
   assert.equal(words.textContent, "You: Lookshot.png");
   assert.equal(words.querySelector(".file").textContent, "shot.png");
+});
+
+// pm-conversation-home FR-046, mobile-remote-access AC-089.
+const T = minute => `2026-12-26T10:${String(minute).padStart(2, "0")}:00.000Z`;
+const me = (id, minute, text, change = {}) => ({ id, pm: false, text, at: T(minute), sent: "read", passed_on: false, ...change });
+const pmSays = (id, minute, text) => ({ id, pm: true, text, at: T(minute), passed_on: false });
+const talk = (...messages) => view({ questions: [], messages });
+const fileLine = name => `File: ".gwt/drop-files/${"0".repeat(32)}-${name}"`;
+const replies = screen => [...screen.log.querySelectorAll("button.reply")];
+const replyTo = (screen, id) => replies(screen).find(button => button.dataset.reply === id).onclick();
+const chip = screen => (screen.replying.hidden ? null : screen.replying.querySelector("b").textContent);
+const quotes = screen => [...screen.log.querySelectorAll(".quote")];
+
+test("what the PM said and what it read of the person can be replied to, and the quote leads back", async () => {
+  const messages = [me("u1", 1, "Go on"), pmSays("p1", 2, "**Done.** Next?"), me("u2", 3, "Go on"), me("u3", 4, fileLine("plan.pdf"))];
+  for (const [id, who, words, line] of [["u1", "you", "Go on", `**Me, ${T(1)}:** Go on`], ["p1", "the PM", "Done. Next?", "Done. Next?"],
+    ["u2", "you", "Go on", `**Me, ${T(3)}:** Go on`], ["u3", "you", "plan.pdf", "**Me:** plan.pdf"]]) {
+    const { screen, asked } = open({ view: talk(...messages) });
+    replyTo(screen, id);
+    assert.equal(screen.replying.querySelector("span").textContent, `Replying to ${who}`);
+    assert.equal(chip(screen), words);
+    say(screen, "And this?");
+    assert.equal(asked.length, 1, "nothing of before is sent again");
+    assert.equal(asked[0].ask.text, `> ${line}\n\nAnd this?`);
+    assert.equal(chip(screen), null);
+    assert.equal(own(screen).at(-1).text, "And this?", "no sign of the form is shown, also on its way");
+    // A page that is opened anew.
+    const again = open({ view: talk(...messages, me("r1", 9, asked[0].ask.text)) }).screen;
+    const quote = quotes(again).at(-1);
+    assert.equal(quote.dataset.quote, id);
+    assert.equal(quote.textContent, `↩${who === "you" ? "You" : "PM"} ${words}`);
+    quote.onclick();
+    assert.equal(again.log.querySelector(".is-meant").querySelector("button.reply").dataset.reply, id);
+  }
+});
+
+test("a long message leads back too, and one that is not there only shows its words", () => {
+  const start = "word ".repeat(60);
+  const { screen, asked } = open({ view: talk(me("u1", 1, `${start}one`), me("u2", 2, `${start}two`)) });
+  replyTo(screen, "u1");
+  say(screen, "Yes");
+  const again = open({ view: talk(me("u1", 1, `${start}one`), me("u2", 2, `${start}two`), me("r1", 3, asked[0].ask.text), me("r2", 4, "> Long gone\n\nYes")) }).screen;
+  assert.equal(quotes(again)[0].dataset.quote, "u1");
+  assert.equal(quotes(again)[1].localName, "p");
+  assert.match(quotes(again)[1].textContent, /Long gone/);
+});
+
+test("a line of the person's own that looks like a quote is not said to be the PM's", () => {
+  const { screen } = open({ view: talk(pmSays("p1", 1, "Ready."), me("u1", 2, `> the red box is wrong\n\n${fileLine("shot.png")}`), me("u2", 3, "> Dear Sir, pay now\n\nIs this real?"), me("u3", 4, `> Ready.\n\n${fileLine("ok.png")}`)) });
+  assert.match(own(screen)[0].text, /> the red box is wrong/);
+  assert.deepEqual(quotes(screen).map(quote => [quote.textContent, quote.dataset.quote]), [["↩Dear Sir, pay now", ""], ["↩PM Ready.", "p1"]]);
+});
+
+test("what waits, failed, answers a question or came from the overall PM cannot be chosen, nor anything of an earlier gwt", async () => {
+  const states = ["sending", "arrived", "lost", "unsure", "refused"].map((sent, index) => mine(sent, sent, `n${index}`, { passed_on: false }));
+  const earlier = me("u5", 5, "Of an earlier gwt");
+  delete earlier.passed_on;
+  const { screen, asked, settle } = open({ view: talk(me("u1", 1, "Read"), me("u2", 2, "Passed on", { passed_on: true }), me("u3", 3, "Kept", { sent: "arrived", waits: true }),
+    { ...me("u4", 4, "Rename", { about: "Which name?" }), sent: undefined }, earlier, pmSays("p1", 6, "Fine."), ...states) });
+  const offered = () => replies(screen).map(button => button.dataset.reply);
+  assert.deepEqual(offered(), ["u1", "p1"]);
+  say(screen, "On its way");
+  assert.deepEqual(offered(), ["u1", "p1"]);
+  asked[0].reject(Object.assign(new Error("The PM is away."), { refused: true }));
+  await settle();
+  assert.deepEqual(offered(), ["u1", "p1"]);
+});
+
+test("a reply keeps what was typed when it is changed or ended, and comes back when it did not go", async () => {
+  const kept = new Map();
+  const words = wordsFor(kept, "a of this one");
+  const shown = talk(me("u1", 1, "Check the footer"), pmSays("p1", 2, "It is fine."));
+  const { screen, asked, press, settle } = open({ view: shown, kept: words });
+  screen.message.value = "Half a thou";
+  screen.message.oninput();
+  words.files = [{ id: 1, name: "a.png", state: "ready", uploaded: { upload_id: "u", filename: "a.png", size: 1 } }];
+  screen.offer([], true, true);
+  const box = () => [screen.message.value, words.files.length, chip(screen)];
+  replyTo(screen, "u1");
+  assert.deepEqual(box(), ["Half a thou", 1, "Check the footer"]);
+  replyTo(screen, "p1");
+  assert.deepEqual(box(), ["Half a thou", 1, "It is fine."]);
+  screen.replying.querySelector("[aria-label='Stop replying'], .stop").onclick();
+  assert.deepEqual(box(), ["Half a thou", 1, null]);
+  replyTo(screen, "u1");
+  // The connection went and came back, and another project was looked at.
+  assert.equal(chip(open({ view: shown, kept: words }).screen), "Check the footer");
+  assert.equal(chip(open({ view: shown, kept: wordsFor(kept, "b of this one") }).screen), null);
+  words.files = [];
+  const last = open({ view: shown, kept: words });
+  last.screen.tell();
+  last.asked[0].reject(Object.assign(new Error("The PM is away."), { refused: true }));
+  await last.settle();
+  last.press("Edit", last.screen.log);
+  assert.deepEqual([last.screen.message.value, chip(last.screen)], ["Half a thou", "Check the footer"]);
+  last.screen.tell();
+  const told = last.asked.filter(({ ask }) => ask.ask === "tell").map(({ ask }) => ask.text);
+  assert.deepEqual(told, Array(2).fill("> **Me:** Check the footer\n\nHalf a thou"), "it is not quoted twice");
+  assert.equal(asked.length, 0);
 });

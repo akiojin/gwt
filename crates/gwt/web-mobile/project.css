@@ -56,6 +56,20 @@
 .number-link { position: relative; display: inline; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--color-link); font-weight: 600; }
 .number-link::after { position: absolute; inset: -11px -8px; content: ""; }
 .who { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
+/* What a message answers, above its words, and what the one being written does. */
+.quote { display: flex; gap: var(--space-2); max-width: 100%; min-height: 0; margin: 0 0 var(--space-1); padding: 0 var(--space-2); border: 0; border-left: 2px solid var(--color-border-strong); color: var(--color-text-muted); font-size: 13px; font-weight: 400; text-align: left; }
+button.quiet.quote { position: relative; align-items: center; min-height: 32px; border-left-color: var(--color-border-strong); color: var(--color-text-muted); }
+button.quote::after { position: absolute; inset: -6px 0; content: ""; }
+.quote > :last-child { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
+.said:focus { outline: none; }
+/* Wide enough for a finger, and no higher than the line it stands in. */
+.reply { flex: none; min-width: 48px; min-height: 44px; margin: -12px 0; padding: 0; font-size: 16px; }
+.replying { display: flex; align-items: center; border: 1px solid var(--color-border); border-left: 3px solid var(--color-border-strong); background: var(--color-surface); }
+.replying .target { display: block; flex: 1; min-width: 0; padding: var(--space-1) var(--space-2); text-align: left; }
+.replying :is(span, b) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.replying span { color: var(--color-text-muted); font-size: 13px; font-weight: 400; }
+.replying b { color: var(--color-text); font-size: 15px; font-weight: 600; }
+.replying .stop { flex: none; min-width: 48px; min-height: 48px; padding: 0; }
 .note { font-size: 14px; }
 .note.bad { color: var(--color-warning); }
 .pm-asks { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-4); border: 1px solid var(--color-state-needs-input); border-radius: var(--radius-lg); background: var(--color-surface); overflow-wrap: anywhere; }
@@ -134,6 +148,8 @@
   clip-path: polygon(2px 0, calc(100% - 2px) 0, calc(100% - 2px) 2px, 100% 2px, 100% calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), calc(100% - 2px) 100%, 2px 100%, 2px calc(100% - 2px), 0 calc(100% - 2px), 0 2px, 2px 2px);
 }
 :root:root .mine .words { border-color: var(--px-mine-line); background: var(--px-mine); }
+/* The message a quote led to. */
+:root:root .is-meant .words { border-color: var(--color-state-needs-input); }
 
 /* A button is a plank, and goes one dot down under the finger. */
 :root:root button:enabled:not(.quiet, .tabs button, .task, .screen, .back, .open, .from, .number-link) { border-color: var(--px-line-strong); background: linear-gradient(var(--px-lift-light) 0 0) 0 0 / 100% 2px no-repeat, linear-gradient(var(--px-step) 0 0) 0 100% / 100% 2px no-repeat, var(--px-lift); color: var(--color-text-strong); }

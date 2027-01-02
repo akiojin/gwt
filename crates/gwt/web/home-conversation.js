@@ -11,7 +11,7 @@ import { formatClockTime } from "./time-format.js";
 import { RECENT_MS, isPast } from "./recent.js";
 import { overallNotice, pmState } from "./pm-notices.js";
 import { Outbox, isHeldBack, isUnsure, reasonOf } from "./outbox.js";
-import { quoteOf, splitQuote, withQuote, withReplies } from "./pm-reply.js";
+import { readReplies, withQuote } from "./pm-reply.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). Rendered by the React surface `HomeConversation`
@@ -286,10 +286,14 @@ export function conversationHistory(previous, conversation) {
 
 // One line per project for the project list: who waits, and what was said last.
 function projectNotes(projects) {
+  const wordsOf = last => {
+    const { text, attachments = [] } = splitAttachments(last?.text);
+    return readReplies([{ mine: last?.role === "user", text, files: attachments.map(({ name }) => name) }])[0].text;
+  };
   return projects.map(project => ({
     key: project.key,
     waiting: project.error || project.waitingCount == null ? null : project.waitingCount + besides([project]),
-    said: splitQuote(splitAttachments((project.history || []).at(-1)?.text).text).text.replace(/\s+/g, " ").trim().slice(0, 200),
+    said: wordsOf((project.history || []).at(-1)).replace(/\s+/g, " ").trim().slice(0, 200),
     at: (project.history || []).at(-1)?.at ?? null,
   }));
 }
@@ -642,7 +646,7 @@ function homeConversationView(state, route) {
     initialMessage,
     busy: Boolean(pending),
     composer: {
-      replyTo: replyTo && { id: replyTo.id, subject: replyTo.subject, projectKey: replyTo.projectKey, project: replyTo.project, message: Boolean(replyTo.message) },
+      replyTo: replyTo && { id: replyTo.id, subject: replyTo.subject, mine: Boolean(replyTo.mine), projectKey: replyTo.projectKey, project: replyTo.project, message: Boolean(replyTo.message) },
       projects,
       offline: state.offline, files: state.files, filesError: state.filesError,
       status: pending?.fromComposer ? COPY.sending : "",
@@ -708,6 +712,36 @@ function foldNothingNew(topics, keep = [], pmOf = topic => topic.projectKey) {
   }
   close();
   return shown;
+}
+
+// What can be replied to: the PM's words, and those of the person that the PM
+// has for sure. What waits, failed, was cancelled or came from the overall PM
+// is not among them (FR-046).
+const canReplyTo = ({ kind, author, mark, route }) => kind === "pm-message"
+  || (kind === "message" && !author && (mark === "read" || Boolean(route?.cancellable) && route.sentTo.every(({ state }) => state === "delivered")));
+
+// Set each reply apart from what it quotes, and say how each message is quoted.
+// A quote means a message of its own chat; `chatOf` says which one that is. What
+// the overall PM passed on was said in another one.
+function withReplies(topics, chatOf = topic => topic.projectKey) {
+  const chats = new Map();
+  for (const topic of topics) {
+    if (topic.kind !== "pm-message" && topic.kind !== "message") continue;
+    const key = `${chatOf(topic)}:${topic.author?.name ?? ""}`, chat = chats.get(key);
+    if (chat) chat.push(topic);
+    else chats.set(key, [topic]);
+  }
+  const read = new Map([...chats.values()].flatMap(chat => {
+    const replies = readReplies(chat.map(({ id, kind, lines, attachments, createdAt }) =>
+      ({ id, mine: kind === "message", text: kind === "message" ? lines[0] ?? "" : lines.join(" "), files: attachments?.map(({ name }) => name), at: createdAt })));
+    return chat.map((topic, index) => [topic, replies[index]]);
+  }));
+  return topics.map(topic => {
+    const reply = read.get(topic);
+    if (!reply) return topic;
+    const { text, quote, cite } = reply;
+    return { ...topic, ...(quote && { lines: [text].filter(Boolean), quote }), cite: cite && canReplyTo(topic) ? cite : null };
+  });
 }
 
 const overallTopicId = id => `${OVERALL_PM}:${id}`;
@@ -779,7 +813,7 @@ function overallView(state) {
   }
   for (const topic of newConversations(state.all.new_conversations, OVERALL_PM, OVERALL_COPY.newConversation,
     linesFrom(state.all.messages[0]?.at, state.all.before != null))) entries.push({ at: topic.createdAt, topic });
-  const topics = foldNothingNew(withReplies(newestBeginning(entries.sort(byTime).map(entry => entry.topic), () => OVERALL_PM)), [state.replyTo?.id], () => OVERALL_PM);
+  const topics = foldNothingNew(withReplies(newestBeginning(entries.sort(byTime).map(entry => entry.topic), () => OVERALL_PM), () => OVERALL_PM), [state.replyTo?.id], () => OVERALL_PM);
   const newest = topics.findLast(topic => topic.route?.sentTo.length || topic.route?.candidates.length);
   const held = overallNotice(state.all, state.overallStart);
   const replying = !held && (state.all.replying || (state.pending?.fromComposer && !state.pending.decisionId));
@@ -843,6 +877,15 @@ function projectPageView(state, route) {
 
 // What Home shows: the chat with the overall PM where there is one.
 function homeView(state, route) {
+  const view = viewOf(state, route), said = view.composer.replyTo?.message && topicIn(view, view.composer.replyTo.id);
+  // One that was cancelled since it was chosen is not quoted any more.
+  return said && !said.cite ? { ...view, composer: { ...view.composer, replyTo: null } } : view;
+}
+
+// One message of the chat as it is shown, also in a folded line.
+const topicIn = ({ topics }, id) => topics.flatMap(topic => topic.said ?? [topic]).find(topic => topic.id === id);
+
+function viewOf(state, route) {
   if (route.only) return projectPageView(state, route);
   return state.all && !route.decisions ? { ...overallView(state), quote: route.quote } : homeConversationView(state, route);
 }
@@ -1009,6 +1052,10 @@ export function createHomeConversation({
     if (sent) win.setTimeout(() => state.update(current => (current.overallStart?.requestId === requestId ? { ...current, overallStart: null } : current)), SEND_TIMEOUT_MS);
   }
 
+  const shownTopic = id => topicIn(model.read(), id);
+  const messageReply = ({ projectKey: key, project }, id, { mine, words, line }) =>
+    ({ id, message: { projectKey: model.read().overall ? OVERALL_PM : key, project, subject: words, mine, line } });
+
   const actions = {
     noticeAction(id, notice) {
       if (id === "overall-start" || id === "overall-start-over") return startOverall(id);
@@ -1089,10 +1136,8 @@ export function createHomeConversation({
     reply(id) {
       const found = decision(id);
       if (found) return state.update(current => ({ ...current, replyTo: { id, question: { projectKey: found.project.key, project: found.project.title, subject: found.item.question } } }));
-      const { topics, overall } = model.read();
-      const said = topics.find(topic => topic.id === id && topic.kind === "pm-message");
-      if (said) state.update(current => ({ ...current, replyTo: { id, message: {
-        projectKey: overall ? OVERALL_PM : said.projectKey, project: said.project, subject: quoteOf(said.lines.join(" ")) } } }));
+      const said = shownTopic(id);
+      if (said?.cite) state.update(current => ({ ...current, replyTo: messageReply(said, id, said.cite) }));
     },
     clearReply() {
       state.update(current => ({ ...current, replyTo: null }));
@@ -1113,20 +1158,23 @@ export function createHomeConversation({
       const body = String(text ?? "").trim();
       const current = state.read(), attachments = current.files;
       if (current.pending) return false;
-      const { replyTo } = current;
+      const replyTo = model.read().composer.replyTo && current.replyTo;
       if (replyTo && !replyTo.message) return Boolean(body) && answer(replyTo.id, body, null, true);
       if ((!body && !attachments.length) || !attachments.every(file => file.state === "ready")) return false;
-      const words = withQuote(replyTo?.message?.subject, body);
+      // A quote goes to the PM it is from. The same words can have been said
+      // again since they were chosen, and then the quote has to say which.
+      if (replyTo && replyTo.message.projectKey !== projectKey) return false;
+      const words = withQuote(replyTo && (shownTopic(replyTo.id)?.cite?.line ?? replyTo.message.line), body);
       const project = projectKey === OVERALL_PM && current.all ? { key: OVERALL_PM, title: COPY.pmName }
         : current.projects.find(candidate => candidate.key === projectKey);
       if (!project) return false;
       if (project.key !== OVERALL_PM) {
         sendToPm(project, words, attachments);
-        state.update(now => ({ ...now, sentCount: now.sentCount + 1, files: [], filesError: "", replyTo: now.replyTo?.id === replyTo?.id ? null : now.replyTo }));
+        state.update(now => ({ ...now, sentCount: now.sentCount + 1, files: [], filesError: "", replyTo: now.replyTo?.id === current.replyTo?.id ? null : now.replyTo }));
         return true;
       }
       return sendToOverall({
-        topicId: null, projectKey: project.key, project: project.title, answer: words, replyId: replyTo?.id, fromComposer: true,
+        topicId: null, projectKey: project.key, project: project.title, answer: words, replyId: current.replyTo?.id, fromComposer: true,
         attachments: attachments.map(({ name, id, preview }) => ({ name, id, preview })), uploads: attachments.map(({ uploaded }) => ({ ...uploaded, source: "uploaded" })),
       });
     },
@@ -1153,11 +1201,14 @@ export function createHomeConversation({
       const topic = model.read().topics.find(topic => topic.id === id);
       const item = topic?.edit && outbox.take(topic.name);
       if (!item) return null;
-      state.update(current => ({ ...current, files: [...current.files, ...item.files] }));
+      // What it answers comes back beside the words, unless another is chosen.
+      const { quote } = topic;
+      const replyTo = quote && messageReply(topic, quote.id, { mine: quote.mine, words: quote.text, line: quote.line });
+      state.update(current => ({ ...current, files: [...current.files, ...item.files], replyTo: current.replyTo ?? replyTo }));
       files.again("box", item.files.map(({ id }) => id));
       forget(item.projectKey, item.name);
       showOutbox();
-      return item.text;
+      return quote ? topic.lines[0] ?? "" : item.text;
     },
     addProject: source => onAddProject(source),
     openProjects: () => onOpenProjects(),

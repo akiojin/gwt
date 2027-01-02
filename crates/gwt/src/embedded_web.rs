@@ -249,7 +249,7 @@ root_js_modules! {
     "needs-you.js" => "needsYou",
     "chat-notices.js" => "createChatNotices",
     "pm-notices.js" => "pmState",
-    "pm-reply.js" => "withReplies",
+    "pm-reply.js" => "readReplies",
     "tasks-view.js" => "tasksView",
     "recent.js" => "isPast",
     "site-work.js" => "siteOf",

@@ -7655,8 +7655,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   padding: 14px var(--space-4);
 }
 
-.gwt-home__msg.is-highlighted .gwt-home__words { border-color: var(--color-state-needs-input); }
-
 .gwt-home__msg .gwt-home__meta {
   display: flex;
   flex-wrap: wrap;
@@ -9050,6 +9048,8 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 :root:root:root[data-theme] :is(.knowledge-search, .gwt-home__box, .task-talk__composer, .cells) { --fill: var(--px-field); }
 :root:root:root[data-theme] :is(.op-theme-toggle, .app-head__item[data-destination="notifications"], .task-chip[aria-pressed="true"]) { --line: var(--px-line-strong); }
 :root:root:root[data-theme] :is(.gwt-home__msg--me .gwt-home__words, .task-talk__message--me .task-talk__words) { --line: var(--px-mine-line); --fill: var(--px-mine); }
+/* The message a quote led to. */
+:root:root:root[data-theme] .gwt-home__msg.is-highlighted .gwt-home__words { --line: var(--color-state-needs-input); }
 :root[data-theme] .task-chip { border-width: 2px; }
 
 /* A button is a plank: light on its upper edge, one dot thick, and it goes down

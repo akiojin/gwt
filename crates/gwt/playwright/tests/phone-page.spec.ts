@@ -14,6 +14,7 @@ const SHARED: Record<string, string> = {
   "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
   "composer-files.js": "web/composer-files.js",
   "outbox.js": "web/outbox.js",
+  "pm-reply.js": "web/pm-reply.js",
   "markdown-tree.js": "web-react/src/hosts/markdown-tree.js",
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
@@ -709,6 +710,80 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await page.getByText("Not running: 3").click();
   await expect(page.getByText("Problem · #398")).toBeVisible();
   await shoot("tasks-all");
+});
+
+// mobile-remote-access FR-058, AC-089
+test("one's own words are replied to on a phone, and the quote leads back", async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => message.type() === "error" && errors.push(message.text()));
+  await serve(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  const open = (messages: object[]) => page.evaluate(async view => {
+    document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    const module = "/project.js";
+    const { ProjectScreen, keptWords } = await import(module);
+    const element = (name: string, props = {}, ...children: Node[]) => {
+      const node = Object.assign(document.createElement(name), props);
+      node.append(...children);
+      return node;
+    };
+    const asked: object[] = [];
+    const ask = async (what: object) => void asked.push(what);
+    const screen = new ProjectScreen(element, { ask, upload: () => new Promise(() => {}), kept: keptWords(), now: () => new Date("2026-12-26T09:00:00Z") });
+    document.getElementById("page")!.replaceChildren(screen.node);
+    screen.follows(true);
+    screen.receive(view);
+    Object.assign(window, { asked });
+  }, { ...VIEW, pm: { state: "working" }, messages });
+  const long = "Keep the old screen until the new one has been tried by everyone who lends books, and tell me before you take it away.";
+  const mine = (id: string, at: string, text: string) => ({ id, pm: false, text, at: `2026-12-26T${at}:00.000Z`, sent: "read", passed_on: false });
+  const pm = (id: string, at: string, text: string) => ({ id, pm: true, text, at: `2026-12-26T${at}:00.000Z`, passed_on: false });
+  const messages = [mine("1", "07:58", long), pm("2", "07:59", "The old screen stays until you say otherwise.\n\n".repeat(6)), mine("3", "08:10", "Go on"), pm("4", "08:11", "I started the refresh."), mine("5", "08:50", "Go on")];
+  const shoot = async (name: string) => {
+    for (const [width, height] of [[390, 780], [360, 640], [320, 568]]) {
+      await page.setViewportSize({ width, height });
+      const wide = await page.locator("body").evaluate(body =>
+        [...body.querySelectorAll("*")].filter(node => node.getBoundingClientRect().right > innerWidth + 1).map(node => node.className || node.tagName));
+      expect(wide, `${name} stays inside ${width}px`).toEqual([]);
+      const shot = info.outputPath(`phone-${name}-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`phone-${name}-${width}`, { path: shot, contentType: "image/png" });
+    }
+  };
+  await open(messages);
+  const reply = (id: string) => page.locator(`[data-reply="${id}"]`);
+  const field = page.getByRole("textbox");
+  const chip = page.locator(".replying");
+  await field.fill("This one is done");
+  await reply("1").click();
+  await expect(chip).toContainText("Replying to you");
+  await shoot("reply-chosen");
+  for (const button of [reply("1"), page.getByRole("button", { name: "Stop replying" })]) {
+    const box = (await button.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
+  await reply("3").click();
+  await expect(chip).toContainText("Go on");
+  await expect(field).toHaveValue("This one is done");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(chip).toBeHidden();
+  const told = `> **Me, 2026-12-26T08:10:00.000Z:** Go on\n\nThis one is done`;
+  const asked = await page.evaluate(() => (window as unknown as { asked: { text: string }[] }).asked);
+  expect(asked.map(({ text }) => text)).toEqual([told]);
+  // The PM read it, and the page is opened anew.
+  await open([...messages, mine("6", "08:55", told), mine("7", "08:56", `> **Me:** ${long}\n\nThey have all tried it`)]);
+  const quotes = page.locator(".quote");
+  await expect(quotes.first()).toContainText("You Go on");
+  await shoot("reply-quoted");
+  await quotes.last().click();
+  await expect(page.locator(".is-meant").locator("[data-reply]")).toHaveAttribute("data-reply", "1");
+  await expect(page.locator(".is-meant")).toBeInViewport();
+  const frame = (of: string) => page.locator(`${of} .words`).first().evaluate(node => getComputedStyle(node).borderTopColor);
+  expect(await frame(".is-meant")).not.toBe(await frame(".mine:not(.is-meant)"));
+  await shoot("reply-led-back");
+  expect(errors).toEqual([]);
 });
 
 // mobile-remote-access FR-043, AC-043

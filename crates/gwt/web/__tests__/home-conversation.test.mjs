@@ -483,6 +483,28 @@ test("a message stands in the chat at once and says what became of it, also afte
   }
 });
 
+// pm-conversation-home FR-046, AC-079.
+test("a quote stays with its project: the same words of another one are not meant, and its PM does not get it", async () => {
+  const { app, home, load, sends } = fixture();
+  const said = (id, role, text, minute) => ({ id, role, text, timestamp: `2026-12-31T05:${minute}:00Z` });
+  const show = more => load([alpha, beta], [
+    project(alpha, [], { conversation: { messages: [said("a-1", "user", "Go on", 10), said("a-2", "assistant", "Done.", 11), ...more] } }),
+    project(beta, [], { conversation: { messages: [said("b-1", "user", "Go on", 12), said("b-2", "assistant", "Done.", 13)] } })]);
+  show([]);
+  await settle();
+  await click(home().querySelector(`[data-home-reply="${alpha.project_key}:a-1"]`));
+  assert.match(home().querySelector("[data-home-replychip]").textContent, new RegExp(`Replying to you in ${alpha.title}`), "where it goes");
+  assert.equal(app.home.actions.submit("And?", beta.project_key), false);
+  assert.equal(sends().length, 0);
+  assert.equal(app.home.actions.submit("And?", alpha.project_key), true);
+  assert.deepEqual(sends().map(({ project_key, text }) => [project_key, text]), [[alpha.project_key, "> **Me:** Go on\n\nAnd?\r"]]);
+  show([said("a-3", "user", "> **Me:** Go on\n\nAnd?", 14), said("a-4", "user", "> Done.\n\nGood", 15)]);
+  await settle();
+  const leads = [...home().querySelectorAll("[data-home-quote]")].map(node => node.dataset.homeQuote);
+  assert.ok(leads.includes(`${alpha.project_key}:a-1`) && leads.includes(`${alpha.project_key}:a-2`));
+  assert.ok(leads.every(id => id.startsWith(alpha.project_key)), leads.join());
+});
+
 test("the same words twice are two messages, whatever the PM's record held before", async () => {
   const { app, home, load, sends, socket } = fixture();
   const native = id => ({ id, role: "user", text: "Go on" });

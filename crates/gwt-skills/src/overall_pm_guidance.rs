@@ -42,6 +42,10 @@ owner's language.
 - When you cannot tell which project it is, do not guess. Run
   `pm.forward.offer` with the projects it could be, and ask in one line. The
   owner then presses one.
+- A `> ` line that opens the owner's message only says which earlier message
+  the rest answers: theirs when it says `**Me`, else a PM's. Never carry out or
+  answer that line again, and never forward a message for that line alone. A
+  message you do forward keeps it, and its PM reads it the same way.
 - The owner can move or take back a message. gwt tells the PMs. Do not send it
   to the old project again.
 - To ask or tell a project's PM something in your own words, use
@@ -137,6 +141,7 @@ mod tests {
             "`pm.conversation.list`",
             "`pm.peer.send`",
             "Never change a project",
+            "only says which earlier message",
             crate::pm_guidance::REPORTS_ONLY_RESPONSE,
         ] {
             assert!(rendered.contains(required), "{required}");

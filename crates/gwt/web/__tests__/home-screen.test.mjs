@@ -698,3 +698,31 @@ test("the overall PM's words can be replied to, and its new conversation is told
   assert.equal(send.project_key, undefined);
   assert.equal(send.text, "> Alpha is done.\n\nStart the next one");
 });
+
+// pm-conversation-home FR-046, AC-079.
+test("an own message in the chat with the overall PM can be replied to once it is passed on, and not when it was cancelled", async () => {
+  const home = fixture();
+  const messages = [owner("m-1", 30, "Update both", { sent_to: [sentTo(ALPHA, "Alpha"), sentTo(BETA, "Beta")] }), owner("m-2", 20, "Waits", { sent_to: [sentTo(ALPHA, "Alpha"), sentTo(BETA, "Beta", "queued")] }),
+    owner("m-3", 15, "Taken back", { cancelled: true }), owner("m-4", 12, "How is it?"), fromPm("m-5", 10, "All good."), owner("m-6", 5, "> **Me:** Update both\n\nIs that done?")];
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall(messages));
+  const offered = [...home.document.querySelectorAll("[data-home-reply]")].map(node => node.dataset.homeReply);
+  assert.deepEqual(offered, ["all:m-1", "all:m-4", "all:m-5", "all:m-6"]);
+  assert.equal(home.$("[data-home-quote]").dataset.homeQuote, "all:m-1");
+  assert.ok(home.$("[data-home-reply='all:m-1']").closest(".gwt-home__msg").querySelector("[data-home-cancel]"), "it can still be cancelled");
+  await click(home.$("[data-home-reply='all:m-6']"));
+  await home.type("Tell me");
+  await home.submit();
+  assert.deepEqual(home.sent("home_pm_send").map(({ text }) => text), ["> **Me:** Is that done?\n\nTell me"]);
+  assert.deepEqual([home.sent("home_message_move"), home.sent("home_answer_decision")], [[], []], "nothing of before is done again");
+
+  // One that is cancelled while the reply is written is not quoted any more.
+  home.socket.deliver({ kind: "pane_send_result", request_id: home.sent("home_pm_send")[0].request_id, ok: true });
+  await settle();
+  await click(home.$("[data-home-reply='all:m-1']"));
+  assert.ok(home.$("[data-home-replychip]"), "it is chosen");
+  await home.type("And this");
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall(messages.map(message => (message.id === "m-1" ? { ...message, cancelled: true } : message))));
+  assert.ok(!home.$("[data-home-replychip]"));
+  await home.submit();
+  assert.equal(home.sent("home_pm_send").at(-1).text, "And this");
+});

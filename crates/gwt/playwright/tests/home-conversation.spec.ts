@@ -282,6 +282,53 @@ for (const width of [1440, 390]) {
     expect(errors).toEqual([]);
   });
 
+  // AC-079.
+  test(`a reply to one's own words keeps what is typed and leads back after a reload at ${width}px`, async ({ page }, info) => {
+    const errors = collectBrowserErrors(page);
+    await page.setViewportSize({ width, height: 1000 });
+    const said = (id: string, role: string, minutes: number, text: string) => ({ id, role, text, timestamp: minutesAgo(minutes) });
+    const long = "Keep the old screen until the new one has been tried by everyone who lends books, and tell me before you take it away.";
+    const messages = [said("m-1", "user", 50, long), said("m-2", "assistant", 49, "The old screen stays until you say otherwise."), said("m-3", "user", 30, "Go on"),
+      said("m-4", "assistant", 29, "I started the refresh."), said("m-5", "user", 10, "Go on")];
+    const backend = { projects: [alpha], conversation: [{ ...twoProjects.conversation[0], decisions: [], conversation: { availability: "available", messages } }] };
+    await openHome(page, themeOf(info.project.name), backend);
+    const home = page.locator("[data-home]");
+    const chip = home.locator("[data-home-replychip]");
+    const draft = home.getByRole("textbox", { name: "Message to the Project Manager" });
+    const reply = (id: string) => home.locator(`[data-home-reply$="${id}"]`);
+    const shoot = async (name: string) => {
+      expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: info.outputPath(`home-own-reply-${name}-${width}.png`) });
+    };
+    await draft.fill("This one is done");
+    await reply("m-1").click();
+    await expect(chip).toContainText("Replying to you");
+    await expect(chip).toContainText("Keep the old screen until");
+    await shoot("chosen");
+    await reply("m-3").click();
+    await expect(chip).toContainText("Go on");
+    await expect(draft).toHaveValue("This one is done");
+    await draft.press("Enter");
+    await expect(chip).toHaveCount(0);
+    const sent = (await page.evaluate(() => (window as any).__homeSent)).filter((message: any) => message.kind === "home_pm_send");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].text).toBe(`> **Me, ${messages[2].timestamp}:** Go on\n\nThis one is done\r`);
+    // The PM read it, and the page is opened anew.
+    messages.push(said("m-6", "user", 1, sent[0].text.trimEnd()), said("m-7", "user", 0, `> **Me:** ${long}\n\nThey have all tried it`));
+    await openHome(page, themeOf(info.project.name), backend);
+    const quotes = home.locator("[data-home-quote]");
+    await expect(quotes).toHaveCount(2);
+    await expect(quotes.first()).toContainText("You Go on");
+    await expect(home.getByText("**Me")).toHaveCount(0);
+    await shoot("quoted");
+    await quotes.first().click();
+    await expect(home.locator(".is-highlighted").locator("[data-home-reply]")).toHaveAttribute("data-home-reply", /m-3$/);
+    const frame = (text: string) => home.locator(".gwt-home__msg", { hasText: text }).first().locator(".gwt-home__words").evaluate(node => getComputedStyle(node).getPropertyValue("--line"));
+    await expect.poll(async () => (await frame("Go on")) !== (await frame("Keep the old screen"))).toBe(true);
+    await shoot("led-back");
+    expect(errors).toEqual([]);
+  });
+
   test(`a message to the overall PM says where it waits and goes to the projects chosen at ${width}px`, async ({ page }, info) => {
     const errors = collectBrowserErrors(page);
     await page.setViewportSize({ width, height: 1000 });

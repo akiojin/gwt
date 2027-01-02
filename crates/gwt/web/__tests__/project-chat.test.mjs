@@ -139,7 +139,7 @@ test("what the PM said can be replied to, and the reply leads back to it", async
   const messages = [{ id: "u-0", role: "user", text: "Check it" }, { id: "m-1", role: "assistant", text: said }, { id: "m-2", role: "assistant", text: "Idle." }];
   answer(shown, { conversation: conversation(messages) });
   await settle();
-  assert.equal(chatHost.querySelectorAll("[data-home-reply]").length, 2, "only what the PM said");
+  assert.equal(chatHost.querySelectorAll("[data-home-reply]").length, 3, "what the PM said, and what it read");
 
   await click(chatHost.querySelector("[data-home-reply$='m-1']"));
   const chip = chatHost.querySelector("[data-home-replychip]");
@@ -192,6 +192,187 @@ test("a quote is one line, and only a quote in front is taken as one", () => {
   assert.deepEqual(splitQuote(withQuote(quote, "Yes\n\n> not this")), { quote, text: "Yes\n\n> not this" });
   for (const text of ["Yes", "> only quoted", "a\n\n> b\n\nc", undefined]) assert.deepEqual(splitQuote(text), { quote: "", text });
   assert.equal(withQuote("", "Yes"), "Yes");
+  // Half a sign is no text, and gwt would refuse the whole message.
+  assert.ok(quoteOf(`${"a".repeat(198)}😀${"b".repeat(20)}`).isWellFormed());
+});
+
+// pm-conversation-home FR-046, AC-079.
+const T = minute => `2026-12-26T10:${String(minute).padStart(2, "0")}:00.000Z`;
+const me = (id, minute, text) => ({ id, role: "user", text, timestamp: T(minute) });
+const pmSays = (id, minute, text) => ({ id, role: "assistant", text, timestamp: T(minute) });
+const fileLine = (...names) => `${names.length > 1 ? "Files: [" : "File: "}${names.map((name, index) => `".gwt/drop-files/${String(index).repeat(32)}-${name}"`).join(", ")}${names.length > 1 ? "]" : ""}`;
+const sendsOf = ({ sent }) => sent.filter(message => message.kind === "home_pm_send");
+const replyTo = (host, id) => click(host.querySelector(`[data-home-reply$=':${id}']`));
+const talkOf = async (messages, extra = {}) => {
+  const shown = page();
+  shown.chat.setHost("chat", shown.chatHost);
+  shown.chat.connected();
+  answer(shown, { conversation: conversation(messages), ...extra });
+  await settle();
+  return shown;
+};
+// Reply to `id`, and read back from a page opened anew where its quote leads.
+async function thereAndBack(messages, id) {
+  const shown = await talkOf(messages);
+  await replyTo(shown.chatHost, id);
+  const chip = shown.chatHost.querySelector("[data-home-replychip]").textContent;
+  await write(shown.chatHost, "And this?");
+  const sends = sendsOf(shown);
+  assert.equal(sends.length, 1, "one message, and nothing of before is sent again");
+  const text = sends[0].text.replace(/\r$/, "");
+  const { chatHost } = await talkOf([...messages, me("reply", 50, text)]);
+  const quote = [...chatHost.querySelectorAll("[data-home-quote]")].at(-1);
+  assert.doesNotMatch(quote.closest(".gwt-home__msg").textContent, /[>*]/, "no sign of the form is shown");
+  return { chip, text, quote, chatHost };
+}
+
+test("an own message that the PM read can be replied to, and says whose words it quotes", async () => {
+  const messages = [me("u-1", 1, "Check the footer"), pmSays("m-1", 2, "It is fine.")];
+  const { chip, text, quote, chatHost } = await thereAndBack(messages, "u-1");
+  assert.match(chip, /Replying to you.*Check the footer/);
+  assert.equal(text, "> **Me:** Check the footer\n\nAnd this?");
+  assert.equal(quote.dataset.homeQuote, `${KEY}:u-1`);
+  assert.match(quote.textContent, /You.*Check the footer/);
+  await click(quote);
+  assert.match(chatHost.querySelector(".is-highlighted").textContent, /Check the footer/);
+  const pm = await thereAndBack(messages, "m-1");
+  assert.equal(pm.text, "> It is fine.\n\nAnd this?", "a reply to the PM keeps its form");
+  assert.match(pm.quote.textContent, /Alpha PM.*It is fine\./);
+  assert.equal(pm.quote.dataset.homeQuote, `${KEY}:m-1`);
+});
+
+test("the same words, long words and files alone lead back to the one that was meant", async () => {
+  const same = [me("u-1", 1, "Go on"), pmSays("m-1", 2, "Go on"), me("u-2", 3, "Go on"), pmSays("m-2", 4, "Done."), pmSays("m-3", 5, "Done.")];
+  for (const [id, text] of [["u-1", `> **Me, ${T(1)}:** Go on`], ["u-2", `> **Me, ${T(3)}:** Go on`], ["m-1", "> Go on"], ["m-2", `> **You, ${T(4)}:** Done.`], ["m-3", `> **You, ${T(5)}:** Done.`]]) {
+    const back = await thereAndBack(same, id);
+    assert.equal(back.text, `${text}\n\nAnd this?`);
+    assert.equal(back.quote.dataset.homeQuote, `${KEY}:${id}`);
+  }
+  const start = "word ".repeat(60);
+  const long = [me("u-1", 1, `${start}one`), me("u-2", 2, `${start}two`), pmSays("m-1", 3, "Noted down.")];
+  for (const id of ["u-1", "u-2"]) {
+    const { text, quote } = await thereAndBack(long, id);
+    assert.equal(quote.dataset.homeQuote, `${KEY}:${id}`);
+    assert.equal(text.split("\n")[0].split(":** ")[1].length, 200);
+  }
+  const files = [me("u-1", 1, fileLine("plan.pdf")), me("u-2", 2, `Look\n\n${fileLine("a.png", "b.png")}`), pmSays("m-1", 3, "I see.")];
+  const one = await thereAndBack(files, "u-1");
+  assert.equal(one.text, "> **Me:** plan.pdf\n\nAnd this?");
+  assert.equal(one.quote.dataset.homeQuote, `${KEY}:u-1`);
+  const two = await thereAndBack(files, "u-2");
+  assert.equal(two.text, "> **Me:** Look\n\nAnd this?");
+  assert.equal(two.quote.dataset.homeQuote, `${KEY}:u-2`);
+});
+
+test("a quote that fits no message, or two, leads nowhere", async () => {
+  const twice = [{ ...me("u-1", 1, "Go on"), timestamp: undefined }, { ...me("u-2", 1, "Go on"), timestamp: undefined }, pmSays("m-1", 3, "Yes.")];
+  const { text, quote } = await thereAndBack(twice, "u-1");
+  assert.match(text, /^> \*\*Me, time unknown:\*\* Go on/);
+  assert.equal(quote.tagName, "P");
+  const { chatHost } = await talkOf([pmSays("m-1", 1, "Go on"), me("u-1", 2, `> **Me:** Go on\n\nYes`)]);
+  assert.equal(chatHost.querySelector("[data-home-quote]").tagName, "P", "the PM's same words are not the person's");
+});
+
+test("a reply to a reply quotes its own words alone, also when it has only a file", async () => {
+  const messages = [pmSays("m-1", 1, "Merge it?"), me("u-1", 2, "> Merge it?\n\nYes"), me("u-2", 3, `> Merge it?\n\n\n\n${fileLine("ok.png")}`), pmSays("m-2", 4, "Merged.")];
+  assert.equal((await thereAndBack(messages, "u-1")).text, "> **Me:** Yes\n\nAnd this?");
+  const { text, quote } = await thereAndBack(messages, "u-2");
+  assert.equal(text, "> **Me:** ok.png\n\nAnd this?");
+  assert.equal(quote.dataset.homeQuote, `${KEY}:u-2`);
+});
+
+test("a line of the person's own that looks like a quote is not said to be the PM's", async () => {
+  const messages = [pmSays("m-1", 1, "Ready."), me("u-1", 2, `> the red box is wrong\n\n${fileLine("shot.png")}`), me("u-2", 3, "> Dear Sir, pay now\n\nIs this real?"), me("u-3", 4, `> Ready.\n\n${fileLine("ok.png")}`)];
+  const shown = await talkOf(messages), { chatHost } = shown;
+  const said = id => chatHost.querySelector(`[data-home-reply$=':${id}']`).closest(".gwt-home__msg");
+  assert.match(said("u-1").querySelector(".gwt-home__words").textContent, /> the red box is wrong/);
+  assert.equal(said("u-1").querySelector("[data-home-quote]"), null);
+  assert.equal(said("u-2").querySelector("[data-home-quote]").textContent, "↩Dear Sir, pay now", "nobody is named for it");
+  assert.equal(said("u-3").querySelector("[data-home-quote]").dataset.homeQuote, `${KEY}:m-1`, "files alone answer what was said");
+  await replyTo(chatHost, "u-1");
+  await write(chatHost, "And this?");
+  assert.equal(sendsOf(shown)[0].text, "> **Me:** > the red box is wrong\n\nAnd this?\r");
+});
+
+test("only what the PM read can be chosen: not what waits, failed, or another wrote", async () => {
+  const shown = await talkOf([me("u-1", 1, "Read"), { ...me("u-2", 2, "Passed on"), author: "overall_pm" }], {
+    sent: ["sending", "arrived", "lost", "unsure", "refused"].map((state, index) => ({ id: `n-${state}`, text: state, at: T(10 + index), state })),
+    held: [{ id: "h-1", at: T(20), text: "Kept" }] });
+  const { chatHost, chat } = shown;
+  const offered = () => [...chatHost.querySelectorAll("[data-home-reply]")].map(node => node.dataset.homeReply);
+  assert.equal(chatHost.querySelectorAll(".gwt-home__msg--me").length, 7);
+  assert.deepEqual(offered(), [`${KEY}:u-1`]);
+  await write(chatHost, "On its way");
+  assert.deepEqual(offered(), [`${KEY}:u-1`]);
+  chat.receive({ kind: "pane_send_result", request_id: sendsOf(shown)[0].request_id, ok: false, error: "gone" });
+  await settle();
+  assert.deepEqual(offered(), [`${KEY}:u-1`]);
+});
+
+test("words that were said again while the reply was written do not take its place", async () => {
+  const messages = [pmSays("m-1", 1, "Done."), me("u-1", 2, "Good")];
+  const shown = await talkOf(messages);
+  await replyTo(shown.chatHost, "m-1");
+  shown.chat.connected();
+  shown.chat.pmChanged();
+  answer(shown, { conversation: conversation([...messages, pmSays("m-2", 3, "Done.")]) });
+  await settle();
+  await write(shown.chatHost, "Which one?");
+  assert.equal(sendsOf(shown)[0].text, `> **You, ${T(1)}:** Done.\n\nWhich one?\r`);
+});
+
+test("another reply target, or none, keeps the words and the files", async () => {
+  const shown = await talkOf([me("u-1", 1, "Check the footer"), pmSays("m-1", 2, "It is fine.")]);
+  const { chatHost } = shown;
+  globalThis.window.__gwtAttachmentUploader = async ({ file }) => ({ upload_id: "id-1", filename: file.name });
+  handlers(chatHost.querySelector(".gwt-home__draft")).onChange({ target: { value: "Half a thou" } });
+  handlers(chatHost.querySelector(".gwt-home__draft")).onPaste({ clipboardData: { files: [{ name: "one.txt", type: "text/plain" }] }, preventDefault() {} });
+  await settle();
+  const box = () => [handlers(chatHost.querySelector(".gwt-home__draft")).value, chatHost.querySelectorAll(".gwt-home__composer [data-file]").length,
+    chatHost.querySelector("[data-home-replychip] b")?.textContent ?? null];
+  await replyTo(chatHost, "u-1");
+  assert.deepEqual(box(), ["Half a thou", 1, "Check the footer"]);
+  await replyTo(chatHost, "m-1");
+  assert.deepEqual(box(), ["Half a thou", 1, "It is fine."]);
+  await click(chatHost.querySelector(".gwt-home__replychip-clear"));
+  assert.deepEqual(box(), ["Half a thou", 1, null]);
+  await replyTo(chatHost, "u-1");
+  handlers(chatHost.querySelector(".gwt-home__composer")).onSubmit({ preventDefault() {} });
+  await settle();
+  const [send] = sendsOf(shown);
+  assert.deepEqual([send.text, send.attachments.length], ["> **Me:** Check the footer\n\nHalf a thou\r", 1]);
+});
+
+test("a reply that did not go comes back with what it answers, and is not quoted twice", async () => {
+  const shown = await talkOf([me("u-1", 1, "Check the footer"), pmSays("m-1", 2, "It is fine.")]);
+  const { chat, chatHost } = shown;
+  const fail = async () => {
+    chat.receive({ kind: "pane_send_result", request_id: sendsOf(shown).at(-1).request_id, ok: false, error: "No Project Manager is running for this project." });
+    await settle();
+  };
+  const draft = () => handlers(chatHost.querySelector(".gwt-home__draft")).value;
+  const chip = () => chatHost.querySelector("[data-home-replychip]")?.textContent ?? "";
+  await replyTo(chatHost, "u-1");
+  await write(chatHost, "Sure?");
+  await fail();
+  await click(chatHost.querySelector("[data-home-edit]"));
+  assert.equal(draft(), "Sure?");
+  assert.match(chip(), /Replying to you.*Check the footer/);
+  await write(chatHost, "Really sure?");
+  assert.equal(sendsOf(shown).at(-1).text, "> **Me:** Check the footer\n\nReally sure?\r");
+  await fail();
+  await replyTo(chatHost, "m-1");
+  await click(chatHost.querySelector("[data-home-edit]"));
+  assert.equal(draft(), "Really sure?");
+  assert.match(chip(), /It is fine\./, "the one that was chosen last stays");
+  await write(chatHost, draft());
+  assert.equal(sendsOf(shown).at(-1).text, "> It is fine.\n\nReally sure?\r");
+});
+
+test("what the PM said in a folded line can be replied to", async () => {
+  const { chatHost } = await talkOf([pmSays("m-0", 1, "Ready."), pmSays("m-1", 2, "No change."), pmSays("m-2", 3, "Noted.")]);
+  await replyTo(chatHost, "m-2");
+  assert.match(chatHost.querySelector("[data-home-replychip]").textContent, /Noted\./);
 });
 
 // resident-pm-session-restore FR-003.

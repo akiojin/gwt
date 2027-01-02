@@ -10,6 +10,7 @@ import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } fro
 import { Outbox, isHeldBack, reasonOf } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
 import { treeOf, wordsOf } from "./plain-words.js";
+import { readReplies, withQuote } from "./pm-reply.js";
 
 const TABS = [
   ["pm", "PM"],
@@ -71,6 +72,12 @@ function signOf(path) {
   return svg;
 }
 
+/// What can be replied to: the PM's words, and those of the person that the PM
+/// read. An earlier gwt does not say which ones the overall PM passed on, so
+/// with it nobody is named for words that may be another's.
+const canReplyTo = ({ item, pm, about, waits, sent, passed_on: passedOn }) =>
+  Boolean(!item && (pm || (!about && !waits && sent === "read" && passedOn === false)));
+
 /// The PM's face, drawn by the same style sheet as on the computer
 /// (task-site). It repeats what the words say, so nobody hears it.
 export function pmFace(element, stance = "still", told) {
@@ -131,9 +138,9 @@ export class Asks {
   }
 }
 
-/// What is typed and not yet sent, and whether the terminal in use has this
+/// What is typed and not yet sent, with what it answers, and whether the terminal in use has this
 /// screen's size, and which one. It outlives a lost connection.
-export const keptWords = () => ({ tab: "pm", message: "", files: [], outbox: new Outbox(), answers: new Map(), notes: new Map(), terminal: null, picked: null, fits: false, size: null, lines: new Map(), names: new Map() });
+export const keptWords = () => ({ tab: "pm", message: "", files: [], replyTo: null, outbox: new Outbox(), answers: new Map(), notes: new Map(), terminal: null, picked: null, fits: false, size: null, lines: new Map(), names: new Map() });
 
 /// What was typed for this project of this computer, or nothing yet. Each of
 /// the person's computers and projects has its own in `kept`.
@@ -161,6 +168,9 @@ export class ProjectScreen {
     pictures.changed = () => this.view && this.drawTalk();
     this.view = null;
     this.windows = [];
+    // The messages with what they quote, and the one a quote led to.
+    this.talk = [];
+    this.meant = null;
     // The messages as they were drawn last, by their ids.
     this.once = new Map();
     // The messages at which the PM has waved.
@@ -243,6 +253,7 @@ export class ProjectScreen {
     this.attach = element("button", { type: "button", className: "attach", ariaLabel: "Attach photos or files", hidden: true }, "+");
     this.attach.onclick = () => this.picker.click();
     this.files = element("ul", { className: "files", ariaLabel: "Files to send", hidden: true });
+    this.replying = element("div", { className: "replying", hidden: true });
     const form = element("form", { className: "typing" }, this.attach, this.message, this.send, this.picker);
     form.onsubmit = event => {
       event.preventDefault();
@@ -270,7 +281,7 @@ export class ProjectScreen {
     // The terminals draw themselves in here.
     this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
     this.panes = {
-      pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.asks, this.pm, this.older, this.problem, this.files, form)),
+      pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.asks, this.pm, this.older, this.problem, this.replying, this.files, form)),
       questions: element("section", { className: "pane", ariaLabel: "Needs you" }, this.questions),
       tasks: element("section", { className: "pane", ariaLabel: "Tasks" }, this.tasks, this.screens),
       terminal: this.terminal,
@@ -290,6 +301,7 @@ export class ProjectScreen {
     this.nav = element("nav", { className: "tabs", ariaLabel: "Screens", hidden: true }, ...this.tabs.map(({ tab }) => tab));
     this.node = element("div", { className: "project" }, this.head, ...Object.values(this.panes), this.nav);
     this.note("message", this.kept.notes.get("message"));
+    this.drawReplying();
     this.drawFiles();
   }
 
@@ -358,6 +370,28 @@ export class ProjectScreen {
   numbers(areTasks) {
     this.canOpenTasks = areTasks;
     if (this.view) this.redraw();
+  }
+
+  /// What the message that is being written answers, until it is sent.
+  drawReplying() {
+    const { element, kept } = this, { replyTo } = kept;
+    // What stands there already is not touched: a button in it can have the focus.
+    if (this.drawnReply === replyTo) return;
+    this.drawnReply = replyTo;
+    this.replying.hidden = !replyTo;
+    if (!replyTo) return this.replying.replaceChildren();
+    const target = element("button", { type: "button", className: "quiet target" }, element("span", {}, `Replying to ${replyTo.mine ? "you" : "the PM"}`), element("b", {}, replyTo.words));
+    target.onclick = () => this.leadTo(replyTo.id);
+    const stop = element("button", { type: "button", className: "quiet stop", ariaLabel: "Stop replying" }, "×");
+    stop.onclick = () => this.replyTo(null);
+    this.replying.replaceChildren(target, stop);
+  }
+
+  /// The words and the files that are there already stay.
+  replyTo(message) {
+    this.kept.replyTo = message && { id: message.id, ...message.cite };
+    this.drawReplying();
+    this.message.focus();
   }
 
   /// The files of the message that is being written, each until it is sent.
@@ -495,9 +529,10 @@ export class ProjectScreen {
       return item ? { item } : { ...message, begins: message.pm && !view.messages[index - 1]?.pm };
     });
     messages.push(...items.filter(item => !messages.some(message => message.item === item)).map(item => ({ item })));
+    this.talk = this.withReplies(messages);
     const asks = this.pmAsks(view);
     const none = asks ? [] : [this.empty("No messages yet", "Tell the PM what you want to get done.")];
-    this.lay(messages.length ? messages.map(message => this.drawnOnce(message)) : none);
+    this.lay(messages.length ? this.talk.map(message => this.drawnOnce(message)) : none);
     this.drawAsks(asks);
     const { talk_problem: problem } = view;
     const note = pmNote(view.pm, this.now()) || (problem === undefined ? "" : `What the PM says cannot be shown here. ${problem}`.trim());
@@ -506,6 +541,38 @@ export class ProjectScreen {
     this.drawThinking(!asks && !note, messages);
     this.drawSend();
     if (atEnd) this.toEnd();
+  }
+
+  /// Each message apart from what it quotes, and how it is quoted itself. What
+  /// the overall PM passed on belongs to another chat, and an answer to a
+  /// question to none.
+  withReplies(messages) {
+    const parts = messages.map(({ item, pm, text }) => (item ? { text: item.text, files: item.files.map(({ name }) => name), places: [] }
+      : (!pm && withoutFiles(text)) || { text, files: [], places: [] }));
+    const read = new Map();
+    for (const isPassedOn of [false, true]) {
+      const chat = messages.flatMap((message, index) => (message.item || message.pm || !message.about) && Boolean(message.passed_on) === isPassedOn ? [index] : []);
+      const replies = readReplies(chat.map(index => {
+        const { item, id, pm, at } = messages[index], { text, files } = parts[index];
+        return { id: item?.name ?? id, mine: !pm, text, files, at: item?.at ?? at };
+      }));
+      replies.forEach((reply, place) => read.set(chat[place], reply));
+    }
+    return messages.map((message, index) => {
+      const { text = parts[index].text, quote = null, cite = null } = read.get(index) ?? {};
+      return { ...message, said: { ...parts[index], text }, quote, cite: canReplyTo(message) ? cite : null, ...(message.id && message.id === this.meant && { isMeant: true }) };
+    });
+  }
+
+  /// To the message a quote means, which then stands out.
+  leadTo(id) {
+    if (!this.talk.some(message => message.id === id)) return;
+    this.meant = id;
+    this.drawTalk();
+    const { log } = this, node = this.once.get(id)?.node;
+    if (!node) return;
+    log.scrollTop = node.offsetTop - (log.clientHeight - node.offsetHeight) / 2;
+    node.focus({ preventScroll: true });
   }
 
   /// Put these under each other. What stands there already is not touched: a long
@@ -523,8 +590,7 @@ export class ProjectScreen {
   /// A message that is as before keeps what was drawn of it.
   drawnOnce(message) {
     if (message.item) return this.drawMessage(message);
-    const { id, at, text } = message;
-    const uploads = message.pm ? [] : (withoutFiles(text)?.places ?? []);
+    const { id, at, said: { places: uploads } } = message;
     const looks = JSON.stringify([message, timeLabel(at, this.now()), this.canOpenTasks, uploads.map(place => Boolean(this.pictures.show(uploadOf(place))))]);
     const before = this.once.get(id);
     if (before?.looks === looks) return before.node;
@@ -535,8 +601,8 @@ export class ProjectScreen {
 
   /// One message with its time, and beside it what became of it.
   drawMessage(message) {
-    if (message.item) return this.drawOwn(message.item);
-    const { id, pm, begins, text, tree, about, at, waits, sent } = message;
+    if (message.item) return this.drawOwn(message);
+    const { id, pm, begins, text, tree, about, at, waits, sent, isMeant } = message;
     const { element } = this;
     const time = [timeLabel(at, this.now()), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
     const head = about ? [element("p", { className: "about" }, about)] : [];
@@ -547,20 +613,21 @@ export class ProjectScreen {
       const isNew = this.now() - new Date(at) < NEW_MS && !this.pointed.has(id);
       if (isNew) this.pointed.add(id);
       const face = begins ? [pmFace(element, "still", isNew), element("p", { className: "about pm-name" }, this.view.pm.name ?? "PM")] : [];
-      return element("div", { className: "said by-pm" }, ...face, ...head, said, ...this.when(at, time));
+      return element("div", { className: `said by-pm${isMeant ? " is-meant" : ""}`, tabIndex: -1 }, ...face, ...head, said, ...this.when(at, time, null, message));
     }
-    const { text: words, files, places } = withoutFiles(text) ?? { text, files: [], places: [] };
+    const { text: words, files, places } = message.said;
     // An earlier gwt only sends what the PM read, or what waits for it.
     const state = about ? null : sent ?? (waits ? "arrived" : "read");
-    return element("div", { className: "said mine" }, ...head, this.ownWords(words, files.map((name, index) => ({ name, id: uploadOf(places[index]) }))), ...this.when(at, time, state), ...this.notRead(message));
+    return element("div", { className: `said mine${isMeant ? " is-meant" : ""}`, tabIndex: -1 }, ...head, ...this.quoted(message),
+      this.ownWords(words, files.map((name, index) => ({ name, id: uploadOf(places[index]) }))), ...this.when(at, time, state, message), ...this.notRead(message));
   }
 
   /// One that the computer's list does not hold yet.
-  drawOwn(item) {
-    const { element } = this;
-    const { name, text, files, at, state, why, sure } = item;
+  drawOwn(message) {
+    const { element } = this, { item, said: { text } } = message;
+    const { name, files, at, state, why, sure } = item;
     const isOut = state === "not";
-    const node = element("div", { className: "said mine" }, this.ownWords(text, files.map(({ name, uploaded }) => ({ name, id: uploaded && pictureId(uploaded.upload_id) }))),
+    const node = element("div", { className: "said mine" }, ...this.quoted(message), this.ownWords(text, files.map(({ name, uploaded }) => ({ name, id: uploaded && pictureId(uploaded.upload_id) }))),
       ...this.when(at, timeLabel(at, this.now()), isOut ? null : state === "given" ? "arrived" : "sending"));
     if (!isOut) return node;
     const { outbox } = this.kept;
@@ -630,6 +697,19 @@ export class ProjectScreen {
     }));
   }
 
+  /// What a message answers, above its words. It leads there while that message
+  /// is in the talk.
+  quoted({ quote, passed_on: passedOn }) {
+    if (!quote) return [];
+    const { element } = this;
+    const name = quote.mine ? "You" : passedOn ? "Overall PM" : "PM";
+    const parts = [element("span", { ariaHidden: "true" }, "↩"), element("span", {}, ...(quote.isNamed ? [element("b", {}, name), " "] : []), quote.text)];
+    const node = quote.id ? element("button", { type: "button", className: "quiet quote", title: "Show the message this answers" }, ...parts) : element("p", { className: "quote" }, ...parts);
+    node.dataset.quote = quote.id ?? "";
+    if (quote.id) node.onclick = () => this.leadTo(quote.id);
+    return [node];
+  }
+
   who(words) {
     return this.element("span", { className: "who" }, words);
   }
@@ -646,14 +726,21 @@ export class ProjectScreen {
     return element("div", { className: "words" }, this.who("You: "), ...renderInlines([{ type: "text", text: words }], this.maker()), ...drawn);
   }
 
-  /// The time of a message, and in the same line what became of it.
-  when(at, time, state) {
+  /// The time of a message, and in the same line what became of it and the way
+  /// to reply to it.
+  when(at, time, state, message) {
     const { element } = this;
     const [label, path] = SIGNS[state] ?? [];
-    if (!time && !label) return [];
+    if (!time && !label && !message?.cite) return [];
     const line = element("p", { className: "when" }, ...(time ? [element("time", { dateTime: at }, time)] : []));
     if (label && !path) line.append(element("span", { className: "sign" }, label));
     else if (label) line.append(element("span", { className: "sign" }, signOf(path), this.who(label)));
+    if (message?.cite) {
+      const reply = element("button", { type: "button", className: "quiet reply", ariaLabel: "Reply to this message" }, "↩");
+      reply.dataset.reply = message.id;
+      reply.onclick = () => this.replyTo(message);
+      line.append(reply);
+    }
     return [line];
   }
 
@@ -751,6 +838,7 @@ export class ProjectScreen {
   }
 
   redraw() {
+    this.drawReplying();
     this.drawFiles();
     if (!this.view) return;
     this.drawTalk();
@@ -762,10 +850,14 @@ export class ProjectScreen {
     const text = this.message.value;
     const { kept } = this;
     if ((!text.trim() && !kept.files.length) || this.send.disabled) return;
-    const { files } = kept;
+    const { files, replyTo } = kept;
+    // The same words can have been said again since they were chosen, and then
+    // the quote has to say which.
+    const line = replyTo && (this.talk.find(({ id }) => id === replyTo.id)?.cite?.line ?? replyTo.line);
     this.note("message");
     this.fill("", []);
-    kept.outbox.add(text, files, this.view?.messages);
+    this.meant = null;
+    kept.outbox.add(withQuote(line, text), files, this.view?.messages);
     this.redraw();
     this.toEnd();
   }
@@ -773,20 +865,24 @@ export class ProjectScreen {
   /// What did not go, back in the field to be changed.
   edit({ name }) {
     const { kept } = this;
-    const { text, files } = kept.outbox.take(name);
+    const { quote, said } = this.talk.find(({ item }) => item?.name === name) ?? {};
+    const { text: whole, files } = kept.outbox.take(name);
+    const text = quote ? said.text : whole;
     if (kept.outbox.once) this.forgetMessage(name);
-    this.fill([kept.message, text].filter(Boolean).join("\n"), [...kept.files, ...files]);
+    // What it answers comes back beside the words, unless another is chosen.
+    this.fill([kept.message, text].filter(Boolean).join("\n"), [...kept.files, ...files], kept.replyTo ?? (quote && { id: quote.id, mine: quote.mine, words: quote.text, line: quote.line }));
     // The computer may have used them up for the message that did not go.
     kept.composer.again(null, files.map(({ id }) => id));
     this.redraw();
     this.message.focus();
   }
 
-  fill(text, files) {
+  fill(text, files, replyTo = null) {
     // A field that is emptied in the middle of a conversion takes no more words.
     endConversion(this.message);
     this.kept.message = this.message.value = text;
     this.kept.files = files;
+    this.kept.replyTo = replyTo;
   }
 
   drawQuestions() {
