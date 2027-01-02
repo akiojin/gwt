@@ -2176,6 +2176,10 @@ async fn run_session(
                             first_word = first_word.map(|_| Instant::now());
                             if !std::mem::replace(&mut project_open, true) {
                                 pump.push_computer(&crate::process::current_hostname());
+                            } else {
+                                // Re-send the next regular view even if it is
+                                // equal to the one from before a loss of reach.
+                                pump.sent_view = None;
                             }
                         }
                         Ok(MobileInbound::ProjectAsk(request)) => {

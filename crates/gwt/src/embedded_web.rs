@@ -97,6 +97,7 @@ root_js_modules! {
     // notification controller.
     "agent-completion-notifications.js" => "createAgentCompletionNotifier",
     "project-page-metadata.js" => "createProjectPageMetadata",
+    "project-activity.js" => "projectActivityPresentation",
     "migration-modal.js" => "renderMigrationModal",
     "folder-picker.js" => "createFolderPickerController",
     "agent-kanban-surface.js" => "createAgentKanbanSurface",

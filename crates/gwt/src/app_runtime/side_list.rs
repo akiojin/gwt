@@ -4,7 +4,7 @@
 use gwt::{
     overall_pm::home::PmState,
     project_pictures,
-    protocol::ProjectOwnerHealthState,
+    protocol::{ProjectActivity, ProjectOwnerHealthState},
     task_state::{is_recent, QueueFacts, TaskAgent, TaskPause, TaskRow, TaskStanding, TaskState},
     MonitorInboxState, SideNextView, SidePmState, SideProjectView, SideTaskState, SideTaskView,
 };
@@ -92,6 +92,85 @@ fn state_of(status: WindowProcessStatus, asks: impl FnOnce() -> bool) -> SideTas
         WindowProcessStatus::Running | WindowProcessStatus::Starting => SideTaskState::Running,
         WindowProcessStatus::Stopped | WindowProcessStatus::Interrupted => SideTaskState::Stopped,
         WindowProcessStatus::Idle => SideTaskState::Idle,
+    }
+}
+
+/// gui-full-refresh FR-009: both headers use the same observation of agents
+/// and queue, and only report an empty queue when a monitor snapshot proves it.
+fn project_activity(
+    count: usize,
+    error: bool,
+    unavailable: bool,
+    execution: Option<&str>,
+    monitor: Option<&gwt::SchedulerStatusView>,
+    waiting_for_limit: bool,
+) -> ProjectActivity {
+    use ProjectActivity::*;
+    if unavailable {
+        return Unavailable;
+    }
+    if count > 0 {
+        return Running { count };
+    }
+    if execution == Some("stopping") || monitor.is_some_and(|status| status.drain.is_some()) {
+        return ProjectStopping;
+    }
+    if execution == Some("stopped") {
+        return ProjectStopped;
+    }
+    let Some(status) = monitor else {
+        return match (error, waiting_for_limit) {
+            (true, _) => TaskError,
+            (_, true) => QuotaHold,
+            _ => Unavailable,
+        };
+    };
+    match status.state.as_str() {
+        "error" => return QueueError,
+        "auth_required" => return SignInRequired,
+        _ => {}
+    }
+    // A manual update can be prepared even when auto-start is off.
+    if status.state == "update_drain" || status.update_drain.is_some() {
+        return UpdateDrain;
+    }
+    if !status.enabled {
+        return match (error, waiting_for_limit) {
+            (true, _) => TaskError,
+            (_, true) => QuotaHold,
+            _ => AutoStartOff,
+        };
+    }
+    if status
+        .github_budget
+        .as_ref()
+        .is_some_and(|budget| budget.values().any(|resource| resource.throttled))
+    {
+        return GithubBudgetHold;
+    }
+    if status.state == "quota_hold" || status.quota_hold.is_some() || waiting_for_limit {
+        return QuotaHold;
+    }
+    if status.state == "settings_required" {
+        return SettingsRequired;
+    }
+    if error {
+        return TaskError;
+    }
+    let queued = status.queue_len > 0 || status.terminal_queue_len > 0;
+    if queued && status.max_active_agents > 0 && status.active_count >= status.max_active_agents {
+        return SlotsFull;
+    }
+    if status.decision_waits.as_ref().is_some_and(|waits| waits.count > 0) {
+        return WaitingForPm;
+    }
+    match (execution, status.state.as_str(), queued) {
+        (Some("selection_pending"), _, _) => SelectionPending,
+        (Some("waiting"), _, _) => ProjectWaiting,
+        (_, "launching", _) => Starting,
+        (_, "idle" | "active", true) => Queued,
+        (_, "idle" | "active", false) => NoTasks,
+        _ => Unavailable,
     }
 }
 
@@ -536,14 +615,16 @@ impl AppRuntime {
             .collect()
     }
 
-    /// The tasks of one open project, for its phone.
-    pub(super) fn project_tasks(
+    /// The tasks and current activity of the phone's own project.
+    pub(super) fn phone_project_tasks(
         &self,
         project: &gwt_core::repo_hash::ProjectKey,
-    ) -> Vec<SideTaskView> {
-        let mut tasks = self.side_list().tasks;
+    ) -> (Vec<SideTaskView>, ProjectActivity) {
+        let SideList { projects, mut tasks, .. } = self.side_list();
         tasks.retain(|task| task.project_key == project.as_str());
-        tasks
+        let activity = projects.iter().find(|row| row.project_key == project.as_str())
+            .map_or(ProjectActivity::Unavailable, |row| row.activity);
+        (tasks, activity)
     }
 
     // The event loop must never wait for the session ledger.
@@ -664,6 +745,15 @@ impl AppRuntime {
             let first = list.tasks.len();
             let mut pm_error = false;
             let state = self.project_state_for_tab(&tab.id);
+            let connection = state.map_or(0, |state| state.project_owner_connection_id);
+            let observed = state.is_some_and(|state| {
+                let health = state.project_owner_health.as_ref().map(|health| health.state);
+                if connection == 0 {
+                    return health.is_none_or(|health| health == ProjectOwnerHealthState::Healthy);
+                }
+                health == Some(ProjectOwnerHealthState::Healthy)
+                    && state.activity_inventory_connection_id == Some(connection)
+            });
             let inbox = state.map(|state| state.scheduler_inbox_cache.borrow());
             let inbox = inbox
                 .as_ref()
@@ -745,7 +835,10 @@ impl AppRuntime {
                 // gui-full-refresh FR-009: count observed processes before grouping
                 // by issue. A pending launch can already occupy a task slot.
                 if state == SideTaskState::Running
-                    && self.runtimes.get(&id).is_some_and(WindowRuntime::has_live_process)
+                    && self.runtimes.get(&id).is_some_and(|runtime| {
+                        runtime.has_live_process()
+                            && (connection == 0 || runtime.activity_connection_id == Some(connection))
+                    })
                 {
                     running_agents += 1;
                 }
@@ -942,6 +1035,21 @@ impl AppRuntime {
             let limit = (running == 0 && !limits.is_empty()).then(|| gwt::pm_limit::PmLimit {
                 returns_at: limits.iter().filter_map(|limit| limit.returns_at).min(),
             });
+            let error = tasks.iter().any(|task| task.state == SideTaskState::Error);
+            let disconnected = state
+                .and_then(|state| state.project_owner_health.as_ref())
+                .is_some_and(|health| health.state == ProjectOwnerHealthState::Wedged);
+            let execution = state
+                .and_then(|state| state.project_owner_execution_status.as_ref())
+                .map(|status| status.effective_state.as_str());
+            let activity = project_activity(
+                running_agents,
+                error,
+                !observed,
+                execution,
+                status,
+                limit.is_some(),
+            );
             list.projects.push(SideProjectView {
                 project_key: key.to_string(),
                 title: tab.title.clone(),
@@ -951,15 +1059,13 @@ impl AppRuntime {
                     .get(key.as_str())
                     .map(|name| project_pictures::address(name)),
                 running,
-                running_agents,
+                activity,
                 places,
                 limit,
-                error: tasks.iter().any(|task| task.state == SideTaskState::Error),
+                error,
                 pm_error,
                 pm: self.pm_row(tab).map(|(row, _)| row.state),
-                disconnected: state
-                    .and_then(|state| state.project_owner_health.as_ref())
-                    .is_some_and(|health| health.state == ProjectOwnerHealthState::Wedged),
+                disconnected,
                 next,
                 town: self.task_sites.town_of(&tab.project_root),
             });

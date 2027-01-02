@@ -133,18 +133,92 @@ fn project_running_agents_exclude_pm_and_records_and_count_shared_issues() {
     for id in ["a::pm", "a::earlier-pm"] {
         at_work(&mut runtime, id, WindowProcessStatus::Running);
     }
+    let key = runtime.project_key_for_tab("a").unwrap().clone();
+    let other = runtime.project_key_for_tab("b").unwrap().clone();
     let project = |runtime: &mut AppRuntime| change(runtime).unwrap()["projects"][0].clone();
-    assert_eq!(project(&mut runtime)["running_agents"], 0);
+    assert_eq!(project(&mut runtime)["activity"]["state"], "unavailable");
     at_work(&mut runtime, "a::agent", WindowProcessStatus::Running);
-    assert_eq!(project(&mut runtime)["running_agents"], 1);
+    assert_eq!(project(&mut runtime)["activity"]["count"], 1);
     at_work(&mut runtime, "a::reviewer", WindowProcessStatus::Running);
     let active = project(&mut runtime);
-    assert_eq!(active["running_agents"], 2);
-    assert_eq!(active["running"], 1);
+    let expected = gwt::protocol::ProjectActivity::Running { count: 2 };
+    assert_eq!(active["activity"], serde_json::to_value(expected).unwrap());
+    let (tasks, activity) = runtime.phone_project_tasks(&key);
+    assert_eq!(activity, expected);
+    assert_eq!(
+        runtime.phone_project_tasks(&other).1,
+        gwt::protocol::ProjectActivity::Unavailable
+    );
+    assert_eq!(tasks.iter().filter(|task| task.issue_number == Some(42)).count(), 1);
     for id in ["a::agent", "a::reviewer"] {
         close_test_owner_runtime(&mut runtime, id);
     }
-    assert_eq!(project(&mut runtime)["running_agents"], 0);
+    assert_eq!(project(&mut runtime)["activity"]["state"], "unavailable");
+}
+
+#[test]
+fn project_activity_distinguishes_manual_update_empty_queue_and_failures() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let context = runtime.project_context("a").unwrap();
+    let mut monitor = test_monitor(gwt::SchedulerConfig::default()).status_view();
+    monitor.state = "disabled".into();
+    monitor.enabled = false;
+    monitor.update_drain = Some(gwt::scheduler::SchedulerUpdateDrain {
+        version: "10.0.0".into(),
+        since: "2027-01-03T00:00:00Z".into(),
+        reason: gwt::scheduler::SchedulerUpdateDrainReason::Manual,
+        automatic: Some(false),
+        blocking: Vec::new(),
+    });
+    let state = |runtime: &mut AppRuntime, status: &gwt::SchedulerStatusView| {
+        runtime.project_state(&context).unwrap().scheduler_status_cache.replace(Some(status.clone()));
+        change(runtime).unwrap()["projects"][0]["activity"]["state"].clone()
+    };
+    assert_eq!(state(&mut runtime, &monitor), "update_drain");
+    monitor.update_drain = None;
+    assert_eq!(state(&mut runtime, &monitor), "auto_start_off");
+    monitor.enabled = true;
+    monitor.state = "idle".into();
+    assert_eq!(state(&mut runtime, &monitor), "no_tasks");
+    at_work(&mut runtime, "a::agent", WindowProcessStatus::Error);
+    assert_eq!(state(&mut runtime, &monitor), "task_error");
+    monitor.state = "error".into();
+    assert_eq!(state(&mut runtime, &monitor), "queue_error");
+    monitor.state = "settings_required".into();
+    assert_eq!(state(&mut runtime, &monitor), "settings_required");
+}
+
+#[test]
+fn project_activity_waits_for_inventory_from_the_reconnected_owner() {
+    use gwt::protocol::{ProjectActivity, ProjectOwnerHealthState, ProjectOwnerHealthView};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let context = runtime.project_context("a").unwrap();
+    at_work(&mut runtime, "a::agent", WindowProcessStatus::Running);
+    let activity = |runtime: &AppRuntime| runtime.phone_project_tasks(&context.project_key).1;
+    let running = ProjectActivity::Running { count: 1 };
+    assert_eq!(activity(&runtime), running);
+    let health = |state| ProjectOwnerHealthView {
+        project_key: context.project_key.to_string(),
+        state,
+        recovery_id: None,
+        record_repair: None,
+        detail: None,
+    };
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.project_owner_connection_id = 2;
+    state.project_owner_health = Some(health(ProjectOwnerHealthState::Degraded));
+    assert_eq!(activity(&runtime), ProjectActivity::Unavailable);
+    runtime.project_state_mut(&context).unwrap().project_owner_health =
+        Some(health(ProjectOwnerHealthState::Healthy));
+    assert_eq!(activity(&runtime), ProjectActivity::Unavailable);
+    runtime.project_state_mut(&context).unwrap().activity_inventory_connection_id = Some(2);
+    assert_eq!(activity(&runtime), ProjectActivity::Unavailable, "no stale agent count");
+    runtime.runtimes.get_mut("a::agent").unwrap().activity_connection_id = Some(2);
+    assert_eq!(activity(&runtime), running);
 }
 
 /// The Project Manager has its own place. The saved window does not carry

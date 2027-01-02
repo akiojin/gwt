@@ -14,6 +14,7 @@ const SHARED: Record<string, string> = {
   "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
   "composer-files.js": "web/composer-files.js",
   "outbox.js": "web/outbox.js",
+  "project-activity.js": "web/project-activity.js",
   "markdown-tree.js": "web-react/src/hosts/markdown-tree.js",
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
@@ -214,6 +215,64 @@ test("a phone that is let in shows the terminal", async ({ page }, info) => {
   const shot = info.outputPath("phone-terminal-466.png");
   await page.screenshot({ path: shot });
   await info.attach("phone-terminal-466", { path: shot, contentType: "image/png" });
+});
+
+test("project header shows the activity of the paired phone's project", async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", event => { if (event.type() === "error") errors.push(event.text()); });
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  const header = page.locator("header.session-head");
+  const shown = (label: string) => expect(header.getByText(label, { exact: true })).toBeVisible();
+  const publish = (activity?: { state: string; count?: number }) => page.evaluate(view => {
+    (window as any).phone.receive({ kind: "mobile_project", ...view });
+  }, { ...VIEW, pm: { state: "ready" }, activity });
+
+  await shown("Status unavailable");
+  await expect(header.getByRole("button", { name: "Status unavailable", exact: true })).toBeDisabled();
+  await publish();
+  await shown("Status unavailable");
+  await shown("PM running");
+  await publish({ state: "no_tasks" });
+  await shown("No tasks to start");
+  await publish({ state: "running", count: 1 });
+  await shown("1 agent running");
+  await publish({ state: "running", count: 2 });
+  await shown("2 agents running");
+  await page.screenshot({ path: info.outputPath("phone-running-agents.png") });
+  await publish({ state: "update_drain" });
+  await shown("Preparing to update");
+  await page.screenshot({ path: info.outputPath("phone-update-preparation.png") });
+  await publish({ state: "settings_required" });
+  await shown("Account setup needed");
+  await publish({ state: "quota_hold" });
+  await shown("Usage limit reached");
+  await publish({ state: "project_stopped" });
+  await shown("Project stopped");
+  await publish({ state: "unavailable" });
+  await shown("Status unavailable");
+  await shown("PM running");
+  await publish({ state: "running", count: 1 });
+  await shown("1 agent running");
+  await page.evaluate(() => (window as any).phone.turn("disconnected"));
+  await shown("Status unavailable");
+  await page.evaluate(() => (window as any).phone.turn("connected"));
+  await shown("Status unavailable");
+  await expect(header.getByRole("button", { name: "Status unavailable", exact: true })).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => (window as any).phone.sent.filter((frame: any) => frame.type === "project_open").length)).toBe(2);
+  await publish({ state: "running", count: 1 });
+  await shown("1 agent running");
+  await page.evaluate(() => (window as any).phone.turn("disconnected"));
+  await shown("Status unavailable");
+  await page.evaluate(() => (window as any).phone.turn("failed"));
+  await expect.poll(() => page.evaluate(() => (window as any).phone.connects)).toBe(2);
+  await shown("Status unavailable");
+  await publish({ state: "no_tasks" });
+  await shown("No tasks to start");
+  expect(errors).toEqual([]);
 });
 
 // mobile-remote-access FR-030, AC-041

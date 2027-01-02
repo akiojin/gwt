@@ -62,46 +62,6 @@ export function monitorPresentation(status = {}) {
   return { state, label, quotaHold: quotaHold && Object.freeze(quotaHold) };
 }
 
-// gui-full-refresh FR-009 / AC-028: the navigation snapshot supplies people,
-// and the monitor supplies the reason the next person cannot start.
-export function projectHeaderStatus(project, monitor, operation, connected) {
-  const unavailable = { state: "unknown", label: "Status unavailable" };
-  const running = project?.runningAgents;
-  if (!connected || project?.disconnected || !Number.isSafeInteger(running) || running < 0) return unavailable;
-  if (running > 0) return { state: "active", label: `${running} ${running === 1 ? "agent" : "agents"} running` };
-
-  const { status, counts } = monitor;
-  if (operation?.state === "project_stopping" || status.drain) return { state: "project_stopping", label: "Project stopping" };
-  if (operation?.state === "project_stopped") return { state: "project_stopped", label: "Project stopped" };
-  if (!monitor.statusObserved) return unavailable;
-  const { state, quotaHold } = monitorPresentation(status);
-  if (state === "error") return { state, label: "Queue check failed", detail: status.last_error };
-  if (state === "auth_required") return { state, label: "Sign-in needed", opens: "environments" };
-  if (state === "disabled") return { state, label: "Auto-start off" };
-  if (Object.values(status.github_budget ?? {}).some(resource => resource?.throttled === true)) {
-    return { state: "quota_hold", label: "GitHub limit reached", detail: "Queued tasks can start after the limit resets." };
-  }
-  if (quotaHold && state === "quota_hold") {
-    return { state, label: "Usage limit reached", detail: `Resets ${formatClockTime(quotaHold.reset_at).text}.` };
-  }
-  if (state === "update_drain" || status.update_drain) return { state: "update_drain", label: "Preparing to update" };
-  if (state === "settings_required") {
-    return { state, label: "Account setup needed", detail: "Add an account, then restart auto-start.", opens: "environments" };
-  }
-  if (project.limit) return { state: "quota_hold", label: "Usage limit reached", detail: project.limit };
-  if (counts.queue > 0 && counts.maxActive > 0 && counts.active >= counts.maxActive) {
-    return { state: "quota_hold", label: "No free slots" };
-  }
-  if (status.decision_waits?.count > 0) return { state: "waiting", label: "Waiting for PM" };
-  if (operation?.state === "selection_pending") return { state: "waiting", label: "Selection pending" };
-  if (operation?.state === "waiting") return { state: "waiting", label: "Project waiting" };
-  if (state === "launching") return { state, label: "Starting tasks" };
-  if (["active", "idle"].includes(state)) {
-    return { state: "idle", label: counts.queue ? "Tasks queued" : "No tasks to start" };
-  }
-  return unavailable;
-}
-
 // The PM process can stay resident when the project stops. Keep
 // process state, patrol explanation and the short strip label together.
 export function projectOperationStatus(pm, paused, monitor, execution) {

@@ -284,6 +284,7 @@ function end(link) {
 function away(is, link = shown) {
   if (!link || link.away === is) return;
   link.away = is;
+  link.project.drawHeaderActivity();
   if (link.view) link.view.away = is;
   since(link);
 }
@@ -1072,6 +1073,7 @@ function linkTo(computer) {
     },
     openTasks: again => showScreens(link, again || link.project.others.has(link.shows) ? "issues" : null),
     openScreen: screen => showScreens(link, screen),
+    activityAvailable: () => !link.away && link.activityFresh,
     leaveTasks: () => link.screens?.away(),
     leave: showComputers,
     pictures: (words.pictures ??= new Pictures(place)),
@@ -1143,6 +1145,8 @@ function remember(link, news) {
 function follow(link, connection, quiet = false) {
   const { project } = link;
   link.connection = connection;
+  link.activityFresh = false;
+  project.drawHeaderActivity();
   link.connectedAt = Date.now();
   if (link.asks) project.follows(false);
   link.asks?.end();
@@ -1194,6 +1198,7 @@ function follow(link, connection, quiet = false) {
     if (event.type === "screen_upload" || event.type === "screen_uploaded") return link.uploads.receive(event);
     if (event.type?.startsWith("screen_")) return link.screens?.receive(event);
     if (event.kind === "mobile_project") {
+      link.activityFresh = true;
       project.receive(event);
       link.view?.rename();
       return arrived(event);
@@ -1222,6 +1227,8 @@ function follow(link, connection, quiet = false) {
     if (projectName && projectName !== computer.projectName) remember(link, { projectName });
   };
   connection.onAway = is => {
+    if (is) link.activityFresh = false;
+    else if (silent) connection.send({ type: "project_open" });
     silent = is;
     judge();
   };

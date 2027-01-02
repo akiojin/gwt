@@ -2581,6 +2581,32 @@ pub struct ProjectOwnerHealthView {
     pub detail: Option<String>,
 }
 
+/// What the header can tell about the live agents in one project.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ProjectActivity {
+    #[default]
+    Unavailable,
+    Running { count: usize },
+    NoTasks,
+    Starting,
+    Queued,
+    ProjectStopping,
+    ProjectStopped,
+    AutoStartOff,
+    UpdateDrain,
+    SettingsRequired,
+    SignInRequired,
+    QuotaHold,
+    GithubBudgetHold,
+    SlotsFull,
+    WaitingForPm,
+    SelectionPending,
+    ProjectWaiting,
+    QueueError,
+    TaskError,
+}
+
 /// One open project in the navigation on the left of every page
 /// (project-per-browser-tab FR-043). It never carries a folder path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2596,8 +2622,7 @@ pub struct SideProjectView {
     pub picture: Option<String>,
     /// Tasks at work, not agents: several agents can share one task.
     pub running: usize,
-    /// Live agents at work, excluding the Project Manager.
-    pub running_agents: usize,
+    pub activity: ProjectActivity,
     /// Agents that take one of the places of this computer: all that have a
     /// process, also one that waits for an answer or reviews a task.
     pub places: usize,

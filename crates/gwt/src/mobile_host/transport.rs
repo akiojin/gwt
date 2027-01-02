@@ -2154,6 +2154,7 @@ mod tests {
         assert_eq!(asked, project);
         let view = MobileProjectView {
             pm: MobilePm::Ready,
+            activity: crate::protocol::ProjectActivity::Running { count: 2 },
             messages: Vec::new(),
             questions: Vec::new(),
             problem: None,

@@ -915,6 +915,7 @@ pub struct WindowRuntime {
     pub(crate) has_final_snapshot: bool,
     pending_snapshot: Option<PendingOwnerSnapshot>,
     inventory_projection: Option<(u64, Option<gwt::pm_activity::PmActivity>)>,
+    activity_connection_id: Option<u64>,
     pub(crate) has_unsent_user_input: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) input_observation: Option<gwt::project_runtime::events::OwnerInputObservation>,
     pub(crate) last_human_input_at: Option<Instant>,
@@ -1016,6 +1017,7 @@ impl WindowRuntime {
             has_final_snapshot: false,
             pending_snapshot: None,
             inventory_projection: None,
+            activity_connection_id: None,
             has_unsent_user_input: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             input_observation: None,
             last_human_input_at: None,
@@ -2167,6 +2169,7 @@ pub(crate) struct ProjectRuntimeState {
     pm_status_epoch: std::sync::atomic::AtomicU64,
     pub(crate) project_owner_health: Option<gwt::protocol::ProjectOwnerHealthView>,
     pub(crate) project_owner_connection_id: u64,
+    activity_inventory_connection_id: Option<u64>,
     pub(crate) project_owner_identity: Option<gwt::daemon_subscriber::ProjectOwnerIdentity>,
     pub(crate) project_owner_execution_status: Option<gwt::protocol::ProjectExecutionStatusView>,
     /// Issue #8121: an owner inventory (ListPanes) is currently running for
@@ -2344,6 +2347,7 @@ pub(crate) fn initial_project_states(
                     pm_status_epoch: std::sync::atomic::AtomicU64::new(0),
                     project_owner_health: None,
                     project_owner_connection_id: 0,
+                    activity_inventory_connection_id: None,
                     project_owner_identity: None,
                     project_owner_execution_status: None,
                     owner_inventory_inflight: Default::default(),
@@ -5625,6 +5629,7 @@ impl AppRuntime {
                     pm_status_epoch: std::sync::atomic::AtomicU64::new(0),
                     project_owner_health: None,
                     project_owner_connection_id: 0,
+                    activity_inventory_connection_id: None,
                     project_owner_identity: None,
                     project_owner_execution_status: None,
                     owner_inventory_inflight: Default::default(),
@@ -17297,6 +17302,9 @@ impl AppRuntime {
         if changed {
             state.project_owner_execution_status = None;
         }
+        if input_connection_changed {
+            state.activity_inventory_connection_id = None;
+        }
         state.project_owner_connection_id = connection_id;
         state.project_owner_identity =
             if health.state == gwt::protocol::ProjectOwnerHealthState::Healthy {
@@ -19920,6 +19928,7 @@ impl AppRuntime {
             client,
             identity,
         );
+        runtime.activity_connection_id = connection_id;
         runtime.pending_owner_commands = pending_owner_commands;
         if let Some((hint, observation, last_human_input_at, input_in_flight, pending)) =
             composer_hint
@@ -20315,6 +20324,9 @@ impl AppRuntime {
         {
             return self.finish_owner_inventory(&context, connection_id);
         }
+        let projected_connection_id = self
+            .project_state(&context)
+            .map(|state| state.project_owner_connection_id);
         let mut events = Vec::new();
         let mut budget = GuiSliceBudget::production();
         panes.reverse();
@@ -20412,10 +20424,11 @@ impl AppRuntime {
                     combined_window_id(&context.tab_id, &window.id)
                 }
             };
-            if let Some(runtime) = self.runtimes.get(&window_id).filter(|runtime| {
+            if let Some(runtime) = self.runtimes.get_mut(&window_id).filter(|runtime| {
                 runtime.owner_identity == identity && runtime.incarnation == snapshot.incarnation
             }) {
                 if snapshot.screen_seq < runtime.screen_seq.max(runtime.output_seq) {
+                    runtime.activity_connection_id = projected_connection_id;
                     continue;
                 }
                 let captured = status_revisions
@@ -20442,10 +20455,7 @@ impl AppRuntime {
                     gwt::pm_activity::pm_wake_stalled(&context.project_root),
                 )
             });
-            let connection_id = self
-                .project_state(&context)
-                .map(|state| state.project_owner_connection_id);
-            let projection = connection_id.map(|connection_id| (connection_id, activity));
+            let projection = projected_connection_id.map(|connection_id| (connection_id, activity));
             let pm_matches = snapshot.agent_id.is_none()
                 || pm_prefs.as_ref().is_some_and(|prefs| {
                     self.pm_session_for_root(&context.project_root)
@@ -20459,8 +20469,8 @@ impl AppRuntime {
                 runtime.owner_pane_id == owner_id
                     && runtime.owner_identity == identity
                     && runtime.incarnation == snapshot.incarnation
-                    && connection_id.is_some()
-                    && runtime.inventory_projection.map(|(id, _)| id) == connection_id
+                    && projected_connection_id.is_some()
+                    && runtime.inventory_projection.map(|(id, _)| id) == projected_connection_id
                     && runtime.screen_seq == snapshot.screen_seq
                     && runtime.output_seq == snapshot.screen_seq
                     && runtime.screen == snapshot.screen
@@ -20495,6 +20505,11 @@ impl AppRuntime {
             }
             if focus_owner_pane.as_deref() == Some(owner_id.as_str()) {
                 events.extend(self.focus_window_events(&window_id));
+            }
+        }
+        if let Some(state) = self.project_state_mut(&context) {
+            if state.project_owner_identity.as_ref() == Some(&identity) {
+                state.activity_inventory_connection_id = Some(state.project_owner_connection_id);
             }
         }
         events.extend(self.running_seats_are_known(&context));

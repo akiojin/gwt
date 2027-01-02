@@ -5,6 +5,14 @@
 .pane:not(:has(.terminal-view)) { width: 100%; max-width: 640px; margin: 0 auto; }
 .pane > :is(.list, .tasks) { flex: 1; overflow-y: auto; }
 
+.session-activity { display: grid; gap: var(--space-1); min-width: 0; max-width: 40%; text-align: end; }
+.session-activity button.quiet { min-height: 44px; text-align: end; font-size: 12px; }
+.session-activity button.quiet:disabled { opacity: 1; color: var(--color-text-muted); }
+.session-activity button.quiet[data-state="active"] { color: var(--color-state-active); }
+.session-activity button.quiet[data-state="error"] { color: var(--color-state-blocked); }
+.session-activity small { color: var(--color-text-muted); font-size: 12px; }
+.session-head:has(.session-activity:not([hidden])) select { max-width: 35%; }
+
 .tabs { display: flex; border-top: 1px solid var(--color-border); background: var(--color-surface); }
 .tabs button { display: flex; flex: 1 1 auto; gap: var(--space-1); align-items: center; justify-content: center; min-height: 52px; padding: 0 var(--space-1); border: 0; border-top: 2px solid transparent; border-radius: 0; background: none; color: var(--color-text-muted); font-size: 13px; white-space: nowrap; }
 .tabs [aria-current] { border-top-color: var(--color-state-active); color: var(--color-text-strong); }

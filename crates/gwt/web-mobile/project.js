@@ -10,6 +10,7 @@ import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } fro
 import { Outbox, isHeldBack, reasonOf } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
 import { treeOf, wordsOf } from "./plain-words.js";
+import { projectActivityPresentation } from "./project-activity.js";
 import { UNREAD } from "./uploads.js";
 
 const TABS = [
@@ -19,6 +20,14 @@ const TABS = [
   ["terminal", "Terminal"],
   ["more", "More"],
 ];
+const PM_HEADER = {
+  ready: "PM running",
+  limit: "PM at its limit",
+  starting: "PM starting",
+  signed_out: "PM needs you",
+  no_account: "PM could not start",
+  stopped: "PM not running",
+};
 const TASKS = {
   waiting: ["Needs you", "–"],
   error: ["Problem", "×"],
@@ -176,8 +185,8 @@ export class ProjectScreen {
   /// open already: then the person goes back to their list. `upload` takes a
   /// file to the computer, for a message to the PM. `typeInto` presses keys in one
   /// of the computer's terminals.
-  constructor(element, { ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, typeInto, leaveTasks, leave, pictures = new Pictures(""), atDesk = false, kept = keptWords(), now = () => new Date(), soon = act => setTimeout(act, 500) }) {
-    Object.assign(this, { element, ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, typeInto, leaveTasks, leave, pictures, atDesk, kept, now, soon });
+  constructor(element, { ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, typeInto, leaveTasks, leave, activityAvailable = () => true, pictures = new Pictures(""), atDesk = false, kept = keptWords(), now = () => new Date(), soon = act => setTimeout(act, 500) }) {
+    Object.assign(this, { element, ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, typeInto, leaveTasks, leave, activityAvailable, pictures, atDesk, kept, now, soon });
     pictures.changed = () => this.view && this.drawTalk();
     this.view = null;
     this.windows = [];
@@ -315,9 +324,19 @@ export class ProjectScreen {
     this.back = element("button", { type: "button", className: "back quiet", ariaLabel: "Your computers" }, element("i", { ariaHidden: "true" }, "‹"), "Computers");
     this.back.onclick = () => this.leave?.();
     this.title = element("h1", { className: "session-title" }, "gwt");
-    this.head = element("header", { className: "session-head" }, this.back, this.title);
+    this.activityButton = element("button", { type: "button", className: "quiet" });
+    this.activityButton.onclick = () => {
+      const { state, opens } = this.headerActivityPresentation();
+      if (state === "unavailable") return;
+      if (opens && this.others.has(opens)) this.openOther(opens);
+      else this.show("tasks");
+    };
+    this.headerPm = element("small", {});
+    this.headerActivity = element("div", { className: "session-activity" }, this.activityButton, this.headerPm);
+    this.head = element("header", { className: "session-head" }, this.back, this.title, this.headerActivity);
     this.nav = element("nav", { className: "tabs", ariaLabel: "Screens", hidden: true }, ...this.tabs.map(({ tab }) => tab));
     this.node = element("div", { className: "project" }, this.head, ...Object.values(this.panes), this.nav);
+    this.drawHeaderActivity();
     this.note("message", this.kept.notes.get("message"));
     this.drawFiles();
   }
@@ -382,6 +401,7 @@ export class ProjectScreen {
     // An earlier gwt has less, and what is missing is not left unsaid.
     this.older.hidden = pmTakesFiles && Boolean(screens.length);
     this.older.textContent = `${screens.length ? "Photos and files for the PM" : "Photos, files and gwt's other screens"} need a newer gwt on ${THERE}.`;
+    this.drawHeaderActivity();
     this.drawSend();
   }
 
@@ -447,6 +467,7 @@ export class ProjectScreen {
   receive(view) {
     const first = !this.view;
     this.view = view;
+    this.drawHeaderActivity();
     this.kept.outbox.receive(view.messages, view.run);
     this.sweep();
     this.drawTalk();
@@ -511,12 +532,30 @@ export class ProjectScreen {
   /// new: as at first, until it does.
   forget() {
     this.view = null;
+    this.drawHeaderActivity();
     this.nav.hidden = true;
     this.open("terminal");
   }
 
   toEnd() {
     this.log.scrollTop = this.log.scrollHeight;
+  }
+
+  headerActivityPresentation() {
+    return projectActivityPresentation(this.activityAvailable() ? this.view?.activity : undefined);
+  }
+
+  drawHeaderActivity() {
+    const { activityButton, headerPm } = this;
+    const { state, label, opens, detail } = this.headerActivityPresentation();
+    const action = opens && this.others.has(opens) ? "Open Tools and accounts" : "Open Tasks";
+    activityButton.dataset.state = state;
+    activityButton.textContent = label;
+    activityButton.disabled = state === "unavailable";
+    activityButton.setAttribute("aria-label", activityButton.disabled ? label : [label, detail, action].filter(Boolean).join(". "));
+    const pm = this.view?.pm?.state;
+    headerPm.textContent = Object.hasOwn(PM_HEADER, pm) ? PM_HEADER[pm] : "";
+    headerPm.hidden = !headerPm.textContent;
   }
 
   /// The messages, then those that are still on their way from this phone.

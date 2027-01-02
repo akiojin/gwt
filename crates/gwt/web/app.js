@@ -108,7 +108,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createNoticeStack } from "/toast-host.js";
       import { createGithubSignIn } from "/github-sign-in.js";
       import { readImage } from "/project-picture.js";
-      import { createProjectPageMetadata, projectAgentSummary, projectHeaderStatus } from "/project-page-metadata.js";
+      import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
+      import { projectActivityPresentation } from "/project-activity.js";
       import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, markPhoneGrid, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
       import { createNoticeCards, createNoticeList } from "/notice-list.js";
@@ -490,6 +491,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       let socket = null;
       let socketInputHandoff = null;
       let hubSocket = null;
+      let activityHubSnapshot = null;
       let hubReconnectTimer = null;
       const pendingHubMessages = [];
       let socketProjectKey = null;
@@ -1275,7 +1277,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           // the status feed interrupted and re-sync on reconnect instead.
           markRunningBranchCleanupsInterrupted();
         }
-        syncAppChromeProject();
       }
 
       function activeProjectKey() {
@@ -1651,7 +1652,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
         connection.addEventListener("close", () => {
           if (hubSocket !== connection) return;
-          syncAppChromeProject();
           hubConnectionLost();
           updateCtaController.connectionLost();
             projectChat?.connectionLost();
@@ -4361,7 +4361,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderProjectOnboarding,
         applyPickerReceiveEvent,
         chooseFolder,
-        hubConnectionLost,
+        hubConnectionLost: closeProjectPickerConnection,
         applyMigrationReceiveEvent,
         handleMigrationModalEscape,
         installProjectShellChrome,
@@ -4920,13 +4920,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         pmStatusModel.update(() => projectStatus);
         projectPageMetadata.applyMonitor(schedulerModel.read(), projectStatus);
         pmLauncherModel.update(state => ({ ...state, paused: projectStatus.paused, projectStatus }));
-        syncAppChromeProject();
       });
       // Count and attention updates can leave the operation status unchanged.
-      schedulerModel.subscribe(model => model, model => {
-        projectPageMetadata.applyMonitor(model);
-        syncAppChromeProject();
-      });
+      schedulerModel.subscribe(model => model, model => projectPageMetadata.applyMonitor(model));
       appChrome.side.subscribe(({ projects }) => projects.find(project => project.current), syncAppChromeProject);
       activeWorkProjectionModel.subscribe(state => state?.projection?.attentionSummary?.summary ?? "",
         summary => projectPageMetadata.applyStuck(summary));
@@ -5101,6 +5097,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           }
           case "side_list":
+            if (event.full) activityHubSnapshot = hubSocket;
             sideListEvents.update(() => ({ ...event }));
             break;
           case "notice_list":
@@ -5744,13 +5741,18 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         appChrome.setPm({ decisions: total, decisionsAtLeast: atLeast });
       }
 
+      function hubConnectionLost() {
+        activityHubSnapshot = null;
+        closeProjectPickerConnection();
+        syncAppChromeProject();
+      }
+
       function syncAppChromeProject() {
         const name = activeProjectTab()?.title;
         if (!name) return;
         const project = appChrome.side.read().projects.find(project => project.current);
-        const connected = socket?.readyState === WebSocket.OPEN && hubSocket?.readyState === WebSocket.OPEN;
-        const status = projectHeaderStatus(project, schedulerModel.read(), pmLauncherModel.read().projectStatus, connected);
-        appChrome.setProject({ name, ...status });
+        const observed = activityHubSnapshot === hubSocket && hubSocket?.readyState === WebSocket.OPEN;
+        appChrome.setProject({ name, ...projectActivityPresentation(observed ? project?.activity : undefined) });
       }
 
       // A reply older than the newest one applied changes nothing.

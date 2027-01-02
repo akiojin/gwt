@@ -143,7 +143,7 @@ impl AppRuntime {
     ) -> Vec<OutboundEvent> {
         match request {
             MobileProjectRequest::View { project, reply } => {
-                let tasks = self.project_tasks(&project);
+                let (tasks, activity) = self.phone_project_tasks(&project);
                 // A read that cannot start leaves the phone what it has.
                 self.read_home_conversation(
                     0,
@@ -158,7 +158,8 @@ impl AppRuntime {
                         let view = projects
                             .iter()
                             .find_map(|view| MobileProjectView::new(&project, view, &tasks));
-                        if let Some(view) = view {
+                        if let Some(mut view) = view {
+                            view.activity = activity;
                             let _ = reply.try_send(view);
                         }
                     },

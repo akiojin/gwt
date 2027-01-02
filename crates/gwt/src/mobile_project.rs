@@ -28,6 +28,7 @@ use crate::{
     pm_conversation::{PmConversationAvailability, PmConversationMessage, PmConversationRole},
     pm_hold::PmHold,
     pm_words::{PmWords, SentState},
+    protocol::ProjectActivity,
     HomeProjectConversationView, SideTaskState, SideTaskView,
 };
 
@@ -41,6 +42,8 @@ const SENT_CHARS: usize = 8_000;
 #[serde(tag = "kind", rename = "mobile_project")]
 pub struct MobileProjectView {
     pub pm: MobilePm,
+    /// A summary of the authorized project. It contains no diagnostics or names.
+    pub activity: ProjectActivity,
     pub messages: Vec<MobileMessage>,
     pub questions: Vec<MobileQuestion>,
     /// Why the questions could not be read; then the list may be incomplete.
@@ -617,6 +620,7 @@ impl MobileProjectView {
         }
         Some(Self {
             pm: pm_state(view),
+            activity: ProjectActivity::Unavailable,
             messages: talk(view).into_iter().chain(unread(view)).collect(),
             working: view.pm_working,
             run: view.run.clone(),

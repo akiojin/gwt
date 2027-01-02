@@ -284,50 +284,61 @@ for (const [screen, width] of [["PC", 1440], ["phone", 390]] as const) {
     await page.goto(APP_URL);
     const header = page.locator("header.app-head");
     const shown = (label: string) => expect(header.getByText(label, { exact: true })).toBeVisible();
-    const publish = (running: number | null, state = "idle", extra = {}, disconnected = false) =>
-      page.evaluate(({ running, state, extra, disconnected }) => {
-        const backend = (window as any).__metadataBackend;
-        backend.emit({ kind: "issue_monitor_status", status: {
-          enabled: state !== "disabled", state, active_count: 0, queue_len: 0, ...extra,
-        } });
+    const publish = (state?: string, count?: number) =>
+      page.evaluate(({ state, count }) => {
         const hub = (window as any).__metadataHub;
         const full = !hub.headerInitialized;
         hub.headerInitialized = true;
-        const projects = [{ project_key: "0123456789abcdef", title: "Alpha", pm: "running", running: 0, running_agents: running, disconnected }];
-        if (full) projects.push({ project_key: "abcdef0123456789", title: "Another project", pm: "running", running: 4, running_agents: 4, disconnected: false });
+        const projects = [{ project_key: "0123456789abcdef", title: "Alpha", pm: "running", running: 0, activity: state && { state, count } }];
+        if (full) projects.push({ project_key: "abcdef0123456789", title: "Another project", pm: "running", running: 4, activity: { state: "running", count: 4 } });
         hub.emit({ kind: "side_list", full, projects });
-      }, { running, state, extra, disconnected });
+      }, { state, count });
 
     await expect(page).toHaveTitle("Alpha — 0 running · 0 need you — gwt");
-    await publish(null);
+    await publish();
     await shown("Status unavailable");
-    await publish(0);
+    await publish("no_tasks");
     await shown("No tasks to start");
     await shown("PM running");
-    await publish(1, "update_drain");
+    await publish("running", 1);
     await shown("1 agent running");
-    await publish(2, "update_drain");
+    await publish("running", 2);
     await shown("2 agents running");
     await shown("PM running");
     await page.screenshot({ path: testInfo.outputPath("running-agents.png") });
-    await publish(0, "update_drain");
+    await publish("update_drain");
     await shown("Preparing to update");
     await page.screenshot({ path: testInfo.outputPath("update-preparation.png") });
-    await publish(0, "settings_required", { queue_len: 1 });
+    await publish("settings_required");
     await shown("Account setup needed");
-    await publish(0, "quota_hold", { quota_hold: { provider: "codex", reset_at: "2030-01-02T00:00:00Z" } });
+    await publish("quota_hold");
     await shown("Usage limit reached");
-    await publish(0, "idle", { active_count: 2, max_active_agents: 2, queue_len: 1 });
+    await publish("slots_full");
     await shown("No free slots");
-    await publish(0, "error", { last_error: "GitHub request failed" });
-    await expect(header.getByRole("button", { name: /Queue check failed.*GitHub request failed/ })).toBeVisible();
-    await publish(0, "disabled");
+    await publish("queue_error");
+    await expect(header.getByRole("button", { name: /Queue check failed.*Open Tasks/ })).toBeVisible();
+    await publish("auto_start_off");
     await shown("Auto-start off");
-    await publish(0, "idle", {}, true);
+    await publish("project_stopped");
+    await shown("Project stopped");
+    await publish("task_error");
+    await shown("A task failed");
+    await publish("unavailable");
     await shown("Status unavailable");
     await shown("PM running");
-    await publish(0);
+    await publish("no_tasks");
     await shown("No tasks to start");
+    const previousHub = await page.evaluateHandle(() => (window as any).__metadataHub);
+    await previousHub.evaluate((hub: any) => hub.close());
+    await shown("Status unavailable");
+    await expect.poll(() => previousHub.evaluate((hub: any) => hub === (window as any).__metadataHub)).toBe(false);
+    await page.evaluate(async () => {
+      (window as any).__metadataBackend.emit({ kind: "issue_monitor_status", status: { enabled: true, state: "idle" } });
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
+    await shown("Status unavailable");
+    await publish("running", 1);
+    await shown("1 agent running");
     expect(errors).toEqual([]);
   });
 }
