@@ -14618,7 +14618,10 @@ pub enum ExecutionCommand {
     OwnerStatus {
         owner: ExecutionOwnerKey,
     },
-    Complete,
+    /// `pr` names the delivery when the branch's PRs cannot settle the choice.
+    Complete {
+        pr: Option<u64>,
+    },
     Blocked {
         reason: String,
         missing_verification: Option<String>,
@@ -20330,7 +20333,7 @@ fn run_impl<E: CliEnv>(
     if let ExecutionCommand::SettleDelivered { reason } = &command {
         return run_settle_delivered(env, &worktree, &session_id, reason, out, refusal);
     }
-    if matches!(&command, ExecutionCommand::Complete) {
+    if matches!(&command, ExecutionCommand::Complete { .. }) {
         // Issue #4544 AC-3: a launch that stopped at a provider permission
         // prompt did not run unattended, whatever else it produced. Checked
         // before the Work-event gate because it is about the whole execution
@@ -20371,7 +20374,7 @@ fn run_impl<E: CliEnv>(
         | ExecutionCommand::SettleDelivered { .. } => {
             unreachable!("handled above")
         }
-        ExecutionCommand::Complete => {
+        ExecutionCommand::Complete { pr } => {
             // T-247: completion cannot paper over unhandled prompt
             // obligations — settle or defer them first.
             if let Some(reason) =
@@ -20395,7 +20398,7 @@ fn run_impl<E: CliEnv>(
                 record.as_ref().map(|record| record.owner_number),
             );
             let mut expected_verification_hash =
-                match super::completion_pr::admit(env, &session_id, None, None, out) {
+                match super::completion_pr::admit(env, &session_id, None, pr, out) {
                     Ok(hash) => hash,
                     Err(reason) => {
                         out.push_str(&format!("execution: completion refused — {reason}\n"));
@@ -37653,7 +37656,7 @@ exit 1
                 None,
                 "the verification record execution.reopen consumed must still hand off a PR"
             );
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 0, "{out}");
             let completed = load(dir.path()).unwrap().unwrap();
             assert_eq!(completed.status, ExecutionControlStatus::Completed);
@@ -37839,7 +37842,7 @@ exit 1
             // record settles so older readers are released (Issue #4590), so
             // `execution.complete` reports the settlement the audit recorded
             // instead of manufacturing a delivery.
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 0, "{out}");
             assert!(
                 out.contains("already settled as No Action") && out.contains("not a completion"),
@@ -39028,7 +39031,7 @@ exit 1
             });
             acquired_rx.recv().unwrap();
 
-            let complete = run_governed_cmd(dir.path(), ExecutionCommand::Complete)
+            let complete = run_governed_cmd(dir.path(), ExecutionCommand::Complete { pr: None })
                 .expect_err("completion must contend on the owner lease");
             assert!(
                 complete.error.to_string().contains("retry"),
@@ -39384,7 +39387,7 @@ exit 1
             )
             .unwrap();
 
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 2, "{out}");
             assert!(out.contains("permission_prompt_regression"), "{out}");
             assert!(out.contains("codex"), "{out}");
@@ -39509,7 +39512,7 @@ exit 1
                 "Issue #1 にコメントを追加して",
             )
             .unwrap();
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 2, "{out}");
             assert!(out.contains("open action obligations"), "{out}");
             assert!(out.contains("issue_update"), "{out}");
@@ -39529,7 +39532,7 @@ exit 1
             )
             .unwrap();
             assert_eq!(code, 0, "{out}");
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(
                 code, 0,
                 "already settled records report idempotently: {out}"
@@ -39651,7 +39654,7 @@ exit 1
             // Unauthorized settle from a non-owner session. The refusal keeps
             // its takeover handoff; the retired self-improvement capture note
             // (T-124) must not appear (AC-R4).
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 2, "{out}");
             assert!(out.contains("execution.adopt"), "{out}");
             assert!(!out.contains("Self-improvement"), "{out}");
@@ -39683,7 +39686,7 @@ exit 1
             settled.status = ExecutionControlStatus::Completed;
             settled.settled_at = Some(UtcTimestamp::now());
             save(dir.path(), &settled).unwrap();
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 2, "{out}");
             assert!(!out.contains("Self-improvement"), "{out}");
         }
@@ -39818,7 +39821,7 @@ exit 1
                 // Starting without a Host/Work is correctly rejected; seed the fixture.
                 save_build_state(dir.path(), "sess-op", Some(3248), true);
 
-                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
                 assert_eq!(code, 2, "{out}");
                 assert!(
                     gwt_core::skill_state::load(dir.path(), "build-spec")
@@ -39842,7 +39845,7 @@ exit 1
                 });
                 env.client.fail_create_comment_after(0);
                 let (code, out) =
-                    run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete))
+                    run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete { pr: None }))
                         .expect("completed execution must survive named history write failure");
                 assert_eq!(code, 0, "{out}");
                 assert!(
@@ -39867,7 +39870,7 @@ exit 1
                     "named history fetch unavailable".into(),
                 ));
                 let (code, out) =
-                    run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete))
+                    run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete { pr: None }))
                         .expect("completed replay must survive named history read failure");
                 assert_eq!(code, 0, "{out}");
                 assert!(
@@ -39880,7 +39883,7 @@ exit 1
                 env.client.fail_create_comment_after(1);
                 for _ in 0..2 {
                     let (code, out) =
-                        run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete))
+                        run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete { pr: None }))
                             .unwrap();
                     assert_eq!(code, 0, "{out}");
                     assert!(!out.contains("warning"), "{out}");
@@ -39936,7 +39939,7 @@ exit 1
             // local build lifecycle open after the execution was settled.
             save_build_state(dir.path(), "sess-op", Some(3248), true);
 
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 0, "{out}");
             assert!(
                 !gwt_core::skill_state::load(dir.path(), "build-spec")
@@ -39947,7 +39950,7 @@ exit 1
             let after = load(dir.path()).unwrap().unwrap();
             assert_eq!(after, completed);
             let state = gwt_core::skill_state::load(dir.path(), "build-spec").unwrap();
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 0, "{out}");
             assert_eq!(
                 gwt_core::skill_state::load(dir.path(), "build-spec").unwrap(),
@@ -39971,7 +39974,7 @@ exit 1
                 save_build_state(dir.path(), build_session, build_owner, true);
                 let before = gwt_core::skill_state::load(dir.path(), "build-spec").unwrap();
                 save_covering_evidence(dir.path(), "sess-op", false);
-                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
                 assert_eq!(code, 0, "{out}");
                 assert_eq!(
                     gwt_core::skill_state::load(dir.path(), "build-spec").unwrap(),
@@ -40024,13 +40027,13 @@ exit 1
                     );
                 }
 
-                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete)
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None })
                     .expect("Completed build bookkeeping failures must only warn");
                 assert_eq!(code, 0, "{out}");
                 let completed = load(dir.path()).unwrap().unwrap();
                 assert_eq!(completed.status, ExecutionControlStatus::Completed);
                 let completed_bytes = record_contents(dir.path()).unwrap();
-                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
                 assert_eq!(code, 0, "{out}");
                 let output = crate::cli::hook::event_dispatcher::handle_with_input(
                     "Stop",
@@ -40116,7 +40119,7 @@ exit 1
                     fs::set_permissions(&path, permissions).unwrap();
                 }
 
-                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
                 assert_eq!(code, 0, "{out}");
                 assert_eq!(load(dir.path()).unwrap().unwrap(), completed);
                 assert!(
@@ -40164,7 +40167,7 @@ exit 1
             save(dir.path(), &active_record("sess-op")).unwrap();
 
             // T-111: completion without tool-generated evidence is refused.
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 2, "{out}");
             assert!(out.contains("verify.run"), "{out}");
             assert_eq!(
@@ -40199,7 +40202,7 @@ exit 1
                 &["git --version".to_string()],
             )
             .unwrap();
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 0, "{out}");
             assert!(out.contains("completed"), "{out}");
             let completed = load(dir.path()).unwrap().unwrap();
@@ -40712,7 +40715,7 @@ exit 1
             fs::write(&receipt_path, "{not json").unwrap();
             let mut completed = None;
             for _ in 0..2 {
-                let (code, out) = run_cmd(&fixture.repo, ExecutionCommand::Complete)
+                let (code, out) = run_cmd(&fixture.repo, ExecutionCommand::Complete { pr: None })
                     .expect("receipt cleanup failure must not refuse completion");
                 assert_eq!(code, 0, "{out}");
                 assert_eq!(
@@ -40986,7 +40989,7 @@ exit 1
             )
             .unwrap();
 
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 2, "{out}");
             assert!(out.contains("failing"), "{out}");
 
@@ -41131,7 +41134,7 @@ exit 1
             save(dir.path(), &active_record("sess-owner")).unwrap();
             save_covering_evidence(dir.path(), "sess-op", false);
 
-            let result = run_governed_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let result = run_governed_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(result.exit_code, 2, "{}", result.output);
             assert!(result.output.contains("refused"), "{}", result.output);
             let refusal = result.refusal.expect("authority typed refusal");
@@ -42332,7 +42335,7 @@ exit 1
                 &["git --version".to_string()],
             )
             .unwrap();
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 0, "{out}");
         }
 
@@ -42343,7 +42346,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
             let dir = tempfile::tempdir().unwrap();
-            let err = run_cmd(dir.path(), ExecutionCommand::Complete)
+            let err = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None })
                 .expect_err("missing GWT_SESSION_ID must fail");
             assert!(err.to_string().contains("GWT_SESSION_ID"), "{err}");
         }
