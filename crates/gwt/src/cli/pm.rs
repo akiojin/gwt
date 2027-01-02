@@ -17,6 +17,8 @@
 
 #[path = "pm_planning_task.rs"]
 pub(super) mod planning_task;
+#[path = "pm_findings.rs"]
+pub(super) mod findings;
 #[path = "pm_round.rs"]
 pub(super) mod round;
 #[path = "pm_turn.rs"]

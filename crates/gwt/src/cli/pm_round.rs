@@ -633,22 +633,8 @@ fn warn_unsaved(saved: io::Result<()>) {
 
 /// One part, read by the operation it always had.
 fn read<E: CliEnv>(env: &mut E, part: &Part, told: &Told) -> Result<Value, String> {
-    let input = json!({
-        "schema_version": 1,
-        "operation": part.operation,
-        "params": (part.params)(told),
-    });
-    let mut answer = Vec::new();
-    json_envelope::dispatch_input(env, "gwtd", &input.to_string(), Some(&mut answer));
-    let answer: Value = serde_json::from_slice(&answer).map_err(|error| error.to_string())?;
-    if answer["ok"] != true {
-        let error = answer["error"]
-            .as_str()
-            .or_else(|| answer["data"]["error"]["message"].as_str())
-            .unwrap_or("it gave no reason");
-        return Err(error.to_owned());
-    }
-    Ok((part.keep)(answer["data"].clone(), told))
+    let answer = json_envelope::answer_of(env, part.operation, (part.params)(told))?;
+    Ok((part.keep)(answer, told))
 }
 
 pub(super) fn run<E: CliEnv>(
