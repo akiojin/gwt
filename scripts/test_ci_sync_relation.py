@@ -67,6 +67,25 @@ class SyncRelationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def gate(self, event, history, run_id):
+        """Run the gate as test.yml does; `None` is a history it could not read."""
+        event_file, runs_file = self.repo / "event.json", self.repo / "runs.json"
+        output = self.repo / "output.txt"
+        for path in (runs_file, output):
+            path.unlink(missing_ok=True)
+        event_file.write_text(json.dumps(event))
+        if history is not None:
+            runs_file.write_text(history)
+        env = dict(os.environ, GITHUB_RUN_ID=str(run_id), GITHUB_OUTPUT=str(output))
+        env.pop("GITHUB_STEP_SUMMARY", None)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--event-file", str(event_file),
+             "--runs-file", str(runs_file), "--repo", str(self.repo)],
+            env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout), output.read_text()
+
     def test_base_sync_preserves_running_jobs_and_records_non_reuse_reason(self):
         self.synchronize()
         result = self.relation()
@@ -171,13 +190,82 @@ class SyncRelationTests(unittest.TestCase):
         runs = [dict(run, id=1), dict(run, id=2, pull_requests=[{"number": 7}]),
                 dict(run, id=3, pull_requests=[{"number": 8}]),
                 dict(run, id=4, head_repository={"id": 11}),
-                dict(run, id=5, created_at="2026-10-05T16:00:00Z")]
+                dict(run, id=5, created_at="2026-10-05T16:00:00Z"),
+                # GitHub links every earlier run of a reused branch to the PR
+                # that is open on it now (PR #9802: 6 of 6, 2027-01-01).
+                dict(run, id=6, created_at="2026-10-05T16:00:00Z",
+                     pull_requests=[{"number": 7}])]
         scope = getattr(ci_sync_relation, "runs_for_pr", None)
         self.assertIsNotNone(scope, "branch names alone must not attribute another PR's runs")
         selected, counts = scope(runs, pr)
         self.assertEqual([item["id"] for item in selected], [1, 2])
         self.assertEqual(counts, {"explicit_pr_association": 1,
-                                  "inferred_head_repo_branch_lifetime": 1, "excluded": 3})
+                                  "inferred_head_repo_branch_lifetime": 1, "excluded": 4})
+
+    def test_the_gate_compares_active_runs_and_leaves_the_audit_to_its_command(self):
+        # pr-ci-throughput AC-039: 31 cancelled runs of an earlier PR held the
+        # gate for 269 s (job 164752536526) for counts no later step reads.
+        self.commit("feature.txt", "actual push\n")
+        head = self.git("rev-parse", "HEAD")
+        pr = {"number": 7, "created_at": "2026-10-05T17:00:00Z", "closed_at": None,
+              "head": {"ref": "feature", "sha": head, "repo": {"id": 10}},
+              "base": {"sha": self.original}}
+        run = {"head_branch": "feature", "head_repository": {"id": 10}, "pull_requests": [],
+               "head_sha": self.before, "updated_at": "2026-10-05T17:09:00Z"}
+        runs = [dict(run, id=1, status="completed", conclusion="cancelled",
+                     created_at="2026-10-05T17:01:00Z"),
+                dict(run, id=2, status="in_progress", conclusion=None,
+                     created_at="2026-10-05T17:02:00Z"),
+                dict(run, id=3, status="in_progress", conclusion=None, head_sha=head,
+                     created_at="2026-10-05T17:03:00Z")]
+        report, output = self.gate(
+            {"action": "synchronize", "before": self.before, "pull_request": pr},
+            json.dumps([{"workflow_runs": runs}]), 3)
+        self.assertEqual([row["run_id"] for row in report["active_run_comparisons"]], [2])
+        self.assertEqual(output, "base_only=false\ncancel_running=true\n")
+        self.assertNotIn("cancellations", report)
+
+    def test_the_gate_keeps_running_checks_it_cannot_tie_to_this_pr(self):
+        # pr-ci-throughput AC-039: this base sync replaces nothing by itself.
+        # A run of another PR, a run made before this PR, and a history that
+        # cannot be read must not turn it into a cancellation.
+        self.commit("feature.txt", "the earlier PR's source\n")
+        earlier = self.git("rev-parse", "HEAD")
+        self.commit("feature.txt", "feature\n")
+        self.before = self.git("rev-parse", "HEAD")
+        self.synchronize()
+        head = self.git("rev-parse", "HEAD")
+        event = {"action": "synchronize", "before": self.before, "pull_request": {
+            "number": 7, "created_at": "2026-10-05T17:00:00Z", "closed_at": None,
+            "head": {"ref": "feature", "sha": head, "repo": {"id": 10}},
+            "base": {"sha": self.base}}}
+        active = {"id": 1, "head_branch": "feature", "head_repository": {"id": 10},
+                  "head_sha": earlier, "status": "in_progress", "conclusion": None,
+                  "pull_requests": [{"number": 7}], "created_at": "2026-10-05T17:01:00Z"}
+        current = dict(active, id=2, head_sha=head, created_at="2026-10-05T17:03:00Z")
+
+        def history(run):
+            return json.dumps([{"workflow_runs": [run, current]}])
+
+        # The same run is replaced when it belongs to this PR.
+        self.assertEqual(self.gate(event, history(active), 2)[1],
+                         "base_only=false\ncancel_running=true\n")
+        keep = "base_only=true\ncancel_running=false\n"
+        for name, run in {
+            "another PR": dict(active, pull_requests=[{"number": 8}]),
+            "before this PR": dict(active, created_at="2026-10-05T16:59:00Z"),
+        }.items():
+            with self.subTest(name):
+                report, output = self.gate(event, history(run), 2)
+                self.assertEqual(output, keep)
+                self.assertEqual(report["active_run_comparisons"], [])
+        undated = {key: value for key, value in active.items() if key != "created_at"}
+        for name, text in {"missing": None, "truncated": '[{"workflow_runs": [',
+                           "undated run": history(undated)}.items():
+            with self.subTest(name):
+                report, output = self.gate(event, text, 2)
+                self.assertEqual(output, keep)
+                self.assertEqual(report["run_history"]["status"], "unavailable")
 
     def test_same_second_run_order_does_not_cancel_for_a_newer_base_sync(self):
         self.synchronize()

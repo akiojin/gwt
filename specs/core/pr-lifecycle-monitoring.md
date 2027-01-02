@@ -2,8 +2,8 @@
 id: pr-lifecycle-monitoring
 title: PR ライフサイクル監視 — 作成からマージまでの状態を PM が一元的に把握する
 area: core
-version: 6
-revision: 2
+version: 7
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -67,6 +67,7 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - **FR-006**: PM は停止目的の Draft を自動 Ready 化の対象から除外し、停止解除の明示指示を待つ。停止中でない `READY_TO_PROMOTE` の PR は、PM が `pr.ready` を実行する。停止目的の Draft は、一度 Draft に戻され、その後に Ready へ戻っていない PR とする（GitHub の PR の履歴で、最後の切り替えが Draft への変更であること）。`pr.list` はその PR を `READY_TO_PROMOTE` にせず、`ready_to_promote_blocker` に `held_as_draft` を返す。まだ読めていないときは `draft_hold_unknown` とし、停止していないとは見なさない。解除は、人が GitHub で Ready にするか、PM にそう頼むことである。最初から Draft で作られた PR でも、本文、コメント、オーナーの言葉に止める意図があれば、PM は同じに扱う。
 - **FR-007**: conflict 解消と PR の close は PM の自動処置に含めない。分類と根拠を添えた提案までとし、実行はユーザー裁定後とする。
 - **FR-008**: 提案フォーマットを定める。最低限「PR 番号 / owner Issue / 停滞日数 / 衝突ファイル数 / 遅れコミット数 / 推奨」を含める。
+- **FR-009**: base が進んだだけの PR（`BEHIND`）は、base の保護規則が最新の base の取り込みを求める時だけ同期する。`pr.list` の行が `required_status_checks_strict: false` か、`leave:` で始まる `default_action` を返す時は、そのままマージに進む。求めているかが分からない時は同期する。担当へのスキルと案内は、`BEHIND` を衝突（`CONFLICTING`、`DIRTY`）と同じ扱いにしない。
 - **FR-5735**: （Issue #5735: PR inventory freshness）Live inventory uses the current open PR set and excludes rows explicitly marked MERGED/CLOSED. Cached rows lacking a state remain compatible. A budget-throttled snapshot is visibly stale on every row, cannot recommend an executable owner relaunch or PR mutation, and cannot establish that a branch has no open PR. Stale reads do not advance lifecycle history. TTL reuse and existing GitHub budget limits remain unchanged.
 
 ## 受け入れ基準
@@ -88,6 +89,7 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - **AC-015**: `pr.update_branch`（または同等）を PM surface から実行できる。BEHIND は AC-12 の阻害要因であり、解消手段が無ければ AC-7 は永久に発動しない。衝突がある場合は拒否して CONFLICTED を返す（検証方法：原典 AC-15）。
 - **AC-016**: `update-branch` は直列化する。1 本マージすると open PR 全部が BEHIND に戻るため、`READY_TO_PROMOTE` に最も近い 1 本から順に処理し、fan-out しない（検証方法：原典 AC-16）。
 - **AC-017**: `default_action_executable` は、実際に呼び出せる operation が存在する場合にのみ true を返す。2026-09-10 時点では `update-branch` に対して true を返すが、該当 operation は存在しない（検証方法：原典 AC-17）。
+- **AC-018**: 担当へのスキル（`gwt-manage-pr`）と生成する案内（`gwt-coordination`）が、`BEHIND` の同期を FR-009 の条件の時だけに指示し、条件の無い base の取り込みを指示しない。求めている時と分からない時は、`BEHIND` を止まっている状態として扱い、同期へ進める（検証方法：`managed_assets_contract_test` の `a_behind_pr_is_synchronized_only_when_the_base_requires_it`）。
 - **AC-5735-1**: Refresh replaces the old set, removes merged/closed PRs, and includes newly opened PRs.（検証方法：原典 AC-5735-1）
 - **AC-5735-2**: Throttled cache rows expose stale provenance and a non-executable recovery action; lifecycle history is unchanged.（検証方法：原典 AC-5735-2）
 - **AC-5735-3**: Stale inventory reports unlanded branch stocktake as unknown rather than false has_open_pr or zero branches; fresh/cache-within-TTL stocktake remains available.（検証方法：原典 AC-5735-3）
@@ -129,3 +131,4 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - v5 r1（2026-12-26、#3835）：意味変更。PR の作成時に agent が auto-merge を有効化する決まりを外した。マージを各リポジトリの CI と保護規則に委ねる決まり（issue-monitor-autonomous-mode の FR-018）と逆だったためである。
 - v6 r1（2026-12-27、#3835）：意味変更。FR-006・AC-007 に、停止目的の Draft の見分け方と、`pr.list` の返し方を書いた。実装には見分ける手段が無く、人がマージを止めるために Draft へ戻した PR も、検査が通ると PM が Ready にしていた。条件が残る Draft の既定の動きが `pr.ready` だった所も直した。
 - v6 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、廃止または置き換えの印を付けた（AC-006、AC-008）。
+- v7 r1（2027-01-02、#9971）：意味追加。base が進んだだけの PR を同期する条件を定めた（FR-009、AC-018）。`pr.list` と PM の案内は Issue #5169 でこの扱いになっていたが、担当へのスキルは条件を見ずに取り込みを指示していた。直近 25 本の PR の base 同期 38 回のうち、衝突があったのは 5 回だった（Issue #5170 の記録）。
