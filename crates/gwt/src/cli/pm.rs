@@ -15,6 +15,13 @@
 //! unrestorable, which is what stops the resident loop, without depending on a
 //! running GUI or a live pane connection.
 
+#[path = "pm_planning_task.rs"]
+pub(super) mod planning_task;
+#[path = "pm_round.rs"]
+pub(super) mod round;
+#[path = "pm_turn.rs"]
+pub(super) mod turn;
+
 use std::{
     io,
     path::{Path, PathBuf},
@@ -47,6 +54,18 @@ pub enum PmCommand {
     /// Mutate tracking state as the current PM, never as an intake/user actor.
     RequestTasksApply {
         request: Box<gwt_core::pm_request_tasks::Request>,
+    },
+    /// What the PM records about the user's messages of this turn, in one call.
+    TurnRecord {
+        record: Box<turn::TurnRecord>,
+    },
+    /// What one supervision round looks at, and what of it is new.
+    Round {
+        round: round::Round,
+    },
+    /// Hand a specification and its plan to an agent of their own.
+    PlanningTaskCreate {
+        task: Box<planning_task::PlanningTask>,
     },
     RequestTasksCapture {
         request: Box<NativeCaptureRequest>,
@@ -583,6 +602,9 @@ pub(super) fn run<E: CliEnv>(
         PmCommand::RequestTasksApply { request } => {
             request_tasks(env.repo_path(), RequestTasksCall::Apply(&request), out)
         }
+        PmCommand::TurnRecord { record } => turn::run(env, *record, out),
+        PmCommand::PlanningTaskCreate { task } => planning_task::run(env, *task, out),
+        PmCommand::Round { round } => round::run(env, round, out),
         PmCommand::RequestTasksCapture { request } => {
             request_tasks(env.repo_path(), RequestTasksCall::Capture(&request), out)
         }
@@ -1149,8 +1171,21 @@ pub(super) fn run<E: CliEnv>(
                 message_id,
                 recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             };
-            let number = crate::themes::record_theme(env.client(), &decision, &source)
-                .map_err(|error| SpecOpsError::from(ApiError::Unexpected(error.0)))?;
+            let machine = match decision {
+                crate::themes::ThemeDecision::Create { .. }
+                | crate::themes::ThemeDecision::Update { .. } => {
+                    Some(crate::request_task_sharing::this_machine().map_err(SpecOpsError::LocalIo)?)
+                }
+                _ => None,
+            };
+            let number = crate::themes::record_theme(
+                env.client(),
+                &decision,
+                &source,
+                machine.as_ref(),
+                &crate::overall_pm::project_key(&repo_path),
+            )
+            .map_err(|error| SpecOpsError::from(ApiError::Unexpected(error.0)))?;
             let record = super::hook::pm_reporting::record_theme_decision(
                 &repo_path, &turn, &decision, number, &source,
             )

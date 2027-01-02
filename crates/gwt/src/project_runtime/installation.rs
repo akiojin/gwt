@@ -2425,6 +2425,13 @@ pub const SCHEDULER_SPAWN_ADMISSION_STALE: &str =
 /// 21 seconds between retries allow at most three preparations in any minute.
 pub const MONITOR_STALE_RETRY_SECS: u64 = 21;
 
+/// A review refused for one of these never started, and the same review can
+/// start a little later, so it goes back to the Scheduler (#9836).
+pub fn review_start_waits(detail: &str) -> bool {
+    detail == SCHEDULER_SPAWN_ADMISSION_STALE
+        || crate::machine_agent_admission::is_capacity_hold(detail)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SchedulerAdmissionFileVersion {
     Metadata(Option<(std::time::SystemTime, u64)>),
@@ -3576,6 +3583,8 @@ pub(crate) struct OwnerAgentAdmissionInput<'a> {
     pub window_id: &'a str,
     pub materializer_id: &'a str,
     pub load_host_project_roots: &'a dyn Fn() -> Result<Vec<PathBuf>, String>,
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    pub after_scheduler_admission: Option<&'a dyn Fn()>,
     pub snapshot: crate::SchedulerWindowSnapshot,
     pub snapshot_tabs: std::collections::BTreeSet<String>,
     pub runtime_handles:
@@ -3837,6 +3846,10 @@ pub(crate) fn prepare_owner_agent_admission(
     let mut saved_switch_source = None;
     if let Some(issue_number) = scheduler_issue_number {
         let prepared = prepared.as_mut().expect("Monitor admission");
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        if let Some(after_scheduler_admission) = input.after_scheduler_admission {
+            after_scheduler_admission();
+        }
         prepared.revalidate_if_needed(&SchedulerSpawnAdmissionInput {
             project_root: input.project_root.into(),
             host_project_roots,
@@ -5209,9 +5222,8 @@ pub fn workspace_resume_context_for_work_item(
         Some(item) => WorkspaceResumeContext {
             title: super::workspace::non_empty_workspace_text(Some(&item.title)),
             owner: super::workspace::non_empty_workspace_text(item.owner.as_deref()),
-            summary: super::workspace::non_empty_workspace_text(item.summary.as_deref())
-                .or_else(|| super::workspace::non_empty_workspace_text(item.intent.as_deref())),
-            next_action: item.latest_next_action().map(str::to_string),
+            summary: super::workspace::non_empty_workspace_text(item.words_for_now()),
+            next_action: item.next_action_for_now().map(str::to_string),
         },
         None => WorkspaceResumeContext {
             title: None,
@@ -5809,6 +5821,7 @@ mod owner_admission_tests {
                     window_id: "pane",
                     materializer_id: "test",
                     load_host_project_roots: &roots,
+                    after_scheduler_admission: None,
                     snapshot: crate::SchedulerWindowSnapshot {
                         project_tab_id: "tab".into(),
                         observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -5955,6 +5968,7 @@ mod owner_admission_tests {
                     window_id: "pane",
                     materializer_id: "test",
                     load_host_project_roots: &roots,
+                    after_scheduler_admission: None,
                     snapshot: crate::SchedulerWindowSnapshot {
                         project_tab_id: "tab".into(),
                         observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -6145,6 +6159,7 @@ mod owner_admission_tests {
             window_id: "pane",
             materializer_id: "test",
             load_host_project_roots: &roots,
+            after_scheduler_admission: None,
             snapshot: crate::SchedulerWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -6220,6 +6235,7 @@ mod owner_admission_tests {
             window_id: "pane",
             materializer_id: "test",
             load_host_project_roots: &roots,
+            after_scheduler_admission: None,
             snapshot: crate::SchedulerWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: now.to_rfc3339(),
@@ -6301,6 +6317,7 @@ mod owner_admission_tests {
             window_id: "pane",
             materializer_id: "test",
             load_host_project_roots: &roots,
+            after_scheduler_admission: None,
             snapshot: crate::SchedulerWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -6623,6 +6640,7 @@ mod owner_admission_tests {
             window_id: "restore",
             materializer_id: "test",
             load_host_project_roots: &roots,
+            after_scheduler_admission: None,
             snapshot: crate::SchedulerWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -6745,6 +6763,7 @@ mod owner_admission_tests {
                 window_id: "restore",
                 materializer_id: "test",
                 load_host_project_roots: &roots,
+                after_scheduler_admission: None,
                 snapshot: crate::SchedulerWindowSnapshot {
                     project_tab_id: "tab".into(),
                     observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -6987,6 +7006,7 @@ mod owner_admission_tests {
                     window_id: "tab::agent",
                     materializer_id: "gui",
                     load_host_project_roots: &|| Ok(vec![repo.clone()]),
+                    after_scheduler_admission: None,
                     snapshot: crate::SchedulerWindowSnapshot {
                         project_tab_id: "tab".into(),
                         observed_at: now,

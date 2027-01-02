@@ -117,6 +117,10 @@ impl ServerState {
                         gwt::project_runtime::continuation::fresh_execution_readiness_conflict(),
                     ));
                 }
+                TransportEvent::ExecutionMoved { reply, .. } => {
+                    // Only the project owner runs agents.
+                    let _ = reply.send(Ok(()));
+                }
                 TransportEvent::RuntimeHook(event) => {
                     state.proxy.send(UserEvent::RuntimeHook(event))
                 }
@@ -400,6 +404,8 @@ impl EmbeddedServer {
                 gwt::project_pictures::ROUTE,
                 get(move |name| project_picture_handler(pictures, name)),
             )
+            // pm-conversation-home FR-063: the pictures sent to a PM.
+            .route(gwt::pm_pictures::ROUTE, get(pm_picture_handler))
             // Issue #4538 AC-1: per-project URLs share the entrypoint.
             .route(
                 "/p/{repo_hash}",
@@ -611,6 +617,30 @@ fn route_static_assets(mut router: Router<ServerState>) -> Router<ServerState> {
 }
 
 /// The name is made from the content, so a page asks for a picture once.
+async fn pm_picture_handler(
+    axum::extract::Path((project, name)): axum::extract::Path<(String, String)>,
+) -> Response {
+    let read = tokio::task::spawn_blocking(move || gwt::pm_pictures::read(&project, &name));
+    match read.await.ok().flatten() {
+        Some((kind, picture)) => picture_response(kind, picture),
+        None => (StatusCode::NOT_FOUND, [("cache-control", "no-store")]).into_response(),
+    }
+}
+
+/// A picture whose address always leads to the same one.
+fn picture_response(kind: &'static str, picture: Vec<u8>) -> Response {
+    (
+        [
+            ("content-type", kind),
+            ("cache-control", "private, max-age=31536000, immutable"),
+            ("x-content-type-options", "nosniff"),
+            ("cross-origin-resource-policy", "same-origin"),
+        ],
+        picture,
+    )
+        .into_response()
+}
+
 async fn project_picture_handler(
     directory: std::path::PathBuf,
     axum::extract::Path(name): axum::extract::Path<String>,
@@ -620,16 +650,7 @@ async fn project_picture_handler(
         None => None,
     };
     match picture {
-        Some(picture) => (
-            [
-                ("content-type", "image/png"),
-                ("cache-control", "private, max-age=31536000, immutable"),
-                ("x-content-type-options", "nosniff"),
-                ("cross-origin-resource-policy", "same-origin"),
-            ],
-            picture,
-        )
-            .into_response(),
+        Some(picture) => picture_response("image/png", picture),
         None => (StatusCode::NOT_FOUND, [("cache-control", "no-store")]).into_response(),
     }
 }
@@ -1198,7 +1219,16 @@ impl MobileControl {
                 }
                 return;
             }
-            Self::Disable {} => host.disable(),
+            Self::Disable {} => match gwt_config::home::user_home() {
+                // It stays off, also after a restart.
+                Some(home) => {
+                    host.turn_off(&home);
+                    if host.unsaved_choice().is_some() {
+                        return;
+                    }
+                }
+                None => host.disable(),
+            },
             Self::Revoke { device_id } => {
                 if host.revoke_device(device_id).is_err() {
                     // Closing without an ACK reports 503 without exposing storage details.
@@ -6464,6 +6494,7 @@ mod tests {
                     device_id: device_id.to_string(),
                     name: "Phone".into(),
                     project: "project".into(),
+                    added_at: Some(50),
                     expires_at: 100,
                     revoked: true,
                 },
@@ -6475,7 +6506,7 @@ mod tests {
         assert_eq!(
             response.json::<serde_json::Value>().unwrap(),
             serde_json::json!([{
-                "device_id":device_id,"name":"Phone","project":"project","expires_at":100,"revoked":true
+                "device_id":device_id,"name":"Phone","project":"project","added_at":50,"expires_at":100,"revoked":true
             }])
         );
         received.recv().unwrap();

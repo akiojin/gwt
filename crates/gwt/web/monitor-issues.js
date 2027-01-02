@@ -1,12 +1,7 @@
-import { clockOf, dateAndClock, formatClockTime } from "./time-format.js";
+import { clockTime, formatClockTime } from "./time-format.js";
 import { say, said } from "./say.js";
+export { clockTime };
 const text = value => typeof value === "string" ? value.trim() : "";
-
-// "14:30", or with the date when it is another day; "" when it is not a time.
-export function clockTime(value) {
-  if (!value) return "";
-  return new Date(value).toDateString() === new Date().toDateString() ? clockOf(value) : dateAndClock(value);
-}
 
 // An agent whose tool runs but never said that it started (session-start
 // FR-010): what gwt saw, in words, and what can be done about it.

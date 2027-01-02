@@ -3102,14 +3102,14 @@ fn mobile_resync_answers_from_the_requested_project_only() {
     let mut request = gwt::mobile_transport::MobileResync {
         client_id: "mobile-1".into(),
         project: project.clone(),
-        screens: false,
+        screens: gwt::mobile_transport::MobileScreens::Of(vec!["tab-1::shell-1".into()]),
         reply,
     };
-    // The list of terminals alone needs none of their screens.
+    // The list alone, without the screens of terminals that it does not have.
     assert!(runtime.mobile_resync_events(&request).is_empty());
     let tab = tabs.try_recv().expect("the Project's tab");
     assert_eq!(tab.workspace.windows[0].id, pane);
-    request.screens = true;
+    request.screens = gwt::mobile_transport::MobileScreens::All;
     let mut events = runtime.mobile_resync_events(&request);
     events.extend(drain_owner_snapshot_completions(&mut runtime));
     let tab = tabs.try_recv().expect("the Project's tab");
@@ -4747,6 +4747,7 @@ fn scheduler_delivery_claim_reads_back_committed_claim_after_lost_ack() {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             }],
         }),
         snapshot_tabs: BTreeSet::from(["tab-1".into()]),

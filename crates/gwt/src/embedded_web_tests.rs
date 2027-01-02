@@ -1,6 +1,7 @@
 use super::{
     app_js, index_html, project_route_response, root_js_module_assets, root_js_module_response,
-    static_asset_response, static_asset_text, static_assets, AssetBody,
+    static_asset_response, static_asset_text, static_assets, with_pictures, AssetBody,
+    CSS_CONTENT_TYPE, STATIC_ASSETS,
 };
 
 fn root_js_module_source(path: &str) -> &'static str {
@@ -1105,11 +1106,31 @@ fn collect_root_js_imports(
 /// non-empty embedded content, and checks the response headers built
 /// from each manifest entry. Route registration iterates this manifest
 /// (see embedded_server.rs), so this table is the serving contract.
+/// task-site NF-007: a phone shows the same pictures, and has no way to ask for
+/// them one by one.
+#[test]
+fn the_pictures_travel_to_a_phone_inside_the_style_sheets() {
+    let styles: String = STATIC_ASSETS
+        .iter()
+        .filter_map(|asset| match asset.body {
+            AssetBody::Text(text) if asset.content_type == CSS_CONTENT_TYPE => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(styles.contains(r#"url("/site/people.png")"#));
+    let packed = with_pictures(&styles);
+    assert!(!packed.contains("/site/"));
+    assert!(packed.contains(r#"url("data:image/png;base64,iVBOR"#));
+    // Far below the 4 MiB that a phone takes at most.
+    assert!(packed.len() - styles.len() < 512 * 1024);
+}
+
 #[test]
 fn embedded_web_static_asset_manifest_is_complete() {
     use axum::http::header;
 
     const JS: &str = "text/javascript; charset=utf-8";
+    const PNG: &str = "image/png";
     const CSS: &str = "text/css; charset=utf-8";
     const FONT: &str = "font/woff2";
     const MUTABLE: Option<&str> = Some("no-cache");
@@ -1129,7 +1150,14 @@ fn embedded_web_static_asset_manifest_is_complete() {
         ("/styles/components.css", CSS, MUTABLE),
         ("/styles/works-agents.css", CSS, MUTABLE),
         ("/styles/task-conversation.css", CSS, MUTABLE),
+        ("/styles/site.css", CSS, MUTABLE),
+        ("/styles/site-motions.css", CSS, MUTABLE),
         ("/styles/app.css", CSS, MUTABLE),
+        ("/site/backdrop.png", PNG, MUTABLE),
+        ("/site/backdrop-day.png", PNG, MUTABLE),
+        ("/site/bits.png", PNG, MUTABLE),
+        ("/site/buildings.png", PNG, MUTABLE),
+        ("/site/people.png", PNG, MUTABLE),
         ("/assets/fonts/MonaSans.woff2", FONT, IMMUTABLE),
         ("/assets/fonts/HubotSans-Regular.woff2", FONT, IMMUTABLE),
         ("/assets/fonts/HubotSans-Bold.woff2", FONT, IMMUTABLE),

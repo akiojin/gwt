@@ -36,6 +36,9 @@ struct TurnReceipt {
     /// What the user wrote before this prompt and the PM has not decided on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     themes_to_decide: Vec<ThemeToDecide>,
+    /// What the user read at the end of this turn, for the record of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answer: Option<String>,
 }
 
 /// A message of the user whose turn went on with another prompt, of gwt or of
@@ -571,6 +574,7 @@ pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Res
             theme_reminder_sent: recorded_answer,
             prompt_sha256,
             themes_to_decide,
+            answer: None,
         };
         if let Some(original) = prompt
             .as_deref()
@@ -579,7 +583,17 @@ pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Res
             write_unverified_intake_candidate(worktree, &receipt, original)?;
         }
         write_receipt(worktree, &receipt)
-    })
+    })?;
+    // The prompt counts without this: what fails here costs a reminder.
+    if let Err(error) = super::pm_answer_due::prompt_came(
+        worktree,
+        &session_id,
+        prompt.as_deref(),
+        gwt_core::timestamp::UtcTimestamp::now(),
+    ) {
+        tracing::warn!(%error, "when the user wrote to the PM was not kept");
+    }
+    Ok(())
 }
 
 /// Capture before posting. A later prompt cannot be settled by a post that
@@ -612,6 +626,7 @@ pub(crate) fn capture_qa_turn(repo: &Path) -> io::Result<Option<QaTurn>> {
                         theme_recorded: false,
                         theme_reminder_sent: false,
                         themes_to_decide: Vec::new(),
+                        answer: None,
                     };
                     write_receipt(repo, &receipt)?;
                     receipt
@@ -750,7 +765,190 @@ pub(crate) fn acknowledge_qa(repo: &Path, turn: &QaTurn, report_id: &str) -> io:
     })
 }
 
-pub(crate) fn handle_stop(worktree: &Path, session: Option<&str>) -> HookOutput {
+/// Save what the user wrote as pending requests now, not at the next prompt.
+pub(crate) fn settle_requests(repo: &Path) {
+    let worktree = if super::is_resident_pm_worktree(repo) {
+        repo.to_path_buf()
+    } else {
+        crate::pm_registry::pm_worktree_path_for_repo_path(repo)
+    };
+    super::pm_request_intake::settle(
+        super::envelope::IntentBoundaryEvent::Stop,
+        &worktree,
+        crate::cli::pm::ambient_session_id().as_deref(),
+    );
+}
+
+/// A message of the user that the PM has something to record about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TurnMessage {
+    pub original: String,
+    pub needs_theme: bool,
+    pub needs_report: bool,
+}
+
+impl TurnMessage {
+    /// Enough to tell which one is meant.
+    pub(crate) fn beginning(&self) -> String {
+        beginning_of(&self.original)
+    }
+}
+
+/// What the PM records about its turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TurnToRecord {
+    /// Oldest first.
+    pub messages: Vec<TurnMessage>,
+    /// What the user read at the end of the turn.
+    pub answer: Option<String>,
+}
+
+/// The messages of the user in the turn of the calling PM, in their own words.
+/// One that the tool's conversation does not hold is left out: nothing can be
+/// recorded about it yet.
+pub(crate) fn turn_to_record(repo: &Path) -> io::Result<TurnToRecord> {
+    // A damaged receipt is replaced here, as for every other record.
+    capture_qa_turn(repo)?;
+    let Some(session_id) = crate::cli::pm::ambient_session_id() else {
+        return Ok(TurnToRecord::default());
+    };
+    let Some(receipt) = with_receipt_lock(repo, &session_id, || read_receipt(repo, &session_id))?
+        .filter(|receipt| receipt.identity.session_id == session_id)
+    else {
+        return Ok(TurnToRecord::default());
+    };
+    // An answer to a decision is kept by the decision queue.
+    let asked = receipt.requires_qa && receipt.unverified_intake_candidate_id.is_some();
+    let mut wrote: Vec<_> = receipt
+        .themes_to_decide
+        .iter()
+        .map(|theme| (theme.prompt_sha256.as_str(), !theme.recorded, false))
+        .collect();
+    if let Some(prompt_sha256) = receipt.prompt_sha256.as_deref().filter(|_| asked) {
+        wrote.push((
+            prompt_sha256,
+            !receipt.theme_recorded,
+            receipt.qa_report_id.is_none(),
+        ));
+    } else if let Some(newest) = wrote.last_mut() {
+        // A notice of gwt came behind it. Its answer is saved all the same.
+        newest.2 = newest.1;
+    }
+    if wrote.is_empty() {
+        return Ok(TurnToRecord::default());
+    }
+    let conversation = native_conversation(&session_id)?;
+    let messages = wrote
+        .into_iter()
+        .filter_map(|(prompt_sha256, needs_theme, needs_report)| {
+            let message = native_message(&conversation, prompt_sha256)?;
+            Some(TurnMessage {
+                original: message.text.clone(),
+                needs_theme,
+                needs_report,
+            })
+        })
+        .collect();
+    Ok(TurnToRecord {
+        messages,
+        answer: receipt.answer,
+    })
+}
+
+/// Keep the decision on a message locally. Its theme got the words already.
+pub(crate) fn record_theme_of(
+    repo: &Path,
+    original: &str,
+    decision: &crate::themes::ThemeDecision,
+    number: Option<u64>,
+) -> io::Result<ThemeDecisionRecord> {
+    let (turn, session_id, message_id) = theme_message(repo, original)?
+        .ok_or_else(|| io::Error::other("the message waits for no theme decision"))?;
+    let source = crate::themes::ThemeSource {
+        session_id,
+        message_id,
+        recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+    };
+    record_theme_decision(repo, &turn, decision, number, &source)
+}
+
+/// The words that end the turn are the answer, and the first ones are the ones
+/// the user waited for.
+pub(super) fn note_answer(worktree: &Path, session: Option<&str>, stop: &str) {
+    let Some(words) = super::pm_answer_due::words_for_the_user(stop) else {
+        return;
+    };
+    let Some(session) = registered_pm_session(worktree, session) else {
+        return;
+    };
+    let result = with_receipt_lock(worktree, &session, || {
+        let Some(mut receipt) = read_receipt(worktree, &session)? else {
+            return Ok(());
+        };
+        let waits = receipt.requires_qa || !receipt.themes_to_decide.is_empty();
+        if receipt.identity.session_id != session || !waits || receipt.answer.is_some() {
+            return Ok(());
+        }
+        receipt.answer = Some(words);
+        write_receipt(worktree, &receipt)
+    });
+    if let Err(error) = result {
+        tracing::warn!(%error, "the PM's answer was not kept for its record");
+    }
+}
+
+/// One text for everything the PM still owes to the user's messages of this
+/// turn (pm-agent FR-227). It comes once, after the answer.
+pub(crate) fn handle_record_stop(worktree: &Path, session: Option<&str>) -> HookOutput {
+    let report = handle_stop(worktree, session);
+    let theme = handle_theme_stop(worktree, session);
+    let mut open = Vec::new();
+    for held in [report, theme] {
+        if let HookOutput::StopBlock { reason } = held {
+            open.push(reason);
+        }
+    }
+    if open.is_empty() {
+        return HookOutput::Silent;
+    }
+    let answered = registered_pm_session(worktree, session)
+        .and_then(|session| read_receipt(worktree, &session).ok().flatten())
+        .is_some_and(|receipt| receipt.answer.is_some());
+    let first = if answered {
+        "The user has your answer. Do not write it again."
+    } else {
+        "The user has no answer yet: this turn ended without words for them. Give `pm.turn.record` \
+         the answer as `answer`, and end the turn with it."
+    };
+    let at_hand = super::pm_at_hand::themes_and_requests(worktree)
+        .map(|at_hand| format!("\n\n{at_hand}"))
+        .unwrap_or_default();
+    HookOutput::stop_block(format!(
+        "{first} {open}\n\n\
+         First finish what you only started for them: an Issue, its place in the queue, a search. \
+         More than a few calls of that go to one background sub-agent. Then record the turn with \
+         ONE gwtd call; gwt adds the user's words, your answer and the saved request by itself:\n\
+         {{\"schema_version\":1,\"operation\":\"pm.turn.record\",\"params\":{{\"kind\":\"one_off\",\
+         \"actions\":[\"what you did\"],\"issue_numbers\":[123],\
+         \"theme\":{{\"decision\":\"update\",\"number\":45,\"note\":\"what was asked\"}},\
+         \"request\":{{\"title\":\"…\",\"purpose\":\"…\",\"completion_conditions\":[\"…\"],\"issue_numbers\":[123]}}}}}}\n\
+         - `kind`: `standing`, `one_off` or `question`.\n\
+         - `theme`: `create` (`title`, `summary`, `done_when`) for a new request or decision, \
+         `update` (`number`, `note`) when a theme covers it, `declined` (`reason`) when the user \
+         said not to make it one, `none` (`reason`) when nothing was asked or decided.\n\
+         - `request`: work to follow, or {{\"non_task\":\"why there is none\"}}. Leave it out with \
+         the theme decision `none`.\n\
+         - `status`: the fields of `pm.status.set`, when the status card changed.\n\
+         One decision covers all their messages of this turn. When they are about different \
+         things, pass `messages`, one such decision for each, oldest first.{at_hand}\n\n\
+         End with `[gwt] Reports only`, or with the one thing they need to know that is new. \
+         This reminder is issued once per turn.",
+        open = open.join(" "),
+    ))
+}
+
+/// Whether the Q&A report is missing, said once per turn.
+fn handle_stop(worktree: &Path, session: Option<&str>) -> HookOutput {
     let Some(session) = registered_pm_session(worktree, session) else {
         return HookOutput::Silent;
     };
@@ -770,7 +968,7 @@ pub(crate) fn handle_stop(worktree: &Path, session: Option<&str>) -> HookOutput 
         // stop_hook_active flag. This is not a successful report or authority.
         receipt.stop_reminder_sent = true;
         write_receipt(worktree, &receipt)?;
-        Ok(HookOutput::stop_block("This human PM turn has no successful Q&A report. Post the user's question and your answer with JSON operation `pm.report.post`, `kind:\"qa\"`, `question`, `body` and the `instruction` object, before stopping. This reminder is issued once per turn; an unresolved report does not prevent the next Stop."))
+        Ok(HookOutput::stop_block("This human PM turn has no successful Q&A report."))
     });
     result.unwrap_or_else(|error| {
         tracing::warn!(%error, "PM reporting Stop reminder failed open");
@@ -791,6 +989,44 @@ pub(crate) struct ThemeDecisionRecord {
 
 pub(crate) fn theme_decisions_path(repo: &Path) -> PathBuf {
     project_store(repo).join("project-state/pm-theme-decisions.jsonl")
+}
+
+/// Read the recent locally recorded theme sources without using a public
+/// Issue or comment as proof of which private conversation created it.
+pub(crate) fn local_theme_sources(
+    repo: &Path,
+    numbers: &std::collections::BTreeSet<u64>,
+) -> io::Result<std::collections::BTreeMap<u64, crate::themes::ThemeSource>> {
+    use std::io::{BufRead, Read, Seek, SeekFrom};
+
+    const MAX_RECENT_BYTES: u64 = 1024 * 1024;
+    let mut file = match fs::File::open(theme_decisions_path(repo)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => return Err(error),
+    };
+    let start = file.metadata()?.len().saturating_sub(MAX_RECENT_BYTES);
+    file.seek(SeekFrom::Start(start))?;
+    let mut reader = io::BufReader::new(file.take(MAX_RECENT_BYTES));
+    if start > 0 {
+        // The tail can start in the middle of a record.
+        reader.read_until(b'\n', &mut Vec::new())?;
+    }
+    let mut sources = std::collections::BTreeMap::new();
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        if !line.ends_with(b"\n") {
+            break; // An append can still be in progress.
+        }
+        let record: ThemeDecisionRecord = serde_json::from_slice(&line).map_err(io::Error::other)?;
+        line.clear();
+        if record.decision == "create" {
+            if let Some(number) = record.number.filter(|number| numbers.contains(number)) {
+                sources.insert(number, record.source);
+            }
+        }
+    }
+    Ok(sources)
 }
 
 /// Keep the decision and settle the turn's theme obligation. Called after the
@@ -849,7 +1085,7 @@ pub(crate) fn record_theme_decision(
 /// Issue #7644: every human PM turn ends with a theme decision, so what was
 /// asked or decided is never left unrecorded. Once for each message, like the
 /// Q&A reminder; one the PM cannot bind to its native message is not gated.
-pub(crate) fn handle_theme_stop(worktree: &Path, session: Option<&str>) -> HookOutput {
+fn handle_theme_stop(worktree: &Path, session: Option<&str>) -> HookOutput {
     let Some(session) = registered_pm_session(worktree, session) else {
         return HookOutput::Silent;
     };
@@ -890,9 +1126,9 @@ pub(crate) fn handle_theme_stop(worktree: &Path, session: Option<&str>) -> HookO
         }
         let which = match (current, earlier.is_empty()) {
             (false, true) => return Ok(HookOutput::Silent),
-            (true, true) => "This human PM turn has no theme decision. Record it".to_owned(),
+            (true, true) => "This human PM turn has no theme decision.".to_owned(),
             (current, false) => format!(
-                "{} no theme decision: {}. Record one for each",
+                "{} no theme decision: {}.",
                 if current {
                     "This human PM turn and earlier messages of the user have"
                 } else {
@@ -901,7 +1137,7 @@ pub(crate) fn handle_theme_stop(worktree: &Path, session: Option<&str>) -> HookO
                 earlier.join(", "),
             ),
         };
-        Ok(HookOutput::stop_block(format!("{which} with JSON operation `pm.theme.record`, passing the user's message as `original` and one `decision`: `create` (title, summary) for a new request or decision, `update` (number, note) when it belongs to an existing theme from `pm.theme.list`, `declined` (reason) when the user said not to make it a theme, or `none` (reason) when nothing was asked or decided. This reminder is issued once per turn.")))
+        Ok(HookOutput::stop_block(which))
     });
     result.unwrap_or_else(|error| {
         tracing::warn!(%error, "PM theme Stop reminder failed open");
@@ -963,7 +1199,7 @@ pub(crate) fn monitor_reminder(worktree: &Path) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
@@ -998,7 +1234,7 @@ mod tests {
         })
     }
 
-    fn fixture(home: &Path) -> std::path::PathBuf {
+    pub(in crate::cli::hook) fn fixture(home: &Path) -> std::path::PathBuf {
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&repo);
@@ -1157,11 +1393,12 @@ mod tests {
             issue.labels,
             vec![gwt_github::client::THEME_LABEL.to_string()]
         );
-        let source = crate::themes::parse_theme_source(&issue.body).unwrap();
-        assert_eq!(
-            (source.session_id.as_str(), source.message_id.as_str()),
-            ("pm-session", "native-qa-turn")
-        );
+        assert!(crate::themes::parse_theme_source(&issue.body).is_none());
+        assert!(!issue.body.contains("pm-session"));
+        assert!(!issue.body.contains("native-qa-turn"));
+        let sources = local_theme_sources(&worktree, &[number].into_iter().collect()).unwrap();
+        let source = &sources[&number];
+        assert_eq!((source.session_id.as_str(), source.message_id.as_str()), ("pm-session", "native-qa-turn"));
         assert!(
             read_receipt(&worktree, "pm-session")
                 .unwrap()
@@ -1199,6 +1436,257 @@ mod tests {
         assert_eq!(decisions[1]["decision"], "declined");
         assert_eq!(decisions[1]["number"], serde_json::Value::Null);
         assert_eq!(decisions[1]["source"]["message_id"], "native-qa-turn");
+    }
+
+    fn record_turn(
+        env: &mut crate::cli::TestEnv,
+        params: serde_json::Value,
+    ) -> Result<(i32, serde_json::Value), String> {
+        let command = crate::cli::json_envelope::parse_operation("pm.turn.record", &params)
+            .map_err(|error| error.to_string())?;
+        let crate::cli::CliCommand::Pm(command) = command else {
+            unreachable!()
+        };
+        let mut output = String::new();
+        let code = crate::cli::pm::run(env, command, &mut output).map_err(|e| e.to_string())?;
+        Ok((code, serde_json::from_str(&output).unwrap()))
+    }
+
+    /// pm-agent FR-230, AC-154: one call reads a round. The next one names
+    /// only what came since, and a new conversation hears all of it.
+    #[test]
+    fn one_call_reads_a_round_and_the_next_names_the_news() {
+        use serde_json::json;
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        fixture(home.path());
+        let repo = home.path().join("repo");
+        let env = std::cell::RefCell::new(crate::cli::TestEnv::new(repo.clone()));
+        let round = |params: serde_json::Value| -> Result<serde_json::Value, String> {
+            let input = json!({"schema_version": 1, "operation": "pm.round", "params": params});
+            let mut answer = Vec::new();
+            crate::cli::json_envelope::dispatch_input(
+                &mut *env.borrow_mut(),
+                "gwtd",
+                &input.to_string(),
+                Some(&mut answer),
+            );
+            let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+            match answer["ok"] == true {
+                true => Ok(answer["data"].clone()),
+                false => Err(answer.to_string()),
+            }
+        };
+        let post = |body: &str| {
+            let entry = gwt_core::coordination::BoardEntry::new(
+                gwt_core::coordination::AuthorKind::Agent,
+                "codex",
+                gwt_core::coordination::BoardEntryKind::Blocked,
+                body,
+                None,
+                None,
+                vec![],
+                vec![],
+            );
+            gwt_core::coordination::post_entry(&repo, entry).unwrap();
+        };
+        let has = |list: &serde_json::Value, name: &str| {
+            list.as_array().unwrap().iter().any(|part| part == name)
+        };
+
+        post("I need the port.");
+        let first = round(json!({})).unwrap();
+        assert_eq!(first["since"], serde_json::Value::Null, "{first}");
+        assert_eq!(first["board"][0]["body"], "I need the port.", "{first}");
+        assert!(first["project_manager"].is_object(), "{first}");
+
+        let second = round(json!({})).unwrap();
+        assert!(second["since"].is_string(), "{second}");
+        for (part, place) in [
+            ("board", "empty"),
+            ("decisions", "empty"),
+            ("project_manager", "unchanged"),
+        ] {
+            assert!(has(&second[place], part), "{part}: {second}");
+            assert!(second[part].is_null(), "{part}: {second}");
+        }
+
+        post("Done with it.");
+        // An answer that never went out told nothing: the next one says it.
+        let command = crate::cli::json_envelope::parse_operation("pm.round", &json!({})).unwrap();
+        let crate::cli::CliCommand::Pm(command) = command else {
+            unreachable!()
+        };
+        crate::cli::pm::run(&mut *env.borrow_mut(), command, &mut String::new()).unwrap();
+        let third = round(json!({})).unwrap();
+        assert_eq!(third["board"].as_array().unwrap().len(), 1, "{third}");
+        assert_eq!(third["board"][0]["body"], "Done with it.");
+        let full = round(json!({"full": true})).unwrap();
+        assert_eq!(full["board"].as_array().unwrap().len(), 2, "{full}");
+        // A conversation that was shortened may hold none of it.
+        super::super::pm_told::forget(Some("pm-session"));
+        let again = round(json!({})).unwrap();
+        assert_eq!(again["since"], serde_json::Value::Null, "{again}");
+        assert_eq!(again["board"].as_array().unwrap().len(), 2, "{again}");
+
+        // Another conversation was told nothing of it.
+        let _other = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "an-agent");
+        let refused = round(json!({})).unwrap_err();
+        assert!(refused.contains("registered PM"), "{refused}");
+    }
+
+    /// pm-agent FR-227, AC-151: the PM decides, and one call writes the report,
+    /// the theme, the saved request and the status card.
+    #[test]
+    fn one_call_records_everything_about_the_users_messages() {
+        use gwt_core::pm_request_tasks::TaskStore;
+        use serde_json::json;
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let worktree = fixture(home.path());
+        let (first, second, notice) = ("ログ画面に検索を付けて", "色も選びたい", "$gwt-pm");
+        let _native = native_human_fixture(home.path(), &worktree, first);
+        let native = home
+            .path()
+            .join("qa-native/projects/project/qa-conversation.jsonl");
+        let said = std::cell::RefCell::new(Vec::<String>::new());
+        let write_native = |text: &str| {
+            let mut said = said.borrow_mut();
+            let row = json!({"type":"user","uuid":format!("native-{}", said.len()),
+                "sessionId":"qa-conversation","cwd":worktree,
+                "message":{"role":"user","content":text}});
+            said.push(format!("{row}\n"));
+            fs::write(&native, said.concat()).unwrap();
+        };
+        let submit = |text: &str| {
+            write_native(text);
+            let input = json!({ "prompt": text }).to_string();
+            handle_user_prompt_submit(&worktree, &input).unwrap();
+        };
+        let stop = |words: &str| {
+            let input = json!({ "last_assistant_message": words }).to_string();
+            note_answer(&worktree, Some("pm-session"), &input);
+            match handle_record_stop(&worktree, Some("pm-session")) {
+                HookOutput::StopBlock { reason } => reason,
+                _ => String::new(),
+            }
+        };
+        let mut env = crate::cli::TestEnv::new(home.path().join("repo"));
+        let themes = || -> Vec<serde_json::Value> {
+            fs::read_to_string(theme_decisions_path(&worktree))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        };
+        let pending = || {
+            let store = TaskStore::for_repo(&worktree).read().unwrap().unwrap();
+            (store.pending.len(), store.tasks.len())
+        };
+        let work = json!({"kind":"one_off","actions":["Registered"],"issue_numbers":[7],
+            "theme":{"decision":"create","title":"Search","summary":"Search the log."},
+            "request":{"title":"Search the log","purpose":"Find a line",
+                "completion_conditions":["A search box"],"issue_numbers":[7]}});
+
+        // Nothing is recorded before the user has an answer.
+        submit(first);
+        submit(second);
+        let refused = record_turn(&mut env, work.clone()).unwrap_err();
+        assert!(refused.contains("no answer yet"), "{refused}");
+        assert!(themes().is_empty());
+
+        // One text asks for all of it, once, and the answer is already kept.
+        let reason = stop("検索を付けます。");
+        for part in ["has your answer", "no successful Q&A report", first, "pm.turn.record"] {
+            assert!(reason.contains(part), "`{part}` is missing: {reason}");
+        }
+
+        // One decision covers both messages: one theme, one request to follow.
+        let (code, saved) = record_turn(&mut env, work.clone()).unwrap();
+        assert_eq!((code, &saved["ok"]), (0, &json!(true)), "{saved}");
+        let recorded = &saved["recorded"];
+        assert!(recorded["instruction_id"].is_string(), "{saved}");
+        let number = recorded["themes"][0]["number"].as_u64().unwrap();
+        assert_eq!(recorded["themes"][1]["number"], number);
+        let created = env.client.call_log();
+        let created = created.iter().filter(|call| call.starts_with("create_issue"));
+        assert_eq!(created.count(), 1);
+        let messages: Vec<_> = themes()
+            .iter()
+            .map(|theme| theme["source"]["message_id"].clone())
+            .collect();
+        assert_eq!(messages, ["native-0", "native-1"]);
+        assert_eq!(pending(), (0, 1));
+        let report = gwt_core::user_instruction::load(&home.path().join("repo"))
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(
+            (report.original.as_str(), report.answer.as_str()),
+            (second, "検索を付けます。")
+        );
+        // It is over, and a second call has nothing to write.
+        assert_eq!(stop("検索を付けます。"), "");
+        let (code, saved) = record_turn(&mut env, work.clone()).unwrap();
+        assert_eq!((code, &saved["recorded"]), (0, &json!({})), "{saved}");
+
+        // A question leaves no work, also where a notice of gwt came behind it.
+        submit("状況は？");
+        submit(notice);
+        assert!(stop("動いています。").contains("状況は？"));
+        let question = json!({"kind":"question","actions":["No action"],
+            "theme":{"decision":"none","reason":"A status question"},
+            "status":{"items":[{"kind":"working","text":"Search",
+                "started_at":"2027-01-02T00:00:00Z"}],"next_trigger":"The PR"}});
+        let (code, saved) = record_turn(&mut env, question).unwrap();
+        assert_eq!(code, 0, "{saved}");
+        assert_eq!(saved["recorded"]["status"], "saved", "{saved}");
+        assert!(saved["recorded"]["report_id"].is_string(), "{saved}");
+        assert_eq!(pending(), (0, 1));
+
+        // Two things in one turn: one decision for each, in their order. What
+        // is missing is named, and the same call again writes only that.
+        submit("名前を変えて");
+        submit("これは直さないで");
+        stop("変えます。");
+        let mut renames = work.clone();
+        renames["theme"]["title"] = json!("Rename");
+        let declined = json!({"kind":"one_off","actions":["No action"],
+            "theme":{"decision":"declined","reason":"They said so"}});
+        let refused = record_turn(&mut env, json!({ "messages": [renames] })).unwrap_err();
+        assert!(refused.contains("名前を変えて"), "{refused}");
+        let (code, saved) =
+            record_turn(&mut env, json!({ "messages": [renames, declined] })).unwrap();
+        assert_eq!(code, 1, "{saved}");
+        assert_eq!(saved["left"][0]["part"], "request", "{saved}");
+        assert_eq!(pending(), (1, 2));
+        let mut declined = declined;
+        declined["request"] = json!({"non_task":"They said so"});
+        let before = themes().len();
+        let (code, saved) =
+            record_turn(&mut env, json!({ "messages": [renames, declined] })).unwrap();
+        assert_eq!(code, 0, "{saved}");
+        assert_eq!((pending(), themes().len()), ((0, 2), before));
+
+        // No message waits: a prompt of gwt is no message of the user.
+        submit(notice);
+        stop("");
+        let refused = record_turn(&mut env, work).unwrap_err();
+        assert!(refused.contains("no message of the user waits"), "{refused}");
     }
 
     /// issue-completion-settlement AC-010: the PM alone never completes a
@@ -2392,6 +2880,10 @@ mod tests {
         let delta = format!("[gwt] Monitor activity while the PM was idle (new needs_human). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).{suffix}");
         let idle = "[gwt] Agent idle: 修正担当 (#3932) | [gwt] Agent idle: 次の担当 (#5349). Reconcile pane.list and issue.monitor.status; steer the idle agents.";
         let escalations = " UNRESOLVED BLOCKED ESCALATIONS (1) — decide fresh launch / spec ruling / tool fix for each, then post the resolution with params.resolves: #2338 params.resolves:[\"blocked-entry\"] 依頼: fresh launch を手配してほしい";
+        let left = format!(
+            "[gwt] Agent idle: 修正担当 (#3932) still waits after 10 min, reminder 1 of 3{}",
+            crate::pm_registry::PM_AGENT_LEFT_WAKE_SUFFIX
+        );
         let long_idle = format!("[gwt] Agent idle: {}. Reconcile pane.list and issue.monitor.status; steer the idle agents.", "担当".repeat(120));
         let mut truncated_idle = format!("{long_idle}{escalations}");
         // Match the physical idle-delivery cap, including a partially delivered escalation tail.
@@ -2407,6 +2899,8 @@ mod tests {
             format!("{tick}{escalations} quoted: UNRESOLVED BLOCKED ESCALATIONS (1)\r"),
             format!("{idle}\r"),
             format!("{idle}{escalations}\r"),
+            format!("{left}\r"),
+            format!("{left}{escalations}\r"),
             format!(
                 "{}{escalations}\r",
                 idle.replace("修正担当", "UNRESOLVED BLOCKED ESCALATIONS (1) 修正担当")

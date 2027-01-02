@@ -10,9 +10,13 @@ const SHARED: Record<string, string> = {
   "say.js": "web/say.js",
   "words-ja.js": "web/words/ja.js",
   "vendor/tokens.css": "web/styles/tokens.css",
+  "vendor/site.css": "web/styles/site.css",
+  "vendor/site-motions.css": "web/styles/site-motions.css",
   "vendor/xterm.css": "web/vendor/xterm/xterm.css",
   "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
   "composer-files.js": "web/composer-files.js",
+  "outbox.js": "web/outbox.js",
+  "markdown-tree.js": "web-react/src/hosts/markdown-tree.js",
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
   "terminal-input-commit.js": "web/terminal-input-commit.js",
@@ -53,6 +57,25 @@ const VIEW = {
   ],
 };
 
+/// Two questions that let gwt act: one press for what can be undone, and one
+/// more for what cannot.
+const DECIDE = [
+  { label: "Approve", effect: "run it once", recommended: false },
+  { label: "Decline", effect: "do not run it", recommended: false },
+];
+const ACTS = [
+  {
+    id: "update", question: "Allow the PM to download the update?", why: "gwt downloads gwt 9.190.0 and does not install it yet.\n\nWhere: gwt on this computer\n\nYou asked for the newest version.", issue: null,
+    at: "2026-12-26T08:55:00Z", later: false, exact: true, on_computer: false, options: DECIDE,
+    more: [{ label: "Exact request", text: 'update.download {"version":"9.190.0"}' }, { label: "Impact", text: "A download that is not installed can be thrown away." }],
+  },
+  {
+    id: "theme", question: "Allow the PM to delete the theme “A guide for new people”?", why: "gwt deletes theme #12 for good. Its tasks stay.\n\nWhere: this project\n\nNobody has worked on it since spring.", issue: null,
+    at: "2026-12-26T08:50:00Z", later: false, exact: true, on_computer: true, sure: "It can delete something, and gwt cannot bring that back.", options: DECIDE,
+    more: [{ label: "Exact request", text: 'pm.theme.delete {"number":12}' }],
+  },
+];
+
 /// The browser of the tests has a mouse, and the page then takes it for a
 /// computer. Here it is a phone, unless a test says otherwise.
 async function serve(page: Page, script = "", atDesk = false) {
@@ -64,6 +87,8 @@ async function serve(page: Page, script = "", atDesk = false) {
   await page.route(`${ORIGIN}/**`, async route => {
     const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
     const file = path.join(CRATE, SHARED[name] ?? `web-mobile/${name}`);
+    // Where the style sheet lies on the computer. The build puts it beside it.
+    if (name === "site/people.png") return route.fulfill({ contentType: "image/png", body: await readFile(path.join(CRATE, "web/site/people.png")) });
     const body = await readFile(file, "utf8").catch(() => null);
     if (body === null) return route.fulfill({ status: 404 });
     return route.fulfill({
@@ -157,9 +182,10 @@ async function serveKnown(page: Page, atDesk = false) {
         const phone = (window.phone ??= { sent: [], connects: 0, without: null });
         phone.connects += 1;
         if (phone.connect === "wait") return new Promise(() => {});
-        if (phone.connect === "ended") throw new LinkFailure("ended");
+        if (["ended", "computer"].includes(phone.connect)) throw new LinkFailure(phone.connect);
         const channel = { readyState: "open", send: text => phone.sent.push(JSON.parse(text)), close() {} };
         const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() {} });
+        phone.peer = peer;
         phone.turn = state => {
           peer.connectionState = state;
           peer.dispatchEvent(new Event("connectionstatechange"));
@@ -376,6 +402,78 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   await expect(rowsText).toHaveCount(0);
 });
 
+// mobile-remote-access FR-062, AC-067
+test("a connection that died without a word is noticed and made anew by itself", async ({ page }) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  const asked = await page.evaluate(() => (window as any).phone.sent.filter(({ type }: any) => /^terminal_watch$|^project_open$/.test(type)));
+  expect(asked[0].type, "only what is on the screen is sent, from the start").toBe("terminal_watch");
+  expect(asked.filter(({ type }: any) => type === "terminal_watch").at(-1)).toEqual({ type: "terminal_watch", window: "w1" });
+
+  // The browser goes on saying "connected", and not one byte arrives.
+  await page.evaluate(() => {
+    const still = new Map([["pair", { id: "pair", type: "candidate-pair", bytesReceived: 5 }]]);
+    (window as any).phone.peer.getStats = async () => still;
+  });
+  await expect(page.getByText("Reconnecting. This may be old.")).toBeVisible({ timeout: 12_000 });
+  await expect.poll(() => page.evaluate(() => (window as any).phone.connects), { timeout: 12_000 }).toBe(2);
+  await expect(page.getByText("Reconnecting. This may be old.")).toBeHidden();
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+});
+
+// mobile-remote-access FR-064, AC-069
+test("an update of gwt is no fault, and nobody has to press anything", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.clock.install();
+  await page.goto(`${ORIGIN}/`);
+  const rowsText = page.locator(".xterm-rows");
+  const connects = () => page.evaluate(() => (window as any).phone.connects);
+  await expect(rowsText).toContainText("ready for you");
+  await page.evaluate(() => (window as any).phone.receive({ type: "updating", on: true }));
+  const updating = page.getByText("gwt is updating on the computer. This page connects again by itself.");
+  await expect(updating).toBeVisible();
+  const shot = info.outputPath("phone-updating-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-updating-390", { path: shot, contentType: "image/png" });
+  // Every key under the terminal is seen whole, also on the smallest phone.
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 780 });
+    const cut = await page.locator(".keys button").evaluateAll(keys => keys.filter(key => {
+      const box = key.getBoundingClientRect(), row = key.parentElement!.getBoundingClientRect();
+      return box.left < row.left - 0.5 || box.right > row.right + 0.5 || key.scrollWidth > key.clientWidth;
+    }).map(key => key.textContent));
+    expect(cut, `at ${width} px`).toEqual([]);
+  }
+
+  await page.evaluate(() => {
+    (window as any).phone.connect = "computer";
+    (window as any).phone.turn("failed");
+  });
+  await page.clock.runFor(60_000);
+  await expect.poll(connects, "it goes on asking").toBeGreaterThan(5);
+  await expect(updating).toBeVisible();
+  await expect(rowsText, "the last screen can be read meanwhile").toContainText("ready for you");
+  await expect(page.getByRole("heading", { name: /Connecting|did not answer/ })).toHaveCount(0);
+  await page.evaluate(() => { (window as any).phone.connect = null; });
+  await page.clock.runFor(6_000);
+  await expect(updating).toBeHidden();
+  await expect(rowsText).toContainText("ready for you");
+
+  // One that ends without a word is asked again by itself, too.
+  await page.evaluate(() => {
+    (window as any).phone.connect = "computer";
+    (window as any).phone.turn("failed");
+  });
+  await page.clock.runFor(30_000);
+  await expect(page.getByRole("heading", { name: /did not answer/ })).toBeVisible();
+  await page.evaluate(() => { (window as any).phone.connect = null; });
+  await page.clock.runFor(61_000);
+  await expect(rowsText).toContainText("ready for you");
+});
+
 // mobile-remote-access FR-042, AC-042
 test("a connection that breaks again and again is made anew less and less often", async ({ page }, info) => {
   await serveKnown(page);
@@ -536,9 +634,10 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
     const upload = ({ name, size }: File) => new Promise(resolve => name === "shot.png" && resolve({ upload_id: "u1", filename: name, size }));
     const screen = new ProjectScreen(element, { ask, upload, kept: keptWords(), now: () => new Date("2026-12-26T09:00:00Z") });
     document.getElementById("page")!.replaceChildren(screen.node);
+    screen.follows(true);
     screen.receive(view);
     screen.offer([{ id: "specs", name: "Specs" }], true);
-    Object.assign(window, { asked });
+    Object.assign(window, { asked, project: screen });
   }, VIEW);
 
   const tabs = page.getByRole("navigation", { name: "Screens" });
@@ -559,6 +658,15 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
 
   await expect(page.getByText("The PM has reached its usage limit until")).toBeVisible();
   await shoot("pm");
+  // pm-conversation-home FR-020, AC-075
+  const wrote = { id: "5", pm: false, text: "Pictures cannot be pasted here.", at: "2026-12-26T08:58:00Z", sent: "read" };
+  const atWork = { ...VIEW, pm: { state: "ready" }, working: true, messages: [...VIEW.messages, wrote] };
+  await page.evaluate(view => (window as any).project.receive(view), atWork);
+  const sign = page.getByText("It read your message and is at work.");
+  await sign.scrollIntoViewIfNeeded();
+  await expect(sign).toBeInViewport({ ratio: 1 });
+  await shoot("pm-at-work");
+  await page.evaluate(view => (window as any).project.receive(view), VIEW);
   // mobile-remote-access FR-054, AC-059
   await expect(page.getByRole("button", { name: "Attach photos or files" })).toBeInViewport({ ratio: 1 });
   const long = "A recording of the whole screen with a name that is much longer than a phone is wide.mov";
@@ -580,6 +688,31 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await page.getByRole("button", { name: "Settings" }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { asked: object[] }).asked)).toEqual([{ ask: "choose", question: "name", option: 0 }]);
 
+  // mobile-remote-access FR-065, AC-070
+  await page.evaluate(view => (window as any).project.receive(view), { ...VIEW, questions: ACTS });
+  await expect(page.getByText("gwt 9.190.0")).toBeVisible();
+  await shoot("acts");
+  const risky = page.locator("article", { hasText: "theme #12" });
+  await risky.getByText("Details").click();
+  await shoot("acts-details");
+  // A list that just changed takes no press for a moment, as the finger may
+  // have been on its way to what stood there before.
+  await page.waitForTimeout(800);
+  await risky.getByRole("button", { name: /^Approve/ }).click();
+  const twice = page.getByRole("group", { name: "Are you sure?" });
+  await expect(twice).toContainText("gwt cannot bring that back");
+  await shoot("acts-sure");
+  await page.waitForTimeout(800);
+  await twice.getByRole("button", { name: "Cancel" }).click();
+  await expect(twice).toBeHidden();
+  const choices = () => page.evaluate(() => (window as unknown as { asked: object[] }).asked.slice(1));
+  expect(await choices()).toEqual([]);
+  await page.waitForTimeout(800);
+  await risky.getByRole("button", { name: /^Approve/ }).click();
+  await page.waitForTimeout(800);
+  await twice.getByRole("button", { name: "Approve" }).click();
+  await expect.poll(choices).toEqual([{ ask: "choose", question: "theme", option: 0, sure: true }]);
+
   await tabs.getByRole("button", { name: "Tasks" }).click();
   await expect(page.locator(".pane > .tasks > li > .task")).toHaveCount(2);
   await expect(page.getByText("Problem · #398")).toBeHidden();
@@ -587,6 +720,212 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await page.getByText("Not running: 3").click();
   await expect(page.getByText("Problem · #398")).toBeVisible();
   await shoot("tasks-all");
+});
+
+// mobile-remote-access FR-054, AC-089
+test("a picture pasted while the computer is away can be taken out again", async ({ page }) => {
+  await serveKnown(page);
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  await page.evaluate(view => {
+    const { receive } = (window as any).phone;
+    receive({ kind: "computer", name: "Mac", os: "macos", screens: [], pm_files: true, pm_once: true });
+    receive({ kind: "mobile_project", ...view, pm: { state: "ready" } });
+  }, VIEW);
+  await page.getByRole("navigation", { name: "Screens" }).getByRole("button", { name: "PM", exact: true }).click();
+  await page.evaluate(() => (window as any).phone.turn("disconnected"));
+  await page.getByRole("textbox", { name: "Message to the PM" }).evaluate(field => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(["away"], "image.png", { type: "image/png" }));
+    field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  const waiting = page.getByRole("list", { name: "Files to send" });
+  await expect(waiting.getByRole("listitem")).toHaveCount(1);
+  await waiting.getByRole("button", { name: "Remove image.png" }).click();
+  await expect(waiting).toBeHidden();
+});
+
+// mobile-remote-access FR-054, AC-089: from the paste to what the computer gets.
+// The browser makes the paste here, not a finger on a real phone.
+test("a pasted picture reaches the computer once, after Send and over a new connection", async ({ page }, info) => {
+  const problems: string[] = [];
+  page.on("console", message => message.type() === "error" && problems.push(message.text()));
+  page.on("pageerror", error => problems.push(String(error)));
+  await serve(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  await page.evaluate(async view => {
+    document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    const [project, files] = ["/project.js", "/uploads.js"];
+    const { Asks, ProjectScreen, keptWords } = await import(project);
+    const { Uploads } = await import(files);
+    const element = (name: string, props = {}, ...children: Node[]) => {
+      const node = Object.assign(document.createElement(name), props);
+      node.append(...children);
+      return node;
+    };
+    const uploads = new Uploads();
+    // The computer: what it was asked, and what it keeps of whole files.
+    const computer = { told: [] as object[], kept: {} as Record<string, string>, writes: true };
+    let asks: any, now: any = null;
+    const connect = (takesFiles = true) => {
+      let open: any = null;
+      const send = (frame: any) => {
+        if (now !== send) return;
+        if (frame.type === "project_ask") {
+          computer.told.push(frame.ask);
+          setTimeout(() => asks.receive({ id: frame.id, error: null }));
+        } else if (frame.type === "screen_upload") open = { ...frame, data: "" };
+        else if (!frame.data_base64) open = null;
+        else {
+          open.data += atob(frame.data_base64);
+          if (!computer.writes) return;
+          const { id, name, size, data } = open;
+          setTimeout(() => {
+            uploads.receive({ id, written: data.length });
+            if (data.length < size) return;
+            computer.kept[`${name}-${id}`] = data;
+            uploads.receive({ id, upload_id: `${name}-${id}` });
+          });
+        }
+      };
+      now = send;
+      asks = new Asks(send);
+      uploads.follows(send);
+      screen.follows(true);
+      screen.offer([{ id: "specs", name: "Specs" }], takesFiles, true);
+      uploads.takes(takesFiles);
+      // It says what it got before, as the phone asks for nothing twice.
+      const got = computer.told.map(({ name, text }: any) => ({ id: name, name, pm: false, text, at: "2026-12-26T08:55:00Z", sent: "read" }));
+      screen.receive({ ...view, messages: [...view.messages, ...got] });
+    };
+    const lose = () => {
+      const lost = now;
+      now = null;
+      screen.follows(false);
+      asks.end();
+      uploads.ended(lost);
+    };
+    const screen = new ProjectScreen(element, { ask: (ask: object) => asks.ask(ask), upload: (file: File, signal: AbortSignal) => uploads.forMessage(file, signal), kept: keptWords() });
+    document.getElementById("page")!.replaceChildren(screen.node);
+    connect();
+    Object.assign(window, { computer, connect, lose });
+  }, { ...VIEW, pm: { state: "ready" } });
+
+  const message = page.getByRole("textbox", { name: "Message to the PM" });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const waiting = page.getByRole("list", { name: "Files to send" });
+  const paste = (content: string) => message.evaluate((field, content) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([content], "image.png", { type: "image/png" }));
+    // The same picture is in both lists, as in Safari.
+    if (clipboardData.files.length !== 1 || clipboardData.items.length !== 1) throw new Error("not in both lists");
+    field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, content);
+  const computer = () => page.evaluate(() => (window as any).computer);
+
+  await message.fill("Look at this");
+  await page.evaluate(() => ((window as any).computer.writes = false));
+  await paste("first");
+  await paste("second");
+  await expect(waiting.getByRole("listitem")).toHaveCount(2);
+  await expect(send).toBeDisabled();
+  await expect(message).toHaveValue("Look at this");
+  const shot = info.outputPath("phone-pm-pasted-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-pm-pasted-390", { path: shot, contentType: "image/png" });
+  await waiting.getByRole("button", { name: "Remove image.png" }).first().click();
+  await expect(waiting.getByRole("listitem")).toHaveCount(1);
+
+  await page.evaluate(() => (window as any).lose());
+  await expect(send).toBeDisabled();
+  await page.evaluate(() => {
+    (window as any).computer.writes = true;
+    (window as any).connect();
+  });
+  await expect(send).toBeEnabled();
+  expect((await computer()).told).toEqual([]);
+  await send.click();
+  await expect(waiting).toBeHidden();
+  const first = await computer();
+  expect(first.told).toMatchObject([{ ask: "tell", text: "Look at this", files: [{ filename: "image.png", size: 6 }] }]);
+  expect(Object.values(first.kept)).toEqual(["second"]);
+  expect(Object.keys(first.kept)).toEqual([first.told[0].files[0].upload_id]);
+
+  await paste("alone");
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect.poll(async () => (await computer()).told.length).toBe(2);
+  const second = await computer();
+  expect(second.told[1]).toMatchObject({ ask: "tell", text: "", files: [{ size: 5 }] });
+  expect(second.kept[second.told[1].files[0].upload_id]).toBe("alone");
+
+  await page.evaluate(() => {
+    (window as any).lose();
+    (window as any).connect(false);
+  });
+  await message.fill("Words stay");
+  await paste("unwanted");
+  await expect(waiting).toContainText("need a newer gwt on your computer");
+  await expect(send, "the words do not go alone").toBeDisabled();
+  const old = info.outputPath("phone-pm-not-pasted-390.png");
+  await page.screenshot({ path: old });
+  await info.attach("phone-pm-not-pasted-390", { path: old, contentType: "image/png" });
+  const reason = waiting.getByText("need a newer gwt");
+  expect(await reason.evaluate(node => node.scrollWidth - node.clientWidth), "all of the reason can be read").toBeLessThanOrEqual(0);
+  await waiting.getByRole("button", { name: "Remove image.png" }).click();
+  await expect(send).toBeEnabled();
+  await expect(message).toHaveValue("Words stay");
+  expect((await computer()).told).toHaveLength(2);
+
+  // One that the browser names and does not hand over, then chosen with "+".
+  await page.evaluate(() => {
+    (window as any).lose();
+    (window as any).connect();
+  });
+  await message.evaluate(field => {
+    const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true });
+    const clipboardData = { files: [], types: ["Files"], items: [{ kind: "file", type: "image/png", getAsFile: () => null }], getData: () => "" };
+    Object.defineProperty(event, "clipboardData", { value: clipboardData });
+    field.dispatchEvent(event);
+  });
+  await expect(waiting).toContainText("could not read it. Use + to choose it instead.");
+  await expect(send).toBeDisabled();
+  await message.press("ControlOrMeta+Enter");
+  await expect(message).toHaveValue("Words stay");
+  expect((await computer()).told, "the words do not go alone").toHaveLength(2);
+  const unread = info.outputPath("phone-pm-unread-390.png");
+  await page.screenshot({ path: unread });
+  await info.attach("phone-pm-unread-390", { path: unread, contentType: "image/png" });
+  await waiting.getByRole("button", { name: "Remove Pasted file" }).click();
+  // More than one message takes, with so many there that the list scrolls.
+  const pasteMany = (count: number) => message.evaluate((field, count) => {
+    const clipboardData = new DataTransfer();
+    for (let at = 0; at < count; at += 1) clipboardData.items.add(new File(["many"], `${at}.png`, { type: "image/png" }));
+    field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, count);
+  await pasteMany(10);
+  await expect(send).toBeEnabled();
+  await waiting.evaluate(list => (list.scrollTop = list.scrollHeight));
+  await pasteMany(7);
+  await expect(waiting.getByText("Add up to 16 files to one message.")).toBeInViewport({ ratio: 1 });
+  const row = waiting.getByRole("listitem").first();
+  expect(await row.evaluate(node => node.scrollHeight - node.clientHeight), "no word of the reason is cut").toBeLessThanOrEqual(0);
+  await expect(send).toBeDisabled();
+  const tooMany = info.outputPath("phone-pm-too-many-390.png");
+  await page.screenshot({ path: tooMany });
+  await info.attach("phone-pm-too-many-390", { path: tooMany, contentType: "image/png" });
+  await waiting.getByRole("button", { name: "Remove 7 files" }).click();
+  await expect(send).toBeEnabled();
+  for (let left = 10; left; left -= 1) await waiting.getByRole("button").first().click();
+  await page.locator('input[type="file"]').setInputFiles({ name: "chosen.png", mimeType: "image/png", buffer: Buffer.from("chosen") });
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect.poll(async () => (await computer()).told.length).toBe(3);
+  const third = await computer();
+  expect(third.told[2]).toMatchObject({ ask: "tell", text: "Words stay", files: [{ filename: "chosen.png", size: 6 }] });
+  expect(third.kept[third.told[2].files[0].upload_id]).toBe("chosen");
+  expect(problems).toEqual([]);
 });
 
 // mobile-remote-access FR-043, AC-043

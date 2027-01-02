@@ -4,6 +4,7 @@ import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { focusWithoutScroll } from "../hosts/focus.js";
+import { PixelIcon } from "../components/Pixel.jsx";
 import { say, said } from "../../../web/say.js";
 
 // The "Report a gwt bug" sheet (SPEC bug-report-sheet). The host decides what can
@@ -63,19 +64,9 @@ const COPY = {
   reading: say`Reading the report…`,
 };
 
-const ICONS = {
-  sent: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM5.4 8.2l1.8 1.8 3.4-3.8",
-  sending: "M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3",
-  not_sent: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM8 5v3.6M8 10.9v.1",
-  kept: "M4 7.5h8V13H4zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2",
-  waiting: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM8 4.8V8l2.2 1.4",
-  uncertain: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM6.3 6.4a1.8 1.8 0 1 1 2.5 1.7c-.5.2-.8.5-.8 1M8 11.2v.1",
-  open: "M6 3.5 10.5 8 6 12.5",
-};
+const ICONS = { sent: "check", sending: "updates", not_sent: "alert", kept: "lock", waiting: "clock", uncertain: "unsure", open: "right" };
 
-function Icon({ name }) {
-  return <svg className="bug-report__icon" viewBox="0 0 16 16" aria-hidden="true"><path d={ICONS[name]} /></svg>;
-}
+const Icon = ({ name }) => <PixelIcon name={ICONS[name]} className="bug-report__icon" />;
 
 // The whole Issue, character for character: its title, then its body.
 function ExactText({ text }) {

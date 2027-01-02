@@ -190,9 +190,9 @@ function BranchRow({ branch, view, actions, onView }) {
       </span>
       <span className="repo-screen__cell-action">
         {agent
-          ? <button type="button" data-repo-conversation onClick={() => actions.openConversation(agent.window_id)}>{copy.conversation}</button>
+          ? <button type="button" className="plank" data-repo-conversation onClick={() => actions.openConversation(agent.window_id)}>{copy.conversation}</button>
           : branch.pm ? null
-            : <button type="button" data-repo-start onClick={() => actions.start(branch.name)}>{branch.shared ? copy.start : copy.resume}</button>}
+            : <button type="button" className="plank" data-repo-start onClick={() => actions.start(branch.name)}>{branch.shared ? copy.start : copy.resume}</button>}
       </span>
     </li>
   );
@@ -238,7 +238,7 @@ function GithubRow({ branch, actions }) {
           : null}
       </span>
       <span className="repo-screen__cell-action">
-        <button type="button" data-repo-start onClick={() => actions.start(branch.name)}>{copy.start}</button>
+        <button type="button" className="plank" data-repo-start onClick={() => actions.start(branch.name)}>{copy.start}</button>
       </span>
     </li>
   );
@@ -258,7 +258,7 @@ function OnGithub({ view, actions }) {
           <p className="repo-screen__lead">{copy.lead} {checkedAt ? copy.checked(shortTime(checkedAt)) : copy.unknown}</p>
         </div>
         <div className="repo-screen__buttons">
-          <button type="button" data-repo-check-github disabled={checking} onClick={actions.checkGithub}>{checking ? copy.checking : copy.check}</button>
+          <button type="button" className="plank" data-repo-check-github disabled={checking} onClick={actions.checkGithub}>{checking ? copy.checking : copy.check}</button>
         </div>
       </div>
       {error ? <p className="repo-screen__error" role="alert">{error}</p> : null}
@@ -318,7 +318,7 @@ function Worktrees({ view, side, actions, onView }) {
           <p className="repo-screen__lead">{copy.lead}</p>
         </div>
         <div className="repo-screen__buttons">
-          {merged && !view.selected.length ? <button type="button" data-repo-select-merged onClick={actions.selectMerged}>{copy.selectMerged(merged)}</button> : null}
+          {merged && !view.selected.length ? <button type="button" className="plank" data-repo-select-merged onClick={actions.selectMerged}>{copy.selectMerged(merged)}</button> : null}
         </div>
       </div>
       {rows.length ? (
@@ -361,7 +361,7 @@ function SavedWork({ view, actions }) {
                 </details>
               </span>
               <span className="repo-screen__cell-action repo-screen__saved-action">
-                <button type="button" data-repo-restore title={entry.restore} aria-label={copy.copyOf(entry.branch, shortTime(entry.saved_at))} onClick={() => actions.copyRestore(entry)}>{copy.copy}</button>
+                <button type="button" className="plank" data-repo-restore title={entry.restore} aria-label={copy.copyOf(entry.branch, shortTime(entry.saved_at))} onClick={() => actions.copyRestore(entry)}>{copy.copy}</button>
                 <span className="repo-screen__faint" role="status">{answered ? (answered.copied ? copy.copied : copy.notCopied) : ""}</span>
               </span>
               {answered && !answered.copied ? <code className="repo-screen__mono repo-screen__saved-command">{entry.restore}</code> : null}
@@ -385,8 +385,8 @@ function Picked({ view, actions }) {
       {count || view.checkError ? (
         <div className="repo-screen__picked" data-repo-picked>
           <span className="repo-screen__picked-count">{copy.picked(count)}</span>
-          <button type="button" disabled={!count || Boolean(view.checking)} onClick={actions.clearSelection}>{copy.clear}</button>
-          <button type="button" className="repo-screen__primary" data-repo-clean-up disabled={!count || view.loading}
+          <button type="button" className="plank" disabled={!count || Boolean(view.checking)} onClick={actions.clearSelection}>{copy.clear}</button>
+          <button type="button" className="plank repo-screen__primary" data-repo-clean-up disabled={!count || view.loading}
             aria-disabled={Boolean(view.checking) || undefined} onClick={() => { if (!view.checking) actions.check(); }}>
             {view.checking ? copy.checking(view.checking) : copy.cleanUp(count)}
           </button>
@@ -427,8 +427,8 @@ function AutoCleanup({ view, actions }) {
           <strong>{copy.confirmTitle}</strong>
           <p>{copy.confirm}</p>
           <div className="repo-screen__buttons">
-            <button type="button" onClick={actions.cancelAuto}>{copy.cancel}</button>
-            <button type="button" className="repo-screen__primary" onClick={actions.confirmAuto}>{copy.confirmYes}</button>
+            <button type="button" className="plank" onClick={actions.cancelAuto}>{copy.cancel}</button>
+            <button type="button" className="plank repo-screen__primary" onClick={actions.confirmAuto}>{copy.confirmYes}</button>
           </div>
         </div>
       ) : null}
@@ -513,7 +513,7 @@ function Content({ files, actions }) {
         <span className="repo-screen__mono repo-screen__name">{files.path}</span>
         {lines === null ? null : <span className="repo-screen__faint">{copy.lines(lines)}</span>}
         <span className="repo-screen__faint" role="status">{files.copied || ""}</span>
-        <button type="button" onClick={() => actions.copyPath(files.path)}>{copy.copy}</button>
+        <button type="button" className="plank" onClick={() => actions.copyPath(files.path)}>{copy.copy}</button>
       </div>
       {body}
     </>
@@ -583,7 +583,7 @@ export function RepositoryScreen({ store, side, actions }) {
           <p className="repo-screen__lead">{COPY.lead}</p>
           {view.view ? <p className="repo-screen__lead repo-screen__mono">{view.view.path}</p> : null}
         </div>
-        <button type="button" data-repo-refresh disabled={view.loading} onClick={actions.reload}>{view.error ? COPY.retry : COPY.refresh}</button>
+        <button type="button" className="plank" data-repo-refresh disabled={view.loading} onClick={actions.reload}>{view.error ? COPY.retry : COPY.refresh}</button>
       </header>
       <p className="repo-screen__status" role="status">{view.loading ? COPY.loading : ""}</p>
       {view.error ? <p className="repo-screen__error" role="alert">{view.error}</p> : null}

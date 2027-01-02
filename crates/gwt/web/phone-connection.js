@@ -66,7 +66,7 @@ export function createPhoneConnection({ window, project }) {
     timer = window.setTimeout(() => act({ action: "status" }), soon ? WAITING_MS : ON_MS);
   }
 
-  const moving = () => MOVING.has(model.read().view?.pairing.stage);
+  const moving = () => MOVING.has(model.read().view?.pairing.stage) || !!model.read().view?.resuming?.again;
 
   const actions = Object.freeze({
     turnOn: () => act({ action: "enable" }),

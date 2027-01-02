@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
-import { Asks, ProjectScreen, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
+import { Asks, ProjectScreen, justMoved, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
+import { UNREAD } from "../uploads.js";
 
 const NOW = new Date(2026, 11, 26, 18, 0);
 const at = (hour, day = 26) => new Date(2026, 11, day, hour, 5).toISOString();
@@ -50,6 +51,7 @@ function open(options = {}) {
     ...options,
   });
   document.body.append(screen.node);
+  screen.follows(true);
   screen.receive(options.view ?? view());
   const press = (label, inside = screen.node) =>
     [...inside.querySelectorAll("button")].find(button => button.textContent.startsWith(label)).onclick();
@@ -69,22 +71,442 @@ test("the talk is drawn as text, and the count says what waits", () => {
   assert.equal(screen.tabs[1].count.hidden, true, "a question put off does not call");
 });
 
-test("a message stays until the computer took it, and is never sent twice by itself", async () => {
-  const { screen, asked, settle } = open();
-  screen.message.value = "Go on";
+// task-site FR-023
+test("the PM shows its face where it begins to speak, and waves once", () => {
+  const now = NOW.toISOString(), pm = (id, more) => ({ id, pm: true, text: id, at: now, ...more });
+  const talk = view({ questions: [question()], messages: [pm("m1"), pm("m2"), { id: "m3", pm: false, text: "Yes", at: now }, pm("m4")] });
+  const { screen } = open({ view: talk });
+  const faces = () => [...screen.said.children].map(node => node.querySelector(".pm-face"));
+  assert.deepEqual(faces().map(Boolean), [true, false, false, true]);
+  assert.equal(faces()[0].getAttribute("aria-hidden"), "true");
+  assert.equal(faces()[3].firstChild.dataset.told, "waves");
+  screen.receive({ ...talk, messages: talk.messages.map(message => ({ ...message, about: "Task #7" })) });
+  assert.equal(faces()[3].firstChild.dataset.told, undefined, "it was drawn anew");
+  assert.ok(screen.node.querySelector(".card .pm-face"), "the one who asks is the PM");
+});
+
+/// What stands in the talk of the person's own: the words, what became of them
+/// and what can be done.
+const own = screen => [...screen.log.querySelectorAll(".mine")].map(node => ({
+  text: node.querySelector(".words").textContent.replace("You: ", ""),
+  sign: node.querySelector(".sign")?.textContent ?? null,
+  note: node.querySelector(".trouble .note")?.textContent ?? null,
+  ways: [...node.querySelectorAll(".trouble button")].map(button => button.textContent),
+}));
+const say = (screen, text) => {
+  screen.message.value = text;
   screen.tell();
-  screen.tell();
-  assert.deepEqual(asked.map(({ ask }) => ask), [{ ask: "tell", text: "Go on" }]);
-  asked[0].reject(new Error("closed"));
+};
+const quiet = { questions: [], messages: [] };
+const mine = (text, sent, name, change = {}) => ({ id: `sent:${name}`, pm: false, text, at: at(11), sent, name, ...change });
+
+// pm-conversation-home FR-072, AC-074
+test("a message stands in the talk at once, and says what became of it", async () => {
+  const { screen, asked, settle } = open({ view: view(quiet) });
+  screen.offer([], true, true);
+  say(screen, "Go on");
+  assert.equal(screen.message.value, "", "the next one can be written");
+  assert.deepEqual(own(screen), [{ text: "Go on", sign: "Sending", note: null, ways: [] }]);
+  const { ask: { name, ...ask } } = asked[0];
+  assert.deepEqual(ask, { ask: "tell", text: "Go on" });
+  // The computer's list has it before its answer came, and it is drawn once.
+  screen.receive(view({ ...quiet, messages: [mine("Go on", "sending", name)] }));
+  assert.deepEqual(own(screen).map(({ sign }) => sign), ["Sending"]);
+  asked[0].resolve();
   await settle();
-  assert.equal(screen.message.value, "Go on");
-  assert.match(screen.problem.textContent, /Check before you send it again/);
+  assert.deepEqual(own(screen).map(({ sign }) => sign), ["Arrived at your computer"]);
+  screen.receive(view({ ...quiet, messages: [mine("Go on", "arrived", name)] }));
+  assert.deepEqual(own(screen).map(({ sign }) => sign), ["Arrived at your computer"]);
+  assert.equal(screen.kept.outbox.items.length, 0, "the computer keeps it now");
+  screen.receive(view({ ...quiet, messages: [mine("Go on", "read", name, { id: "m1" })] }));
+  assert.deepEqual(own(screen).map(({ sign }) => sign), ["Read"]);
+});
+
+test("a page that is open over plain http can send too", t => {
+  const { randomUUID } = crypto;
+  crypto.randomUUID = undefined;
+  t.after(() => { crypto.randomUUID = randomUUID; });
+  const { screen, asked } = open({ view: view(quiet) });
+  screen.offer([], true, true);
+  say(screen, "Go on");
+  assert.match(asked[0].ask.name, /^[0-9a-f]{32}$/);
+});
+
+test("nothing old stays when the computer says nothing new", () => {
+  const { screen } = open();
+  screen.forget();
+  assert.equal(screen.view, null);
+  assert.equal(screen.nav.hidden, true);
+  assert.equal(screen.node.dataset.screen, "terminal");
+});
+
+test("several messages go one after the other, and each stays", async () => {
+  const { screen, asked, settle } = open({ view: view(quiet) });
+  screen.offer([], true, true);
+  for (const text of ["One", "Two", "Three"]) say(screen, text);
+  assert.deepEqual(own(screen).map(({ text }) => text), ["One", "Two", "Three"]);
   assert.equal(asked.length, 1);
-  screen.tell();
+  asked[0].resolve();
+  await settle();
+  asked[1].reject(Object.assign(new Error("The PM is away."), { refused: true }));
+  await settle();
+  assert.deepEqual(asked.map(({ ask }) => ask.text), ["One", "Two", "Three"], "one that did not go holds nothing up");
+  assert.deepEqual(own(screen)[1], { text: "Two", sign: null, note: "Not sent. The PM is away.", ways: ["Send again", "Edit", "Dismiss"] });
+});
+
+test("one that did not go is sent again under its name, or changed", async () => {
+  const { screen, asked, press, settle } = open({ view: view(quiet) });
+  screen.offer([], true, true);
+  say(screen, "Go on");
+  asked[0].reject(Object.assign(new Error("The PM is away."), { refused: true }));
+  await settle();
+  press("Send again", screen.log);
+  assert.deepEqual(own(screen).map(({ sign }) => sign), ["Sending"]);
+  assert.deepEqual(asked[1].ask, asked[0].ask);
+  asked[1].reject(Object.assign(new Error("The PM is away."), { refused: true }));
+  await settle();
+  screen.message.value = screen.kept.message = "Also:";
+  press("Edit", screen.log);
+  assert.equal(screen.message.value, "Also:\nGo on");
+  assert.deepEqual(own(screen), []);
+});
+
+test("a connection that comes and goes brings a message to the PM once", async () => {
+  // What the computer has, by name, and whether its answer still comes through.
+  const has = new Map();
+  const { screen, asked, settle } = open({ view: view(quiet) });
+  screen.offer([], true, true);
+  const list = () => screen.receive(view({ ...quiet, messages: [...has].map(([name, text]) => mine(text, "arrived", name)) }));
+  const lose = async () => {
+    screen.follows(false);
+    asked.at(-1).reject(new Error("ended"));
+    await settle();
+  };
+  say(screen, "Go on");
+  // Nothing of it got there.
+  await lose();
+  assert.deepEqual(own(screen).map(({ sign }) => sign), ["Sending"], "it is not said to be lost at once");
+  screen.follows(true);
+  assert.equal(asked.length, 1, "the computer's list comes first");
+  list();
+  assert.equal(asked.length, 2);
+  assert.equal(asked[1].ask.name, asked[0].ask.name);
+  // It got there, and the answer was lost.
+  has.set(asked[1].ask.name, "Go on");
+  await lose();
+  screen.follows(true);
+  list();
+  assert.equal(asked.length, 2, "it is there, so it is not sent again");
+  assert.deepEqual(own(screen).map(({ text, sign }) => [text, sign]), [["Go on", "Arrived at your computer"]]);
+});
+
+test("without a word of the computer for a while the person decides", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await null; };
+  const { screen, asked } = open({ view: view(quiet) });
+  screen.offer([], true, true);
+  say(screen, "One");
+  say(screen, "Two");
+  screen.follows(false);
+  asked[0].reject(new Error("ended"));
+  await settle();
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(own(screen).map(({ note, ways }) => [note, ways]), [
+    ["Not confirmed.", ["Send again", "Dismiss"]],
+    ["Not sent. The connection was lost.", ["Send again", "Edit", "Dismiss"]],
+  ]);
+  // The first one had arrived after all, and the other waits for the person.
+  screen.follows(true);
+  screen.receive(view({ ...quiet, messages: [mine("One", "arrived", asked[0].ask.name)] }));
+  assert.equal(asked.length, 1);
+  assert.deepEqual(own(screen).map(({ text, sign }) => [text, sign]), [["One", "Arrived at your computer"], ["Two", null]]);
+});
+
+test("an earlier gwt gets nothing twice, and what it read is found by its words", async () => {
+  const before = { id: "m1", pm: false, text: "Go on", at: at(9) };
+  const { screen, asked, settle } = open({ view: view({ ...quiet, messages: [before] }) });
+  say(screen, "Go on");
+  assert.deepEqual(asked[0].ask, { ask: "tell", text: "Go on" });
+  screen.follows(false);
+  asked[0].reject(new Error("ended"));
+  await settle();
+  screen.follows(true);
+  screen.receive(view({ ...quiet, messages: [before] }));
+  assert.equal(asked.length, 1);
+  assert.match(own(screen)[1].note, /Check before you send it again/);
+  assert.deepEqual(own(screen)[1].ways, ["Edit", "Dismiss"]);
+  // The same words again, and the PM read both.
+  say(screen, "Go on");
   asked[1].resolve();
   await settle();
-  assert.equal(screen.message.value, "");
-  assert.equal(screen.problem.hidden, true);
+  screen.receive(view({ ...quiet, messages: [before, { ...before, id: "m2" }] }));
+  screen.receive(view({ ...quiet, messages: [before, { ...before, id: "m2" }, { ...before, id: "m3" }] }));
+  assert.deepEqual(own(screen).map(({ sign }) => sign), ["Read", "Read", "Read"]);
+});
+
+// mobile-remote-access FR-058
+test("gwt's own error is not shown, and goes once the message stands in the talk", async () => {
+  const PTY = "PTY I/O error: lock poisoned: another thread";
+  for (const once of [false, true]) {
+    const { screen, asked, press, settle } = open({ view: view(quiet) });
+    screen.offer([], true, once);
+    say(screen, "Go on");
+    asked[0].reject(Object.assign(new Error(PTY), { refused: true }));
+    await settle();
+    assert.equal(screen.problem.hidden, true, "nothing stays under the field");
+    assert.deepEqual(own(screen), [{ text: "Go on", sign: null, note: "Not confirmed. Look at the PM's terminal before you send it again.",
+      ways: once ? ["Send again", "Dismiss"] : ["Edit", "Dismiss"] }]);
+    screen.receive(view({ ...quiet, messages: [once ? mine("Go on", "read", asked[0].ask.name, { id: "m1" }) : { id: "m1", pm: false, text: "Go on", at: at(9) }] }));
+    assert.deepEqual(own(screen).map(({ sign, note }) => [sign, note]), [["Read", null]], "it got there");
+    say(screen, "And this");
+    asked[1].reject(Object.assign(new Error(PTY), { refused: true }));
+    await settle();
+    press("Dismiss", screen.log);
+    assert.equal(own(screen).length, 1);
+    assert.equal(asked.filter(({ ask }) => ask.ask === "forget").length, once ? 1 : 0, "an earlier gwt does not know that");
+  }
+});
+
+// agent-interruption-lifecycle FR-093
+test("words that wait in the PM's terminal go away with one press, and the message goes", async () => {
+  const HELD = "The PM's terminal holds words that were not sent.";
+  const typed = [], soon = [];
+  for (const why of [
+    "PTY I/O error: The agent's input line holds text that was not sent, so gwt sent nothing and waits. Send or clear the text in its terminal: Enter sends it, and Ctrl+U or Ctrl+C clears it.",
+    "PTY I/O error: The text that gwt typed is not in the agent's input line, so gwt did not press Enter. Look at its terminal.",
+  ]) {
+    const { screen, asked, press, settle } = open({ view: view({ ...quiet, pm_window: "pm" }), typeInto: (...keys) => typed.push(keys), soon: send => soon.push(send) });
+    screen.offer([], true, true);
+    say(screen, "Go on");
+    asked[0].reject(Object.assign(new Error(why), { refused: true }));
+    await settle();
+    assert.deepEqual(own(screen), [{ text: "Go on", sign: null, note: `Not sent. ${HELD}`, ways: ["Clear them and send", "Edit", "Dismiss"] }]);
+    assert.equal(typed.length, 0, "nothing goes away by itself");
+    press("Clear them", screen.log);
+    press("Clear them", screen.log);
+    // No key that sends, stops the PM's work or ends it.
+    assert.deepEqual(typed.splice(0), [["pm", "\x7f".repeat(1000)]]);
+    assert.equal(asked.length, 1, "the keys are there first");
+    assert.equal(soon.length, 1);
+    soon.pop()();
+    assert.deepEqual(asked[1].ask, asked[0].ask, "the same message, once");
+    asked[1].resolve();
+    await settle();
+    assert.deepEqual(own(screen).map(({ note }) => note), [null]);
+    // Another page of the person hears of it from the computer's list.
+    screen.receive(view({ ...quiet, pm_window: "pm", messages: [mine("From the PC", "refused", "n9", { why })] }));
+    const [other] = own(screen).filter(({ text }) => text === "From the PC");
+    assert.deepEqual([other.note, other.ways], [`Not sent. ${HELD}`, ["Clear them and send", "Dismiss"]]);
+    // The PM started again in the meantime.
+    screen.receive(view({ ...quiet, pm_window: "pm2", messages: [mine("From the PC", "refused", "n9", { why })] }));
+    press("Clear them", screen.log);
+    assert.equal(typed.splice(0)[0][0], "pm2");
+    soon.pop()();
+    assert.deepEqual(asked.map(({ ask }) => ask.ask), ["tell", "tell", "forget", "tell"]);
+    // The person is done with one before its turn came.
+    screen.receive(view({ ...quiet, pm_window: "pm2", messages: [mine("Another", "refused", "n10", { why })] }));
+    const row = [...screen.log.querySelectorAll(".mine")].find(node => node.textContent.includes("Another"));
+    press("Clear them", row);
+    typed.length = 0;
+    press("Dismiss", row);
+    soon.pop()();
+    assert.deepEqual(asked.slice(4).map(({ ask }) => ask.ask), ["forget"], "it is not sent any more");
+  }
+});
+
+// The PM read it although gwt said that it did not go.
+test("one that was refused and is read goes from what waits here", async () => {
+  const { screen, asked, settle } = open({ view: view(quiet) });
+  screen.offer([], true, true);
+  say(screen, "Go on");
+  asked[0].reject(Object.assign(new Error("The PM is away."), { refused: true }));
+  await settle();
+  screen.receive(view({ ...quiet, messages: [mine("Go on", "read", asked[0].ask.name, { id: "m1" })] }));
+  assert.deepEqual(own(screen), [{ text: "Go on", sign: "Read", note: null, ways: [] }]);
+});
+
+// mobile-remote-access FR-058: as a PM reports, from a gwt that sends words alone.
+test("a heading and a table with signs are drawn from plain words", () => {
+  const text = "- v9：未配布\n\n### 開発の進捗\n\n| 内容 | 状況 |\n|---|---|\n| 起動しない問題 | 🟢 検査合格・取り込み待ち |\n| 余計な発言を減らす改善 | 🔴 起動待ち |\n| 使用量の表示 | ⚪ 未着手 |\n\n**次は**、候補版。";
+  const { screen } = open({ view: view({ ...quiet, messages: [{ id: "m1", pm: true, text, at: at(9) }] }) });
+  const words = screen.said.querySelector(".words");
+  assert.equal([1, 2, 3, 4, 5, 6].map(level => words.querySelector(`h${level}`)?.textContent ?? "").join(""), "開発の進捗");
+  assert.deepEqual([...words.querySelectorAll("tr")].map(row => [...row.children].map(cell => cell.textContent)), [
+    ["内容", "状況"],
+    ["起動しない問題", "🟢 検査合格・取り込み待ち"],
+    ["余計な発言を減らす改善", "🔴 起動待ち"],
+    ["使用量の表示", "⚪ 未着手"],
+  ]);
+  assert.deepEqual([words.querySelector("li").textContent, words.querySelector("strong").textContent], ["v9：未配布", "次は"]);
+  assert.doesNotMatch(words.textContent, /###|\||\*\*/);
+});
+
+// mobile-remote-access FR-062
+test("what did not change in the talk is not drawn again", () => {
+  const messages = [{ id: "m1", pm: true, text: "One", at: at(9) }, mine("Two", "arrived", "n2"), { id: "m3", pm: true, text: "Three", at: at(10) }];
+  const { screen } = open({ view: view({ ...quiet, messages }) });
+  const drawn = () => [...screen.said.childNodes];
+  const before = drawn();
+  screen.receive(view({ ...quiet, messages: structuredClone(messages) }));
+  screen.sees([{ id: "w", title: "x", status: "running" }]);
+  assert.ok(drawn().every((node, index) => node === before[index]) && drawn().length === 3);
+  screen.receive(view({ ...quiet, messages: [messages[0], { ...messages[1], sent: "read" }, messages[2], { id: "m4", pm: true, text: "Four", at: at(11) }] }));
+  const after = drawn();
+  assert.deepEqual(after.map(node => before.includes(node)), [true, false, true, false]);
+  assert.deepEqual(after.map(node => node.querySelector(".words").textContent), ["PM: One", "You: Two", "PM: Three", "PM: Four"]);
+  assert.equal(screen.once.size, 4, "what is gone is not kept");
+});
+
+// mobile-remote-access FR-058, AC-063
+test("links and tables are drawn, also from the plain words of an earlier gwt", () => {
+  const guide = "https://github.com/akiojin/gwt/blob/develop/docs/phone-connection.ja.md#できること";
+  const { screen } = open({ view: view({ ...quiet, messages: [
+    { id: "m1", pm: true, at: at(9), text: `はい。[スマホ版のガイド](${guide})に一覧があります。https://example.com/a?b=1。` },
+    { id: "m2", pm: true, at: at(9), text: "| 項目 | 状態 |\n| --- | --- |\n| **表** | [見る](https://example.com/t) |\n\n- 一\n- 二\n\n1. three" },
+    { id: "m3", pm: true, at: at(9), text: "[no](javascript:alert(1)) `https://example.com/code` <a href=x>" },
+    { id: "m4", pm: false, at: at(9), text: "https://example.com/mine を見て" },
+  ] }) });
+  const [first, second, third, own] = screen.log.querySelectorAll(".words");
+  const links = node => [...node.querySelectorAll("a")].map(link => [link.textContent, link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")]);
+  assert.deepEqual(links(first), [["スマホ版のガイド", guide, "_blank", "noopener noreferrer"], ["https://example.com/a?b=1", "https://example.com/a?b=1", "_blank", "noopener noreferrer"]]);
+  assert.equal(first.textContent, "PM: はい。スマホ版のガイドに一覧があります。https://example.com/a?b=1。");
+  assert.deepEqual([...second.querySelectorAll("tr")].map(row => [...row.children].map(cell => cell.textContent)), [["項目", "状態"], ["表", "見る"]]);
+  assert.deepEqual([second.querySelectorAll("ul li").length, second.querySelectorAll("ol li").length, links(second).length], [2, 1, 1]);
+  assert.deepEqual(links(third), []);
+  assert.match(third.textContent, /\[no\]\(javascript:alert\(1\)\).*<a href=x>/);
+  assert.deepEqual(links(own).map(([words]) => words), ["https://example.com/mine"]);
+});
+
+test("one that the PM's terminal lost can be sent again, and one nobody is sure of says so", async () => {
+  const { screen, asked, press, settle } = open({ view: view({ ...quiet, messages: [mine("Go on", "lost", "n1")] }) });
+  screen.offer([], true, true);
+  assert.deepEqual(own(screen), [{ text: "Go on", sign: null, note: "The PM ended before it read this.", ways: ["Send again", "Dismiss"] }]);
+  press("Send again", screen.log);
+  const [{ ask: forgotten }, { ask: again, resolve }] = asked;
+  assert.deepEqual(forgotten, { ask: "forget", name: "n1" }, "what the PM reads now is the new one");
+  assert.notEqual(again.name, "n1");
+  screen.receive(view({ ...quiet, messages: [] }));
+  assert.deepEqual(own(screen).map(({ sign }) => sign), ["Sending"], "drawn once");
+  resolve();
+  await settle();
+  screen.receive(view({ ...quiet, messages: [mine("Go on", "arrived", again.name)] }));
+  assert.equal(own(screen).length, 1);
+  say(screen, "And then");
+  const { name } = asked[2].ask;
+  asked[2].reject(Object.assign(new Error("gwt could not tell"), { refused: true }));
+  await settle();
+  screen.receive(view({ ...quiet, messages: [mine("And then", "unsure", name)] }));
+  assert.match(own(screen)[0].note, /^Not confirmed/);
+  press("Dismiss", screen.log);
+  assert.deepEqual(asked.at(-1).ask, { ask: "forget", name });
+  assert.deepEqual(own(screen), []);
+});
+
+test("one that turns out not to go after the connection came back is still here, with its words", async () => {
+  const { screen, asked, settle } = open({ view: view({ ...quiet, run: "r1" }) });
+  screen.offer([], true, true);
+  const cut = async () => {
+    screen.follows(false);
+    asked.at(-1).reject(new Error("ended"));
+    await settle();
+    screen.follows(true);
+  };
+  say(screen, "Go on");
+  const { name } = asked[0].ask;
+  await cut();
+  screen.receive(view({ ...quiet, run: "r1", messages: [mine("Go on", "sending", name)] }));
+  assert.equal(own(screen).length, 1);
+  screen.receive(view({ ...quiet, run: "r1", messages: [{ ...mine("Go on", "refused", name), why: "The PM is asking." }] }));
+  assert.deepEqual(own(screen), [{ text: "Go on", sign: null, note: "Not sent. The PM is asking.", ways: ["Send again", "Edit", "Dismiss"] }]);
+  assert.equal(asked.length, 1, "nothing goes again by itself");
+
+  // gwt began anew, so nobody knows whether the PM has this one.
+  say(screen, "And then");
+  await cut();
+  screen.receive(view({ ...quiet, run: "r2" }));
+  assert.equal(asked.length, 2);
+  assert.match(own(screen).at(-1).note, /^Not confirmed/);
+
+  // This page was read anew: only gwt still has the words.
+  const { screen: fresh } = open({ view: view({ ...quiet, messages: [{ ...mine("Go on", "refused", name), why: "The PM is asking." }] }) });
+  assert.deepEqual(own(fresh)[0].ways, ["Send again", "Dismiss"]);
+  assert.equal(own(fresh)[0].note, "Not sent. The PM is asking.");
+});
+
+test("one that gwt took and its list does not name is not in doubt", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { screen, asked } = open({ view: view(quiet) });
+  screen.offer([], true, true);
+  say(screen, "Go on");
+  asked[0].resolve();
+  for (let turn = 0; turn < 5; turn += 1) await null;
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(own(screen), []);
+});
+
+// pm-conversation-home FR-020, AC-075
+test("one sign says that the PM is at work, however many messages wait, and only then", () => {
+  const { screen } = open({ view: view({ ...quiet, working: false }) });
+  const signs = () => [...screen.log.querySelectorAll(".dots")].filter(node => !node.closest("[hidden]")).length;
+  assert.equal(signs(), 0);
+  const waiting = [mine("One", "arrived", "a"), mine("Two", "arrived", "b")];
+  screen.receive(view({ ...quiet, working: true, messages: waiting }));
+  const node = screen.log.querySelector(".dots");
+  assert.equal(signs(), 1);
+  assert.match(screen.thinking.textContent, /Still at work\. It reads your message next\./);
+  screen.receive(view({ ...quiet, working: true, messages: [...waiting, mine("Three", "arrived", "c")] }));
+  assert.equal(signs(), 1);
+  assert.equal(screen.log.querySelector(".dots"), node, "it goes on moving");
+  // Read, and no answer yet: a person took that for a message that was lost.
+  screen.receive(view({ ...quiet, working: true, messages: [mine("One", "read", "a"), mine("Two", "read", "b")] }));
+  assert.equal(signs(), 1);
+  assert.match(screen.thinking.querySelector("small").textContent, /It read your message and is at work\. The answer comes next\./);
+  screen.receive(view({ ...quiet, working: true, messages: [mine("One", "read", "a"), mine("Two", "arrived", "b")] }));
+  assert.match(screen.thinking.querySelector("small").textContent, /It reads your message next\./);
+  screen.receive(view({ ...quiet, working: true, messages: [] }));
+  assert.equal(screen.thinking.querySelector("small"), null);
+  assert.match(screen.thinking.textContent, /The PM is thinking/);
+  // The PM cannot answer: the reason stands there and nothing moves.
+  for (const [pm, words] of [
+    [{ state: "stopped", reason: "No room." }, /not running.*No room\./],
+    [{ state: "limit", until: null }, /usage limit/],
+    [{ state: "signed_out", tool: "Codex" }, /before Codex is signed in/],
+    [{ state: "no_account", detail: "None is left." }, /No account.*None is left\./],
+  ]) {
+    screen.receive(view({ ...quiet, working: true, pm }));
+    assert.equal(signs(), 0);
+    assert.match(screen.pm.textContent, words);
+  }
+  screen.receive(view({ ...quiet, working: true, talk_problem: "The file is gone." }));
+  assert.match(screen.pm.textContent, /cannot be shown here\. The file is gone\./);
+  // An earlier gwt tells it by the PM's window.
+  screen.receive(view({ ...quiet, pm_window: "w9" }));
+  assert.equal(signs(), 0);
+  screen.sees([{ id: "w9", title: "pm/resident", status: "running" }]);
+  assert.equal(signs(), 1);
+});
+
+// mobile-remote-access FR-058, AC-062
+test("the PM's lists are lists, and a task's number opens it", () => {
+  const opened = [];
+  const words = text => ({ type: "text", text });
+  const tree = [{ type: "list", ordered: false, items: [
+    { children: [{ type: "paragraph", children: [words("Look at #42, not at PR #43")] }] },
+    { children: [{ type: "paragraph", children: [{ type: "strong", children: [words("<b>Done</b>")] }] }] },
+  ] }];
+  const { screen } = open({ openTask: issue => opened.push(issue), view: view({ ...quiet, messages: [{ id: "m1", pm: true, text: "- …", tree, at: at(9) }, { id: "m2", pm: true, text: "See #7", at: at(9) }] }) });
+  assert.equal(screen.log.querySelectorAll("button").length, 0, "nowhere to open it");
+  screen.numbers(true);
+  assert.deepEqual([...screen.log.querySelectorAll("li")].map(item => item.textContent), ["Look at #42, not at PR #43", "<b>Done</b>"]);
+  const numbers = [...screen.log.querySelectorAll("button")];
+  assert.deepEqual(numbers.map(({ textContent }) => textContent), ["#42", "#7"]);
+  numbers[0].onclick();
+  assert.deepEqual(opened, [42]);
+});
+
+test("the way back says where it goes", () => {
+  const { screen } = open();
+  assert.equal(screen.back.textContent, "‹Computers");
 });
 
 test("a question is answered by its option, in own words, or put off", async () => {
@@ -114,7 +536,55 @@ test("a question is answered by its option, in own words, or put off", async () 
   assert.equal(screen.kept.answers.size, 0);
 });
 
-test("what makes gwt act is answered on the computer", () => {
+// mobile-remote-access FR-065
+test("what nobody can take back is asked once more, and only then sent", async () => {
+  const sure = "gwt cannot bring that back.";
+  const more = [{ label: "Exact request", text: "- <b>number</b>: 7" }];
+  const risky = question({ why: "Theme: #7\nWhere: This project in gwt", sure, more, exact: true, on_computer: true });
+  const { screen, asked, press, settle } = open({ view: view({ questions: [risky] }) });
+  const buttons = () => [...screen.questions.querySelectorAll("button")].map(button => button.textContent);
+  assert.match(screen.questions.textContent, /Theme: #7\nWhere: This project in gwt/);
+  assert.equal(screen.questions.querySelector("dd").textContent, "- <b>number</b>: 7", "the exact request can be read here");
+  assert.doesNotMatch(screen.questions.textContent, /on your computer/);
+  press("Keep");
+  assert.equal(asked.length, 0);
+  assert.ok(justMoved(), "the second press of a double tap does not count");
+  assert.match(screen.questions.textContent, /Are you sure\?gwt cannot bring that back\./);
+  assert.deepEqual(buttons(), ["Keep", "Cancel"]);
+  screen.receive(view({ questions: [risky] }));
+  assert.deepEqual(buttons(), ["Keep", "Cancel"], "a new view does not take the question away");
+  press("Cancel");
+  assert.equal(asked.length, 0);
+  press("Keep");
+  press("Keep");
+  assert.equal(asked[0].ask.sure, true);
+  asked[0].resolve();
+  await settle();
+  // Every other answer changes nothing, so one press is enough.
+  press("Rename");
+  assert.deepEqual(asked.map(({ ask }) => ask), [
+    { ask: "choose", question: "q1", option: 0, sure: true },
+    { ask: "choose", question: "q1", option: 1 },
+  ]);
+  // Another question is not asked in the place of one that is gone.
+  asked[1].resolve();
+  await settle();
+  press("Keep");
+  screen.receive(view({ questions: [question({ id: "q2" })] }));
+  assert.doesNotMatch(screen.questions.textContent, /Are you sure/);
+});
+
+test("what a yes allows is shown to the letter, and an address is not hidden", () => {
+  const why = "Post this: [the log](https://example.com/secret) **now**";
+  for (const [exact, links] of [[true, 0], [false, 1]]) {
+    const { screen } = open({ view: view({ questions: [question({ why, exact, on_computer: exact })] }) });
+    assert.equal(screen.questions.querySelectorAll("a").length, links);
+    assert.equal(screen.questions.textContent.includes(why), exact);
+    assert.ok(screen.questions.querySelector(".choice"), "the phone answers it");
+  }
+});
+
+test("an earlier gwt takes what makes it act only on the computer", () => {
   const { screen } = open({ view: view({ questions: [question({ on_computer: true })], problem: "unreadable" }) });
   assert.equal(screen.questions.querySelectorAll("button, textarea").length, 0);
   assert.match(screen.questions.textContent, /Answer this one on your computer/);
@@ -211,7 +681,7 @@ test("names and weights the PM marks are drawn, and nothing it writes becomes a 
   }) });
   const [said, mine] = screen.log.querySelectorAll(".words");
   assert.equal(said.textContent, "PM: Run gwt <b> in the shell.\n`open, 2 * 3 ** 4");
-  assert.deepEqual([...said.querySelectorAll("code, b")].map(node => node.textContent), ["gwt <b>", "the shell"]);
+  assert.deepEqual([...said.querySelectorAll("code, strong")].map(node => node.textContent), ["gwt <b>", "the shell"]);
   assert.equal(mine.textContent, "You: Keep `this`", "the person's own words stay as they typed them");
   assert.deepEqual([...screen.questions.querySelectorAll(".card code")].map(node => node.textContent), ["main", "main"]);
 });
@@ -240,10 +710,10 @@ test("beside other computers the first question stands alone and keeps its place
 test("a message that waits for the PM stays in the talk and says so", () => {
   const messages = [...view().messages, { id: "h1", pm: false, text: "Look at the footer", at: at(11), waits: true }];
   const { screen } = open({ view: view({ messages }) });
-  const said = [...screen.log.children].at(-1);
+  const said = [...screen.log.querySelectorAll(".said.mine")].at(-1);
   assert.match(said.textContent, /Look at the footer/);
   assert.match(said.querySelector("time").textContent, / · The PM reads this when it is back$/);
-  assert.doesNotMatch(screen.log.children[0].textContent, /when it is back/);
+  assert.doesNotMatch(screen.log.querySelector(".said").textContent, /when it is back/);
 });
 
 test("the PM's state is said in plain words", () => {
@@ -511,20 +981,160 @@ test("files go with a message to the PM once the computer has them, and come bac
 
   screen.tell();
   assert.deepEqual(asked[0].ask, { ask: "tell", text: "", files: [uploaded] });
+  assert.deepEqual([names(), screen.files.hidden], [[], true]);
+  const { log } = screen;
+  assert.equal(log.querySelector(".mine:last-child .file, .file").textContent, "a.png");
   asked[0].reject(Object.assign(new Error("The PM is away."), { refused: true }));
   await settle();
-  assert.deepEqual([names(), screen.problem.textContent, uploads.length], [["a.png Adding…"], "The PM is away.", 3]);
+  // The computer may have used it up, so it goes there once more first.
+  press("Send again", log);
+  assert.equal(uploads.length, 3);
   uploads[2].reject(new Error("lost"));
   await settle();
-  assert.deepEqual(names(), ["a.png This file could not be added."]);
-  press("Try again", screen.files);
+  assert.match(log.querySelector(".trouble").textContent, /^Not sent\. This file could not be added\./);
+  press("Send again", log);
   uploads[3].resolve({ ...uploaded, upload_id: "u2" });
   await settle();
-  screen.tell();
   assert.equal(asked[1].ask.files[0].upload_id, "u2");
-  asked[1].resolve();
+  asked[1].reject(Object.assign(new Error("The PM is away."), { refused: true }));
+  await settle();
+  press("Edit", log);
+  assert.deepEqual(names(), ["a.png Adding…"]);
+  uploads[4].resolve({ ...uploaded, upload_id: "u3" });
+  await settle();
+  screen.tell();
+  assert.equal(asked[2].ask.files[0].upload_id, "u3");
+  assert.equal(uploads[4].signal.aborted, false);
+  asked[2].resolve();
   await settle();
   assert.deepEqual([names(), screen.files.hidden], [[], true]);
+});
+
+// mobile-remote-access FR-054, AC-089
+const PHOTO = () => new File(["photo"], "image.png", { type: "image/png" });
+const part = file => ({ kind: "file", type: "image/png", getAsFile: () => file });
+function paste(screen, { files = [], items = [], text = "", types = files.length || items.length ? ["Files"] : ["text/plain"] }) {
+  const event = { clipboardData: { files, items, types, getData: type => (type === "text/plain" ? text : "") }, isPrevented: false, preventDefault: () => (event.isPrevented = true) };
+  screen.message.onpaste?.(event);
+  return event;
+}
+
+test("a pasted picture waits with the message once, however the browser hands it over, and goes only by Send", async () => {
+  for (const given of [() => ({ files: [PHOTO()] }), () => ({ items: [part(PHOTO())] }), () => ({ files: [PHOTO()], items: [part(PHOTO())] })]) {
+    const uploads = [];
+    const { screen, asked, settle } = open({ upload: (file, signal) => new Promise(resolve => uploads.push({ file, signal, resolve })) });
+    screen.offer([], true);
+    screen.message.value = "Look at";
+    screen.message.oninput();
+    assert.equal(paste(screen, given()).isPrevented, true);
+    assert.equal(paste(screen, given()).isPrevented, true);
+    assert.equal(uploads.length, 2, "one for each paste");
+    assert.deepEqual([screen.message.value, screen.kept.message, screen.send.disabled], ["Look at", "Look at", true]);
+    screen.files.querySelector("button").onclick();
+    assert.deepEqual(uploads.map(({ signal }) => signal.aborted), [true, false]);
+    const uploaded = { upload_id: "u2", filename: "image.png", size: 5 };
+    uploads[1].resolve(uploaded);
+    await settle();
+    assert.deepEqual(asked, [], "a paste sends nothing by itself");
+    screen.tell();
+    screen.tell();
+    assert.deepEqual(asked.map(({ ask }) => ask), [{ ask: "tell", text: "Look at", files: [uploaded] }]);
+  }
+});
+
+test("pasted words stay the browser's own, also beside a picture", () => {
+  const uploads = [];
+  const { screen } = open({ upload: file => new Promise(() => uploads.push(file)) });
+  screen.offer([], true);
+  assert.equal(paste(screen, { text: "words", items: [{ kind: "string", type: "text/plain" }] , types: ["text/plain"] }).isPrevented, false);
+  assert.deepEqual([uploads.length, screen.files.hidden, screen.problem.hidden], [0, true, true]);
+  assert.equal(paste(screen, { text: "words", files: [PHOTO()] }).isPrevented, false);
+  assert.equal(uploads.length, 1);
+});
+
+test("a picture that cannot be read or taken holds the message back, and says why and what to do", async () => {
+  const uploads = [];
+  const { screen, asked, settle } = open({ upload: file => new Promise((resolve, reject) => uploads.push({ file, resolve, reject })) });
+  const reasons = () => [...screen.files.querySelectorAll("small")].map(({ textContent }) => textContent);
+  const remove = () => screen.files.querySelector("button[type=button]:last-child").onclick();
+  screen.message.value = "Look at";
+  screen.offer([], true);
+  for (const unread of [{ items: [part(null)] }, { types: ["Files"] }]) {
+    paste(screen, unread);
+    await settle();
+    assert.match(reasons().join(), /could not read.*Use \+ to choose it/);
+    screen.tell();
+    assert.deepEqual([asked, screen.message.value, uploads], [[], "Look at", []], "the words do not go alone");
+    remove();
+    assert.deepEqual([screen.files.hidden, screen.send.disabled], [true, false]);
+  }
+  // One that is read and one that is not.
+  paste(screen, { items: [part(PHOTO()), part(null)] });
+  await settle();
+  assert.deepEqual([uploads.length, screen.kept.files.length], [1, 2]);
+  remove();
+  remove();
+  // The browser named it, and then its bytes did not come.
+  paste(screen, { files: [PHOTO()] });
+  uploads[1].reject(new Error(UNREAD));
+  await settle();
+  assert.match(reasons().join(), /could not read.*Use \+ to choose it/);
+  remove();
+
+  screen.offer([]);
+  paste(screen, { files: [PHOTO()] });
+  await settle();
+  assert.match(reasons().join(), /need a newer gwt on your computer/);
+  screen.tell();
+  assert.deepEqual([asked, uploads.length], [[], 2], "an earlier gwt gets none, nor the words alone");
+  // The computer was updated meanwhile.
+  screen.offer([], true);
+  assert.deepEqual([uploads.length, reasons()], [3, ["Adding…"]]);
+  uploads[2].resolve({ upload_id: "u3", filename: "image.png", size: 5 });
+  await settle();
+  screen.tell();
+  assert.deepEqual(asked.map(({ ask }) => [ask.text, ask.files.length]), [["Look at", 1]]);
+});
+
+test("more pictures than a message takes hold it back, pasted or chosen", async () => {
+  const many = count => Array.from({ length: count }, PHOTO);
+  const choose = (screen, files) => {
+    Object.defineProperty(screen.picker, "files", { value: files, configurable: true });
+    screen.picker.onchange();
+  };
+  for (const add of [(screen, files) => paste(screen, { files }), choose]) {
+    const { screen, asked, settle } = open({ upload: async file => ({ upload_id: "u", filename: file.name, size: file.size }) });
+    screen.offer([], true);
+    screen.message.value = "Look at";
+    add(screen, many(10));
+    add(screen, many(7));
+    // What was not taken does not count.
+    add(screen, many(6));
+    await settle();
+    const left = screen.files.firstElementChild;
+    assert.match(left.textContent, /7 files.*up to 16 files.*\+/);
+    assert.equal(left.querySelectorAll("button").length, 1, "the same ones cannot fit when they are tried again");
+    screen.tell();
+    assert.deepEqual([asked, screen.message.value], [[], "Look at"], "the words do not go without them");
+    left.querySelector("button").onclick();
+    screen.tell();
+    assert.deepEqual(asked.map(({ ask }) => [ask.text, ask.files.length]), [["Look at", 16]]);
+  }
+});
+
+test("a picture on its way to a gwt that turns out to be an earlier one goes once that is updated", async () => {
+  const uploads = [];
+  const { screen, settle } = open({ upload: file => new Promise((resolve, reject) => uploads.push({ file, resolve, reject })) });
+  const now = () => screen.files.querySelector("small").textContent;
+  // The computer has not said yet what it takes.
+  paste(screen, { files: [PHOTO()] });
+  assert.deepEqual([uploads.length, now()], [1, "Adding…"]);
+  screen.offer([]);
+  uploads[0].reject(new Error("The connection was lost before the file arrived. Try again."));
+  await settle();
+  assert.match(now(), /need a newer gwt on your computer/);
+  screen.offer([], true);
+  assert.deepEqual([uploads.length, now()], [2, "Adding…"]);
 });
 
 test("a message shows the names of its files, not where they are", () => {

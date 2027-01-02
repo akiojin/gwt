@@ -495,6 +495,8 @@ impl BoardProvider for TeamsProvider {
         // Workspace (or General) thread root — a summary card created once and
         // refreshed when the Workspace changes. `entry.parent_id` collapses into
         // the single Workspace thread (Teams channel replies are one level deep).
+        let title = entry.title.as_deref().map(crate::process::public_text).transpose()?;
+        let body = crate::process::public_text(&entry.body)?;
         let root_id = self.ensure_thread_root(worktree_root, &team, &chan, &channel, &entry)?;
         // The reply carries a "who · kind · origin" meta line plus the entry
         // title so a reader can tell who posted, the entry type, and its subject
@@ -505,8 +507,8 @@ impl BoardProvider for TeamsProvider {
             &team,
             &chan,
             Some(&meta),
-            entry.title.as_deref(),
-            &entry.body,
+            title.as_deref(),
+            &body,
             Some(&root_id),
         )?;
         self.cache.invalidate();

@@ -300,7 +300,9 @@ pub(crate) fn act<C: IssueClient + ?Sized>(
     };
     match outcome.map_err(|error| error.to_string())? {
         HandOverOutcome::Done => {}
-        HandOverOutcome::Refused(reason) => return Err(reason),
+        HandOverOutcome::Refused(reason) => {
+            return Err(crate::process::with_computer_names(&reason))
+        }
     }
     let (act, with) = match action {
         TeamAction::HandOver { to, .. } => (Act::Offered, Some(to.clone())),
@@ -334,16 +336,9 @@ fn may_run(comment: &CommentSnapshot, now: UtcTimestamp) -> bool {
             .is_ok_and(|due| now.whole_seconds_since(due) < 24 * 60 * 60)
 }
 
-/// The machine's name out of `host:user:pid`.
+/// The computer behind a claim, as the screens and the PM name it.
 pub(crate) fn machine_of(owner: &str) -> String {
-    owner
-        .split(':')
-        .next()
-        .unwrap_or(owner)
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(100)
-        .collect()
+    crate::process::claim_computer_name(owner)
 }
 
 #[cfg(test)]

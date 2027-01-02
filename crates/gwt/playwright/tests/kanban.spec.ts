@@ -602,9 +602,9 @@ test.describe("Issue Bridge load recovery", () => {
           if (onMessage) socket.removeEventListener("message", onMessage);
         }
       };
-      // Headed runs also measure native page attention. Headless runs still
-      // cover the CSS-hidden surface using the same backend fixture.
-      for (const nativeHidden of testInfo.project.use.headless === false ? [false, true] : [false]) {
+      // The CSS-hidden surface, then native page attention in a headless
+      // Chromium of its own, using the same backend fixture.
+      for (const nativeHidden of [false, true]) {
         const local = nativeHidden
           ? await withNativeHiddenPage(playwright.chromium, testInfo, async nativePage => {
             await installIssueBridgeBackend(nativePage, { includeRelatedWork: true, theme });
@@ -1148,7 +1148,7 @@ test.describe("Issue Bridge load recovery", () => {
 
     const issueSurface = page.locator(".surface-knowledge");
     await expect(issueSurface.locator('[data-issue-number="3098"] .task-row__state')).toHaveText("Error");
-    await expect(issueSurface.locator('[data-issue-number="3098"] [data-key="reason"]')).toHaveText("Agent failed");
+    await expect(issueSurface.locator('[data-issue-number="3098"] [data-key="reason"]')).toHaveText("The agent reported an error without any details.");
 
     // Issue #5284: the outage button opens the center item and outranks
     // whichever per-issue launch first occupied `last_error`.

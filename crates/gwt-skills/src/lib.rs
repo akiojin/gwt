@@ -59,7 +59,7 @@ pub use coordination_guidance::{
 };
 pub use distribute::{
     distribute_to_worktree, distribute_to_worktree_for_targets,
-    distribute_to_worktree_for_targets_with_policy, is_gwt_managed_skill_or_command_path,
+    distribute_to_worktree_for_targets_with_policy, is_gwt_managed_skill_or_command_path, is_pm_skill,
     prune_stale_gwt_assets, prune_stale_gwt_assets_for_targets, DistributeReport,
     ManagedAssetTarget, TrackedAssetWritePolicy,
 };
@@ -1319,8 +1319,7 @@ mod tests {
                 "expected canonical no-PR sentinel guidance in {relative}"
             );
             assert!(
-                create_flow.contains("`CONFLICTING` / `DIRTY` / `BEHIND`")
-                    || create_flow.contains("CONFLICTING` / `DIRTY` / `BEHIND"),
+                create_flow.contains("`CONFLICTING` / `DIRTY`"),
                 "expected conflict-first routing guidance in {relative}"
             );
             assert!(
@@ -1431,8 +1430,8 @@ mod tests {
             "unexpected bare gwtd fallback in gwt-manage-pr command"
         );
         assert!(
-            pr_command.contains("conflicting") || pr_command.contains("behind"),
-            "expected gwt-manage-pr command wrapper to mention conflict/behind fix routing"
+            pr_command.contains("If the PR is conflicting"),
+            "expected gwt-manage-pr command wrapper to mention conflict fix routing"
         );
     }
 
@@ -2398,10 +2397,16 @@ mod tests {
                     || content.contains("does not invoke Playwright"),
                 "{relative} must state that non-browser surfaces do not invoke Playwright"
             );
-            // FR-125: Headed/Headless contract.
+            // FR-125, Issue #9937: gwt-verify has no headed flag in any
+            // project; the gwt repository refuses a request for a window.
             assert!(
-                content.contains("headless") && content.contains("--headed"),
-                "{relative} must document the default-headless + opt-in --headed contract"
+                content.contains("`gwt-verify` has no `--headed` flag")
+                    && content.contains("gwtd never adds `--headed`")
+                    && content.contains("In the gwt repository every Playwright run is headless only")
+                    && content.contains("refused before a browser starts")
+                    && content.contains("In another project its own Playwright configuration decides the browser mode")
+                    && !content.contains("opt-in via the `--headed` flag"),
+                "{relative} must document: no --headed flag, and a window request refused in the gwt repository only"
             );
             // FR-126: Tooling bootstrap with failed: tooling-missing.
             assert!(
@@ -2656,7 +2661,7 @@ mod tests {
 
     /// Issue #4001 AC-A1/AC-A3/AC-A4 and AC-2: an autonomous (Issues)
     /// launch must never wait for a human to look at a screen, and the agent's
-    /// own headed browser-check must be recorded as its own evidence line
+    /// own measured browser-check must be recorded as its own evidence line
     /// instead of being laundered into the user's verification result. Manual
     /// launches require the handoff only on explicit owner request.
     #[test]

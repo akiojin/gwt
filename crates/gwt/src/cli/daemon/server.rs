@@ -7758,6 +7758,7 @@ fn wait_refresh_preserves_an_accepted_idle_release() {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             }],
         });
     }
@@ -9787,10 +9788,24 @@ fn try_commit_scheduler_scan(
                         return Ok(Err(ScanDiscard::WorkingSetUnavailable));
                     };
                     let now = gwt_core::timestamp::UtcTimestamp::now();
-                    let targets = scanned.monitor_working_set_targets(
-                        &crate::process::current_hostname(),
+                    let host = crate::process::current_hostname();
+                    let mut targets = scanned.working_set_targets_with_holds_of(
+                        &crate::SchedulerState::with_prefs(
+                            crate::SchedulerConfig::default(),
+                            disk.clone(),
+                        ),
+                        &host,
                         &set.absent,
                     );
+                    // Issue #9883: the reader filled the set for the durable
+                    // queue. A finished Issue that this very commit takes out
+                    // of it is no change of the candidates. Each claim is still
+                    // held against the durable queue below.
+                    targets.queue = disk
+                        .terminal_queues
+                        .get(&host)
+                        .map(|queue| queue.entries.iter().map(|entry| entry.number).collect())
+                        .unwrap_or_default();
                     let current = crate::scheduler_worker::CandidateSnapshot::select(
                         Some(&set),
                         &targets,
@@ -10608,6 +10623,8 @@ fn execute_scheduler_effect(
     };
     use gwt_github::IssueNumber;
 
+    // What an earlier version left to do ends under this computer's marker.
+    crate::process::current_claim_owner();
     match &effect.payload {
         crate::SchedulerEffectPayload::Unreadable { .. } => SchedulerEffectOutcome::VolatileDenied,
         crate::SchedulerEffectPayload::RerunFailedCi { target, .. } => {
@@ -11014,6 +11031,21 @@ fn verify_merged_evidence_grant(
     let Ok((client, repository)) = scheduler_http_client_with_repository(scope) else {
         return false;
     };
+    if !crate::merged_evidence_grant::confirms(
+        &crate::merged_evidence_grant::path(&scope.project_root),
+        &crate::merged_evidence_grant::ReviewTarget {
+            repository: repository.to_string(),
+            issue_number: dispatch.issue_number,
+            pr_number: dispatch.pr_number,
+            reviewed_sha: dispatch.reviewed_sha.clone(),
+            evidence_revision: revision.to_string(),
+            pm_session: resident_pm_session.to_string(),
+        },
+        comment_id,
+        gwt_core::timestamp::UtcTimestamp::now().timestamp(),
+    ) {
+        return false;
+    }
     let Ok(FetchResult::Updated(issue)) =
         client.fetch(gwt_github::IssueNumber(dispatch.issue_number), None)
     else {
@@ -11028,10 +11060,7 @@ fn verify_merged_evidence_grant(
         && issue.comments.iter().any(|comment| {
             comment.id.0 == comment_id
                 && comment.body.lines().next() == Some(expected.as_str())
-                && crate::session_launch::github_body_is_stamped_by_pm(
-                    &comment.body,
-                    resident_pm_session,
-                )
+
         })
         && matches!(
             fetch_pr_auto_merge_remote_state_in_repository(
@@ -13944,6 +13973,7 @@ mod agent_failure_source_contract_tests {
                     hold_reason: None,
                     last_output_at: None,
                     session_id: None,
+                    task_agent: None,
                 }],
             };
             monitor.record_window_snapshot(snapshot(if snapshot_first {
@@ -14236,6 +14266,7 @@ fn issue_4783_scan_commit_does_not_restore_a_binding_removed_by_verified_ownersh
             hold_reason: None,
             last_output_at: None,
             session_id: Some(session.id),
+            task_agent: None,
         }],
     });
     crate::scheduler_worker::reconcile_verified_live_launch_bindings(&mut scanned, &repo, &now);
@@ -19163,6 +19194,7 @@ exit 0
                 review_passed: None,
                 review_basis: None,
                 review_stands: false,
+                review_tally: Default::default(),
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -19294,6 +19326,7 @@ exit 0
                 review_passed: None,
                 review_basis: None,
                 review_stands: false,
+                review_tally: Default::default(),
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -22515,6 +22548,112 @@ exit 0
                 super::commit_scheduler_scan_if_current(&repo, &path, &mut driver, scan, epoch);
             }
             assert_eq!(numbers(&driver), [44]);
+        }
+    }
+
+    /// Issue #9883: an Issue that finished is taken out of the queue by the
+    /// scan that sees it. That must not withdraw the start of the next one, or
+    /// every scan withdraws it anew. One that still runs keeps its place.
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_issue_does_not_withdraw_the_start_of_the_next() {
+        use crate::issue_cache::{
+            load_monitor_working_set, publish_test_set, seed_launch_snapshot,
+        };
+        let _prefs_budget = super::pin_prefs_hang_guard();
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session_env = [
+            ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+            ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
+        ];
+        for finished in [true, false] {
+            let temp = TempDir::new().unwrap();
+            let _home = ScopedGwtHome::set(temp.path().join("home"));
+            let repo = temp.path().join("repo");
+            fs::create_dir_all(&repo).unwrap();
+            init_git_repo(&repo);
+            commit_initial_branch(&repo);
+            git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+            if finished {
+                crate::scheduler_worker::tests::completed_child_exit_fixture(&repo);
+            }
+            let root = crate::issue_cache::issue_cache_root_for_repo_path(&repo).unwrap();
+            let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+            let mut live = test_monitor_with_prefs(
+                crate::SchedulerConfig::default(),
+                scheduled_scheduler_prefs(
+                    crate::SchedulerPrefs {
+                        max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
+                        enabled: true,
+                        max_active_agents: 1,
+                        launch_profile: Some(sample_scheduler_profile()),
+                        ..Default::default()
+                    },
+                    &[44, 45, 42],
+                ),
+            );
+            live.set_gui_connected(true);
+            live.record_candidate(sample_scheduler_issue(42));
+            live.complete_active_launch_at(42, "tab-1::finished", "2026-09-07T03:59:59Z");
+            crate::save_scheduler_prefs(&path, &live.prefs()).unwrap();
+            seed_launch_snapshot(&root, &live.prefs());
+            let mut set = load_monitor_working_set(&root, "example/repo").unwrap();
+            set.queue = vec![44, 45, 42];
+            publish_test_set(&root, &mut set);
+            live.record_candidate(
+                set.rows[&44]
+                    .evidence
+                    .launch
+                    .as_ref()
+                    .unwrap()
+                    .value
+                    .issue
+                    .clone(),
+            );
+            let scope = RuntimeScope::new(
+                "abcdef0123456789",
+                "feedfacecafebeef",
+                repo.clone(),
+                RuntimeTarget::Host,
+            )
+            .unwrap();
+            let claims = |monitor: &crate::SchedulerState| {
+                monitor
+                    .pending_effects()
+                    .iter()
+                    .filter_map(|effect| match effect.payload {
+                        crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } => {
+                            Some(issue_number)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let expected: &[u64] = if finished { &[44] } else { &[] };
+            let scan =
+                super::scan_scheduler_with_runtime_reconciliation(scope, live.clone(), true, None)
+                    .unwrap();
+            assert_eq!(claims(&scan), expected, "finished {finished}: the scan");
+            let epoch = live.effect_authority_epoch();
+            assert_eq!(
+                super::try_commit_scheduler_scan(&repo, &path, &mut live, scan, epoch, None),
+                Ok(()),
+                "finished {finished}"
+            );
+            assert_eq!(claims(&live), expected, "finished {finished}: the commit");
+            let stored = crate::load_scheduler_prefs(&path).unwrap();
+            let queued = stored.terminal_queues[&crate::process::current_hostname()]
+                .entries
+                .iter()
+                .any(|entry| entry.number == 42);
+            assert_eq!(queued, !finished, "the queue entry");
+            assert_eq!(
+                live.launched_window_id(42).is_some(),
+                !finished,
+                "its place"
+            );
         }
     }
 
@@ -26207,6 +26346,7 @@ exit 0
                     review_passed: None,
                     review_basis: None,
                     review_stands: false,
+                    review_tally: Default::default(),
                     corrected_delivery: None,
                     wait: None,
                     wait_control: None,
@@ -26748,6 +26888,7 @@ exit 1
                     review_passed: Some(true),
                     review_basis: None,
                     review_stands: false,
+                    review_tally: Default::default(),
                     corrected_delivery: None,
                     wait: None,
                     wait_control: None,
@@ -29011,6 +29152,7 @@ exit 1
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             }],
         });
         assert_eq!(canonical.execution_settlement_issue_numbers(), vec![42]);
@@ -31890,6 +32032,7 @@ exit 1
                 review_passed: Some(true),
                 review_basis: None,
                 review_stands: false,
+                review_tally: Default::default(),
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -31979,6 +32122,7 @@ exit 1
                 review_passed: None,
                 review_basis: None,
                 review_stands: false,
+                review_tally: Default::default(),
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -32120,6 +32264,7 @@ exit 1
                     review_passed: None,
                     review_basis: None,
                     review_stands: false,
+                    review_tally: Default::default(),
                     corrected_delivery: None,
                     wait: None,
                     wait_control: None,
@@ -32162,6 +32307,7 @@ exit 1
                     review_passed: None,
                     review_basis: None,
                     review_stands: false,
+                    review_tally: Default::default(),
                     corrected_delivery: None,
                     wait: None,
                     wait_control: None,
@@ -32254,6 +32400,7 @@ exit 1
                 review_passed: None,
                 review_basis: None,
                 review_stands: false,
+                review_tally: Default::default(),
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -33230,6 +33377,7 @@ exit 1
                 review_passed: Some(true),
                 review_basis: None,
                 review_stands: false,
+                review_tally: Default::default(),
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -33364,6 +33512,7 @@ exit 1
                 review_passed: Some(true),
                 review_basis: None,
                 review_stands: false,
+                review_tally: Default::default(),
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -33525,6 +33674,7 @@ exit 1
                 review_passed: Some(true),
                 review_basis: None,
                 review_stands: false,
+                review_tally: Default::default(),
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -33967,6 +34117,7 @@ exit 1
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -34227,6 +34378,7 @@ exit 1
                     review_passed: None,
                     review_basis: None,
                     review_stands: false,
+                    review_tally: Default::default(),
                     corrected_delivery: None,
                     wait: None,
                     wait_control: None,
@@ -35296,6 +35448,7 @@ exit 1
                     review_passed: None,
                     review_basis: None,
                     review_stands: false,
+                    review_tally: Default::default(),
                     corrected_delivery: None,
                     wait: None,
                     wait_control: None,
@@ -35613,6 +35766,7 @@ exit 1
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,

@@ -62,6 +62,12 @@ export function dateAndClock(value, now = new Date()) {
   return at ? say`${dayInWords(date, at, at.year !== parts(now).year)}, ${`${at.hour}:${at.minute}`}` : "";
 }
 
+// "14:30", or with the date when it is another day; "" when it is not a time.
+export function clockTime(value) {
+  if (!value) return "";
+  return new Date(value).toDateString() === new Date().toDateString() ? clockOf(value) : dateAndClock(value);
+}
+
 // How long something has lasted, in its largest unit.
 export function formatElapsed(value, now = new Date()) {
   const time = typeof value === "string" && value ? Date.parse(value) : NaN;

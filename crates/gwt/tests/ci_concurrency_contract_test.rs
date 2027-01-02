@@ -712,7 +712,7 @@ fn an_unrelated_change_skips_only_the_checks_it_cannot_affect() {
             );
         }
     }
-    assert_eq!(conditional, ["Measure headed WebView E2E"]);
+    assert_eq!(conditional, ["Measure headless WebView E2E"]);
 }
 
 /// The protected check is a small job after the browser run, so a review that
@@ -753,7 +753,11 @@ fn a_late_visual_review_does_not_run_the_browsers_again() {
     );
     let script = record["run"].as_str().unwrap();
     for part in [
-        "(headed CI $GITHUB_RUN_ID/$EVIDENCE_ATTEMPT, $PR_HEAD)",
+        // Issue #9937: the run is headless and is named so. The line that an
+        // earlier gwt taught still counts.
+        "expected=\"Agent Visual Check: pass (headless CI $GITHUB_RUN_ID/$EVIDENCE_ATTEMPT, $PR_HEAD)\"",
+        "earlier=\"Agent Visual Check: pass (headed CI $GITHUB_RUN_ID/$EVIDENCE_ATTEMPT, $PR_HEAD)\"",
+        "index($expected) != null or index($earlier) != null",
         "test -n \"$EVIDENCE_ATTEMPT\"",
         ".user.login == $author",
     ] {

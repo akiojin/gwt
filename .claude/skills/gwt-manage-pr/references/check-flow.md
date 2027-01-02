@@ -14,14 +14,15 @@
 4. Resolve the current branch PR with JSON operation `pr.current`.
    - Use JSON operation `pr.view` for detailed inspection when a PR exists.
    - Treat the literal line `no current pull request` as the canonical no-PR sentinel.
-   - If the PR reports `mergeable: CONFLICTING`, `DIRTY`, or `BEHIND`, route to `FIX` immediately.
+   - If an open PR reports `mergeable: CONFLICTING`, `DIRTY`, or `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`, route to `FIX` immediately.
    - Treat any lower-level GitHub REST lookup as internal transport, not the normal path.
-5. Classify:
-   - No PR found --> `NO_PR` + `CREATE_PR`
-   - Any OPEN PR where `merged_at == null` and merge state is clean --> `UNMERGED_PR_EXISTS` + `PUSH_ONLY`
-   - Any OPEN PR where `merged_at == null` and `mergeable: CONFLICTING|DIRTY|BEHIND` --> `OPEN_PR_BLOCKED` + `FIX`
-   - Only CLOSED and unmerged PRs exist --> `CLOSED_UNMERGED_ONLY` + `CREATE_PR`
-   - At least one merged, no open unmerged --> post-merge commit check
+5. Count the commits the base does not have: `N = git rev-list --count "origin/<base>..HEAD"`.
+6. Classify:
+   - The PR state, an open PR's merge state, or `N` cannot be read --> `CHECK_FAILED` + `MANUAL_CHECK`
+   - Any OPEN PR where `merged_at == null` and one of those merge states applies --> `OPEN_PR_BLOCKED` + `FIX`
+   - Any other OPEN PR where `merged_at == null` --> `UNMERGED_PR_EXISTS` + `PUSH_ONLY`, or + `FIX` when `N = 0` (check CI / reviews / conflicts)
+   - No open PR and `N = 0` --> `NOTHING_NEW` + `NO_ACTION`
+   - No open PR and `N > 0` --> `CREATE_PR`, with `CLOSED_UNMERGED_ONLY` when only closed unmerged PRs exist, otherwise `NO_PR`
 
 ## Output Contract
 
@@ -32,14 +33,16 @@ Human-readable summary by default. JSON only if explicitly requested.
 | Status | Prefix | Action |
 |--------|--------|--------|
 | `NO_PR` | `>>` | `CREATE PR` |
-| `UNMERGED_PR_EXISTS` | `>` | `PUSH ONLY` |
+| `CLOSED_UNMERGED_ONLY` | `>>` | `CREATE PR` |
+| `UNMERGED_PR_EXISTS` | `>` / `~` | `PUSH ONLY`, or `FIX` when `N = 0` |
 | `OPEN_PR_BLOCKED` | `~` | `FIX` |
+| `NOTHING_NEW` | `--` | `NO ACTION` |
 | `CHECK_FAILED` | `!!` | `MANUAL CHECK` |
 
 ### Per-status format
 
 - **NO_PR:**
-  `>> CREATE PR -- No PR exists for <head> -> <base>.`
+  `>> CREATE PR -- <N> new commit(s) for <head> -> <base> not covered by any PR.`
 
 - **UNMERGED_PR_EXISTS:**
 
@@ -48,10 +51,12 @@ Human-readable summary by default. JSON only if explicitly requested.
      PR: #<number> <url>
   ```
 
+  With `N = 0`: `~ FIX -- PR #<number> open, checking CI/reviews/conflicts.`
+
 - **OPEN_PR_BLOCKED:**
 
   ```text
-  ~ FIX -- PR #<number> is blocked by `mergeable: CONFLICTING|DIRTY|BEHIND`.
+  ~ FIX -- PR #<number> is blocked by `mergeable: <merge state>`.
      PR: #<number> <url>
   ```
 
@@ -61,6 +66,9 @@ Human-readable summary by default. JSON only if explicitly requested.
   >> CREATE PR -- No open PR exists for <head> -> <base>; only closed unmerged PRs were found.
      Last closed PR: #<number> <url>
   ```
+
+- **NOTHING_NEW:**
+  `-- NO ACTION -- No commits ahead of <base>, no open PR.`
 
 - **CHECK_FAILED:**
 
@@ -93,25 +101,67 @@ if [ -z "$base" ]; then
 fi
 
 commit_count="$(git rev-list --count "origin/$base..HEAD")"
-if ! pr_summary="$("$GWT_BIN" <<'JSON' 2>/tmp/gwt-pr-current.err
+if ! pr_response="$("$GWT_BIN" <<'JSON' 2>/tmp/gwt-pr-current.err
 {"schema_version":1,"operation":"pr.current","params":{}}
 JSON
 )"; then
-  status="CHECK_FAILED"; action="MANUAL_CHECK"
+  pr_status="CHECK_FAILED"; action="MANUAL_CHECK"
   reason="$(cat /tmp/gwt-pr-current.err)"
   printf '!! MANUAL CHECK -- Could not determine PR status.\n   Reason: %s\n' "$reason" >&2
   exit 1
 fi
+# gwtd prints one JSON envelope; the text lines are its `output`.
+if ! pr_summary="$(printf '%s' "$pr_response" | jq -er 'select(.ok) | .output')"; then
+  pr_status="CHECK_FAILED"; action="MANUAL_CHECK"
+  printf '!! MANUAL CHECK -- Could not determine PR status.\n   Reason: pr.current returned no text output\n' >&2
+  exit 1
+fi
+# The newest PR can be a finished one; only an open PR's merge state routes.
+pr_state="$(printf '%s\n' "$pr_summary" | sed -n \
+  -e 's/^no current pull request$/NONE/p' \
+  -e 's/^PR #[0-9]* \[\([A-Z]*\)\].*/\1/p' | head -n1)"
 merge_state="$(printf '%s\n' "$pr_summary" | sed -n 's/^mergeable: //p' | head -n1)"
 
-if printf '%s\n' "$pr_summary" | grep -qx 'no current pull request'; then
-  status="NO_PR"; action="CREATE_PR"
-elif printf '%s\n' "$merge_state" | grep -Eq '^(CONFLICTING|DIRTY|BEHIND)$'; then
-  status="OPEN_PR_BLOCKED"; action="FIX"
-elif printf '%s\n' "$pr_summary" | grep -q '\[OPEN\]'; then
-  status="UNMERGED_PR_EXISTS"; action="PUSH_ONLY"
+# What cannot be read decides nothing: stop before anything is written.
+missing=""
+case "$pr_state" in
+  OPEN) [ -n "$merge_state" ] || missing="the merge state" ;;
+  NONE|CLOSED|MERGED) ;;
+  *) missing="the PR state" ;;
+esac
+[ -n "$commit_count" ] || missing="the commit count"
+if [ -n "$missing" ]; then
+  pr_status="CHECK_FAILED"; action="MANUAL_CHECK"
+  printf '!! MANUAL CHECK -- Could not determine PR status.\n   Reason: %s is unknown\n' "$missing" >&2
+  exit 1
+fi
+
+# A failed read or a missing row leaves strict unknown, which synchronizes.
+behind_may_stay() {
+  number="$(printf '%s\n' "$pr_summary" | sed -n 's/^PR #\([0-9]*\) .*/\1/p' | head -n1)"
+  printf '%s' '{"schema_version":1,"operation":"pr.list","params":{}}' | "$GWT_BIN" |
+    jq -e --argjson number "${number:-0}" '.data.pull_requests[]
+      | select(.number == $number)
+      | .required_status_checks_strict == false
+        or ((.default_action // "") | startswith("leave:"))' >/dev/null
+}
+
+if [ "$pr_state" != OPEN ]; then merge_state=""; fi
+if printf '%s\n' "$merge_state" | grep -Eq '^(CONFLICTING|DIRTY)$'; then
+  pr_status="OPEN_PR_BLOCKED"; action="FIX"
+elif [ "$merge_state" = BEHIND ] && ! behind_may_stay; then
+  pr_status="OPEN_PR_BLOCKED"; action="FIX"
+elif [ "$pr_state" = OPEN ] && [ "$commit_count" -gt 0 ]; then
+  pr_status="UNMERGED_PR_EXISTS"; action="PUSH_ONLY"
+elif [ "$pr_state" = OPEN ]; then
+  pr_status="UNMERGED_PR_EXISTS"; action="FIX"
+elif [ "$commit_count" -eq 0 ]; then
+  pr_status="NOTHING_NEW"; action="NO_ACTION"
+elif [ "$pr_state" = CLOSED ]; then
+  pr_status="CLOSED_UNMERGED_ONLY"; action="CREATE_PR"
 else
-  status="NO_ACTION"; action="NO_ACTION"
+  # After a merge, the new commits are in no PR.
+  pr_status="NO_PR"; action="CREATE_PR"
 fi
 
 # For checks/reviews/threads, continue with JSON operations:

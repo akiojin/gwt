@@ -74,10 +74,10 @@ test.describe("Accounts", () => {
     const codex = surface(page).locator('[data-account="codex"]');
     await expect(codex).toContainText(/OpenAI ChatGPT.*Codex/);
     await expect(codex.locator(".op-usage-win").nth(0)).toContainText(/5-hour\s*96%/);
-    await expect(codex.locator(".op-usage-bar__fill").first()).toHaveAttribute("data-severity", "danger");
+    await expect(codex.locator(".cells").first()).toHaveAttribute("data-severity", "danger");
     const claude = surface(page).locator('[data-account="claude"]');
     await expect(claude).toContainText(/Weekly\s*80%/);
-    await expect(claude.locator(".op-usage-bar__fill")).toHaveAttribute("data-severity", "warning");
+    await expect(claude.locator(".cells")).toHaveAttribute("data-severity", "warning");
 
     // A limit reported by the backend reaches the row as it is.
     await emitProviderUsage(page, [{ provider: "codex", plan: "pro", limit_reached: true,
@@ -108,7 +108,7 @@ test.describe("Accounts", () => {
     const windows = card.locator(".op-usage-win");
     await expect(windows.nth(0)).toContainText(/5-hour\s*96%/);
     await expect(windows.nth(0).locator(".op-usage-win__reset")).not.toBeEmpty();
-    await expect(windows.nth(0).locator(".op-usage-bar__fill")).toHaveAttribute("data-severity", "danger");
+    await expect(windows.nth(0).locator(".cells")).toHaveAttribute("data-severity", "danger");
     await expect(windows.nth(1)).toContainText(/Weekly\s*29%/);
     await expect(surface(page).getByRole("region", { name: "Usage and limits" }).getByRole("checkbox")).toHaveCount(0);
 

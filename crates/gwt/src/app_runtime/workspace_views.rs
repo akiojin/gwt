@@ -1978,11 +1978,18 @@ fn active_work_items_from_projection(
                     })
                     .to_string()
             };
-            let status_text = if is_current_projection {
+            // The shared record keeps the last words of its Work after it is done.
+            let current_words = is_current_projection
+                && history.is_none_or(|history| !work_is_closed(&history.status_category));
+            let status_text = if current_words {
                 projection.status_text.clone()
+            } else if let Some(closed) =
+                history.filter(|history| work_is_closed(&history.status_category))
+            {
+                workspace_history_status_text(closed)
             } else {
                 history
-                    .and_then(|item| item.summary.clone().or_else(|| item.intent.clone()))
+                    .and_then(workspace_history_words)
                     .unwrap_or_else(|| {
                         if blocked_agents > 0 {
                             format!("{blocked_agents} blocked agents")
@@ -2038,22 +2045,18 @@ fn active_work_items_from_projection(
                 status_category,
                 status_text,
                 summary: history
-                    .and_then(|item| item.summary.clone().or_else(|| item.intent.clone()))
-                    .or_else(|| {
-                        is_current_projection
-                            .then(|| projection.summary.clone())
-                            .flatten()
-                    }),
+                    .and_then(workspace_history_words)
+                    .or_else(|| current_words.then(|| projection.summary.clone()).flatten()),
                 progress_summary: history
                     .and_then(|item| item.progress_summary.clone())
                     .or_else(|| {
-                        is_current_projection
+                        current_words
                             .then(|| projection.progress_summary.clone())
                             .flatten()
                     }),
                 work_summary,
                 owner: owner_value,
-                next_action: if is_current_projection {
+                next_action: if current_words {
                     projection.next_action.clone()
                 } else {
                     None
@@ -2130,6 +2133,31 @@ fn active_work_items_from_projection(
     active_works
 }
 
+fn work_is_closed(status_category: &str) -> bool {
+    matches!(status_category, "done" | "discarded")
+}
+
+/// What a row says about a recorded Work. What a closed one set out to do is no
+/// state of it (Issue #9839).
+fn workspace_history_words(work: &gwt::WorkspaceHistoryView) -> Option<String> {
+    work.summary.clone().or_else(|| {
+        work.intent
+            .clone()
+            .filter(|_| !work_is_closed(&work.status_category))
+    })
+}
+
+fn workspace_history_status_text(work: &gwt::WorkspaceHistoryView) -> String {
+    workspace_history_words(work).unwrap_or_else(|| {
+        match work.status_category.as_str() {
+            "done" => "Done",
+            "discarded" => "Discarded",
+            _ => "Paused",
+        }
+        .to_string()
+    })
+}
+
 /// SPEC-2359 Phase W-12 Slice 5a (FR-350): append Paused `active_works` rows for
 /// retained Work-history items that have no live agent group. A history item is
 /// Paused when it is incomplete (not Done) and is not already represented by a
@@ -2185,15 +2213,7 @@ fn append_paused_work_items(
             .or_else(|| work.summary.clone())
             .or_else(|| work.intent.clone())
             .unwrap_or_else(|| work.id.clone());
-        let status_text = work
-            .summary
-            .clone()
-            .or_else(|| work.intent.clone())
-            .unwrap_or_else(|| match work.status_category.as_str() {
-                "done" => "Done".to_string(),
-                "discarded" => "Discarded".to_string(),
-                _ => "Paused".to_string(),
-            });
+        let status_text = workspace_history_status_text(work);
         // SPEC-3075: a paused/backfill Work has no live agent — surface the
         // purpose recorded in the journal (agent `title-summary`), then a
         // non-identifier recorded title. PR title / commit subject layer on top
@@ -2219,7 +2239,7 @@ fn append_paused_work_items(
                 "idle".to_string()
             },
             status_text,
-            summary: work.summary.clone().or_else(|| work.intent.clone()),
+            summary: workspace_history_words(work),
             progress_summary: work.progress_summary.clone(),
             work_summary,
             owner: work.owner.clone(),
@@ -2453,8 +2473,8 @@ fn workspace_work_item_view_from_item_with_owner_ledgers(
         id: item.id.clone(),
         title: item.title.clone(),
         intent: item.intent.clone(),
-        summary: item.summary.clone(),
-        progress_summary: item.progress_summary.clone(),
+        summary: item.summary_for_now().map(str::to_owned),
+        progress_summary: item.progress_for_now().map(str::to_owned),
         status_category: workspace_work_status_category(item).into(),
         owner: item.owner.clone(),
         created_at: item.created_at.to_rfc3339_seconds(),
@@ -4667,6 +4687,26 @@ fn merge_workspace_projection_membership_cache_only(
 
     let mut fresh_view =
         active_work_projection_from_saved_with_journal(fresh, Vec::new(), Vec::new(), None);
+    // The fresh view knows no history: its words for a closed Work are the ones
+    // the shared record kept from before the close (Issue #9839).
+    for row in &mut fresh_view.active_works {
+        // Without history a row can be named after its branch.
+        let assigned = row
+            .agents
+            .iter()
+            .find_map(|agent| agent.workspace_id.as_deref())
+            .unwrap_or(&row.id);
+        let closed = cached
+            .works
+            .iter()
+            .find(|work| work.id == assigned && work_is_closed(&work.status_category));
+        if let Some(work) = closed {
+            row.status_text = workspace_history_status_text(work);
+            row.summary = workspace_history_words(work);
+            row.progress_summary = work.progress_summary.clone();
+            row.next_action = None;
+        }
+    }
     assign_and_merge_workspace_groups_cache_only(&mut fresh_view.active_works, project_root);
     move_cached_agents_into_fresh(&mut fresh_view.agents, &mut top_level_agents);
     move_cached_agents_into_fresh(&mut fresh_view.unassigned_agents, &mut top_level_agents);
@@ -5570,6 +5610,9 @@ impl AppRuntime {
         context: &ProjectContext,
         events: &[OutboundEvent],
     ) {
+        for event in events {
+            self.keep_commits(context, &event.event);
+        }
         if events.iter().any(|event| match &event.event {
             BackendEvent::AgentRoster { roster, .. } => {
                 roster.project_key == context.project_key.as_str()
@@ -5673,7 +5716,7 @@ impl AppRuntime {
     }
 
     pub(crate) fn agent_roster_refreshed_events(
-        &self,
+        &mut self,
         context: &ProjectContext,
         foreground: &Arc<()>,
         event: BackendEvent,
@@ -5681,6 +5724,7 @@ impl AppRuntime {
         if !self.agent_roster_refresh_is_current(context, foreground) {
             return Vec::new();
         }
+        self.keep_commits(context, &event);
         vec![OutboundEvent::project(context.project_key.clone(), event)]
     }
 
@@ -10413,5 +10457,138 @@ mod roster_board_history_tests {
             ["first", "second"],
         );
         assert_eq!(loads(), before + 1, "a new post is decoded");
+    }
+}
+
+#[cfg(test)]
+mod finished_work_words_tests {
+    use super::*;
+    use gwt_core::{
+        timestamp::UtcTimestamp,
+        workspace_projection::{
+            WorkEvent, WorkEventKind, WorkItemsProjection, WorkspaceAgentSummary,
+            WorkspaceExecutionContainerRef, WorkspaceProjection, WorkspaceStatusCategory,
+        },
+    };
+
+    const WAITING: &str = "The check waits for its turn";
+
+    fn work(worktree: &Path, result: Option<&str>) -> WorkItemsProjection {
+        let at = |second| UtcTimestamp::from_unix_seconds(second).unwrap();
+        let mut works = WorkItemsProjection::empty(at(1));
+        let mut start = WorkEvent::new(WorkEventKind::Start, "work-one", at(1));
+        start.title = Some("Fix the queue".into());
+        start.agent_session_id = Some("session-one".into());
+        start.execution_container = Some(WorkspaceExecutionContainerRef {
+            branch: Some("work/issue-9839".into()),
+            worktree_path: Some(worktree.to_path_buf()),
+            pr_number: None,
+            pr_url: None,
+            pr_state: None,
+        });
+        works.apply_event(start);
+        let mut waiting = WorkEvent::new(WorkEventKind::Update, "work-one", at(2));
+        waiting.intent = Some(WAITING.into());
+        waiting.summary = Some(WAITING.into());
+        waiting.progress_summary = result.map(str::to_owned);
+        works.apply_event(waiting);
+        works
+    }
+
+    fn shared_record(
+        folder: &Path,
+        agent_status: Option<WorkspaceStatusCategory>,
+    ) -> WorkspaceProjection {
+        let mut projection = WorkspaceProjection::default_for_project(folder);
+        projection.id = "work-one".into();
+        projection.status_text = WAITING.into();
+        projection.summary = Some(WAITING.into());
+        projection.progress_summary = Some(WAITING.into());
+        projection.next_action = Some(WAITING.into());
+        if let Some(status) = agent_status {
+            let mut agent: WorkspaceAgentSummary = serde_json::from_value(serde_json::json!({
+                "session_id": "session-one", "agent_id": "codex", "display_name": "Codex",
+                "status_category": "idle", "affiliation_status": "assigned",
+                "workspace_id": "work-one", "updated_at": "2026-12-20T00:00:00Z",
+                "branch": "work/issue-9839", "worktree_path": folder,
+            }))
+            .unwrap();
+            agent.status_category = status;
+            projection.agents.push(agent);
+        }
+        projection
+    }
+
+    fn view(
+        record: &WorkspaceProjection,
+        works: &WorkItemsProjection,
+    ) -> gwt::ActiveWorkProjectionView {
+        let works = works
+            .work_items
+            .iter()
+            .map(|item| {
+                workspace_work_item_view_from_item(
+                    item,
+                    &HashMap::new(),
+                    ResumeBranchIndex::scanned(None),
+                )
+            })
+            .collect::<Vec<_>>();
+        active_work_projection_from_saved_with_journal(record.clone(), Vec::new(), works, None)
+    }
+
+    /// Issue #9839: what a Work waited for is no state of it once it is done.
+    #[test]
+    fn a_finished_work_shows_its_result_and_an_open_one_what_it_waits_for() {
+        let folder = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(folder.path());
+        for agent in [
+            Some(WorkspaceStatusCategory::Idle),
+            Some(WorkspaceStatusCategory::Active),
+            None,
+        ] {
+            for result in [None, Some("Delivered in PR 8805")] {
+                let mut works = work(folder.path(), result);
+                let record = shared_record(folder.path(), agent);
+                let row = |view: &gwt::ActiveWorkProjectionView| match view.active_works.as_slice()
+                {
+                    [row] => row.clone(),
+                    rows => panic!("one row: {rows:?}"),
+                };
+                let open = row(&view(&record, &works));
+                assert_eq!(open.status_text, WAITING, "agent {agent:?}");
+                assert_eq!(open.summary.as_deref(), Some(WAITING));
+
+                let mut done = WorkEvent::new(
+                    WorkEventKind::Done,
+                    "work-one",
+                    UtcTimestamp::from_unix_seconds(3).unwrap(),
+                );
+                done.status_category = Some(WorkspaceStatusCategory::Done);
+                works.apply_event(done);
+                let mut cached = view(&record, &works);
+                assert_eq!(row(&cached).status_text, result.unwrap_or("Done"));
+                // Refreshes between two readings of the history know only the
+                // shared record.
+                for refresh in 0..3 {
+                    if refresh > 0 {
+                        merge_workspace_projection_membership_cache_only(
+                            &mut cached,
+                            folder.path(),
+                            record.clone(),
+                        );
+                    }
+                    let finished = row(&cached);
+                    assert_eq!(
+                        finished.summary.as_deref(),
+                        result,
+                        "agent {agent:?}, {refresh}"
+                    );
+                    assert_eq!(finished.progress_summary.as_deref(), result);
+                    assert_ne!(finished.status_text, WAITING);
+                    assert_eq!(finished.next_action, None);
+                }
+            }
+        }
     }
 }

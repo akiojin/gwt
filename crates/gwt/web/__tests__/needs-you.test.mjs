@@ -350,7 +350,7 @@ test("an answered question stays in the chat, also after a reload, and can be ta
     conversation: { conversation_id: "c", has_older: true, messages: [said("m1", 30, "First"), said("m2", 10, "Second")] } });
   const lines = [...document.querySelectorAll(".gwt-home__timeline > article:not([data-home-greeting])")].map(node => node.textContent);
   assert.equal(lines.length, 4, "neither the PM's own answer nor one from before what is read");
-  assert.match(lines[1], /Question b\? #7Answered: Keep it 20/);
+  assert.match(lines[1], /Question b\? #7Answered: Keep it (\w+ \d+, (\d{4}, )?)?\d\d:\d\d(?!\d)/, "with the time of the answer (FR-062)");
   assert.match(lines[3], /Question e\?.*Answered: Send it/);
   assert.equal(document.querySelectorAll("[data-home-take-back]").length, 1);
   await press(document.querySelector("[data-home-take-back]"));
@@ -378,6 +378,20 @@ test("what gwt tells the PM by itself leaves the draft alone", async () => {
   chat.receive({ kind: "pane_send_result", request_id: sent.request_id, ok: true, error: null });
   await settle();
   assert.equal(draft().value, "Half a message");
+});
+
+test("what gwt tells the PM goes before the talk was read, and opens nothing", async () => {
+  const { document, window } = parseHTML('<!doctype html><html><body></body></html>');
+  Object.assign(window, { location: new URL(`http://localhost/p/${KEY}`), setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} });
+  Object.assign(globalThis, { document, window });
+  const sent = [], opened = [];
+  const chat = createProjectChat({ document, window, projectKey: KEY, send: message => { sent.push(message); return "sent"; },
+    onOpenThemes() {}, onDecisionsChange() {}, onOpenTask() {}, onAskPm: () => opened.push("chat") });
+  chat.connected();
+  chat.tell("I stopped the theme.");
+  await settle();
+  assert.deepEqual(sent.filter(({ kind }) => kind === "home_pm_send").map(({ project_key: key, text }) => [key, text]), [[KEY, "I stopped the theme.\r"]]);
+  assert.deepEqual(opened, []);
 });
 
 test("asking the PM opens the chat with the question in the draft, beside what was already typed", async () => {

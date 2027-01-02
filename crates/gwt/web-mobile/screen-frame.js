@@ -4,7 +4,7 @@
 // decides about each kind of request. What it wants of this page is looked at
 // here, and never becomes a part of this page.
 
-import { THERE } from "./device.js";
+import { HERE, THERE } from "./device.js";
 import { Uploads } from "./uploads.js";
 import { say } from "./say.js";
 
@@ -20,11 +20,43 @@ const AWAY_MS = 30_000;
 const AGAIN_MOST = 3;
 const AGAIN_MS = 60_000;
 
+/// What may open from the computer's screens, in a window of its own: GitHub,
+/// and where the makers of the agents sign a person in and show their plan.
+/// The text of a sign-in comes from a program, so its links are held to these.
+const OPENS = new Set([
+  "github.com",
+  "claude.ai", "claude.com", "platform.claude.com", "console.anthropic.com",
+  "auth.openai.com", "chatgpt.com",
+  "accounts.x.ai", "x.ai",
+  "accounts.google.com",
+]);
+
 const WHY = {
   computer: say`Do this on ${THERE}.`,
   later: say`This is not on the phone yet. Do it on ${THERE}.`,
-  too_long: say`This is too long for the phone.`,
+  sure: say`Nothing was done. Choose it once more, and say yes when you are asked.`,
 };
+/// What a computer could not send, by the kind of its event.
+const LONG = {
+  active_work_projection: say`The list of work is too long for this ${HERE}. Look at it on ${THERE}.`,
+  active_work_projection_patch: say`The list of work is too long for this ${HERE}. Look at it on ${THERE}.`,
+  agent_roster: say`The agent history is too long for this ${HERE}. Look at it on ${THERE}.`,
+  finished_work: say`The list of finished tasks is too long for this ${HERE}. Look at it on ${THERE}.`,
+  issue_monitor_inbox: say`The list of tasks is too long for this ${HERE}. Look at it on ${THERE}.`,
+  issue_monitor_status: say`The list of tasks is too long for this ${HERE}. Look at it on ${THERE}.`,
+  knowledge_detail: say`This task is too long for this ${HERE}. Look at it on ${THERE}.`,
+  knowledge_entries: say`The list of tasks is too long for this ${HERE}. Look at it on ${THERE}.`,
+  knowledge_search_results: say`The list of tasks is too long for this ${HERE}. Look at it on ${THERE}.`,
+  repository: say`What you opened is too long for this ${HERE}. Look at it on ${THERE}.`,
+  session_history: say`This conversation is too long for this ${HERE}. Look at it on ${THERE}.`,
+  session_work: say`This conversation is too long for this ${HERE}. Look at it on ${THERE}.`,
+  spec_detail: say`This spec is too long for this ${HERE}. Look at it on ${THERE}.`,
+  specs: say`The list of specs is too long for this ${HERE}. Look at it on ${THERE}.`,
+  task_notes: say`The notes on this task are too long for this ${HERE}. Look at it on ${THERE}.`,
+};
+const tooLong = kind => kind
+  ? LONG[kind] ?? say`Something on this screen is too long for this ${HERE}. Look at it on ${THERE}.`
+  : say`What you sent is too long for this ${HERE}. Make it shorter, or send it on ${THERE}.`;
 
 const bytesFrom = text => Uint8Array.from(atob(text), character => character.charCodeAt(0));
 const hexOf = async bytes => [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -104,6 +136,8 @@ export class ScreenFrame {
     this.sending = new Map();
     // What was unpacked first is told first.
     this.turn = Promise.resolve();
+    // What was too long since the person came to what they look at.
+    this.told = new Set();
     this.note = element("p", { className: "note screen-note", role: "status", hidden: true });
     host.append(this.note);
   }
@@ -141,12 +175,23 @@ export class ScreenFrame {
 
   /// One of the screens, at once or when the pages are there.
   choose(screen) {
+    this.moved();
     this.chosen = screen;
     if (this.running) this.port.postMessage({ screen });
   }
 
+  /// One task of the project, which the pages open by their address.
+  openTask(issue) {
+    this.at = `/p/${this.project}?issue=${issue}`;
+    this.chosen = null;
+    if (!this.loaded) return;
+    this.drop();
+    this.draw(this.loaded);
+  }
+
   /// They look at something else, often only for a moment.
   away(after = AWAY_MS) {
+    this.moved();
     clearTimeout(this.leaving);
     // A file that is on its way arrives first.
     if (this.shown) this.leaving = setTimeout(() => this.sending.size ? this.away(after) : this.rest(), after);
@@ -221,6 +266,7 @@ export class ScreenFrame {
     if (url?.pathname !== `/p/${this.project}`) return this.say(WHY.later);
     this.at = url.pathname + url.search;
     this.chosen = null;
+    this.moved();
     this.again();
   }
 
@@ -275,8 +321,10 @@ export class ScreenFrame {
       this.running = true;
       if (this.chosen) this.choose(this.chosen);
       this.started();
-    } else if (this.screens.includes(shows)) this.shows(shows);
-    else if (upload) this.upload(id, upload, name);
+    } else if (this.screens.includes(shows)) {
+      this.moved();
+      this.shows(shows);
+    } else if (upload) this.upload(id, upload, name);
     else if (takeBack) this.takeBack(takeBack);
     else if (connect) {
       this.wanted = true;
@@ -299,10 +347,10 @@ export class ScreenFrame {
     }
   }
 
-  /// Only GitHub's own pages open from here, in a window of their own.
+  /// Only the pages of [`OPENS`] open from here, in a window of their own.
   follow(address) {
     const url = URL.canParse(address) ? new URL(address) : null;
-    if (url?.protocol === "https:" && url.host === "github.com" && !url.username) this.open(url.href, "_blank", "noopener");
+    if (url?.protocol === "https:" && OPENS.has(url.host) && !url.username) this.open(url.href, "_blank", "noopener");
     else this.say(say`Open this link on ${THERE}.`);
   }
 
@@ -315,7 +363,8 @@ export class ScreenFrame {
     } else if (event.type === "screen_closed") {
       this.close();
     } else if (event.type === "screen_refused") {
-      this.say(WHY[event.why] ?? WHY.later);
+      if (event.why === "too_long") this.sayTooLong(event.kind);
+      else this.say(WHY[event.why] ?? WHY.later);
     } else if (event.type === "screen_files") {
       this.hash = event.hash;
       if (event.same) this.files?.resolve({ hash: event.hash });
@@ -337,6 +386,21 @@ export class ScreenFrame {
     const { port } = this;
     const text = whole.gzip ? unpacked(whole.bytes) : new TextDecoder().decode(whole.bytes);
     this.turn = this.turn.then(async () => port?.postMessage({ text: await text })).catch(() => port?.postMessage({ closed: true }));
+  }
+
+  /// The computer sends some lists again and again. A person who stays hears
+  /// once that one of them does not come.
+  sayTooLong(kind) {
+    if (kind && this.told.has(kind)) return;
+    this.told.add(kind);
+    this.say(tooLong(kind));
+  }
+
+  /// They look at something else, so what was said about the last is over.
+  moved() {
+    clearTimeout(this.saying);
+    this.note.hidden = true;
+    this.told.clear();
   }
 
   say(words) {

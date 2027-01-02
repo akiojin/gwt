@@ -102,15 +102,15 @@ function Correct({ view, problem, actions }) {
             change({ completion_conditions: draft.completion_conditions.map((item, at) => (at === index ? value : item)) }); }} /></label>
       ))}
       <div className="project-themes__actions">
-        <button type="button" onClick={() => change({ completion_conditions: [...draft.completion_conditions, ""] })}>{COPY.addCondition}</button>
+        <button type="button" className="wizard-button" onClick={() => change({ completion_conditions: [...draft.completion_conditions, ""] })}>{COPY.addCondition}</button>
         <span className="project-themes__hint">{COPY.emptyCondition}</span>
       </div>
       <label><span>{COPY.why}</span><textarea rows={2} value={reason} onInput={event => setReason(event.currentTarget.value)} /></label>
       {view.data.editable_draft && words(view.data.editable_draft) !== words(base) ? <p className="project-themes__meta" role="status">{COPY.otherWords}</p> : null}
       <Failure>{problem || view.sendError}</Failure>
       <div className="project-themes__actions">
-        <button type="button" disabled={view.sending} onClick={actions.cancelChange}>{COPY.cancel}</button>
-        <button type="submit" className="project-themes__primary" disabled={view.sending || view.reading || !draft.title.trim() || !draft.purpose.trim() || !conditions.length || !reason.trim()}>
+        <button type="button" className="wizard-button" disabled={view.sending} onClick={actions.cancelChange}>{COPY.cancel}</button>
+        <button type="submit" className="wizard-button primary" disabled={view.sending || view.reading || !draft.title.trim() || !draft.purpose.trim() || !conditions.length || !reason.trim()}>
           {view.sending ? COPY.saving : COPY.save}</button>
       </div>
     </form>
@@ -157,14 +157,14 @@ function Body({ view, form, problem, actions }) {
   const possible = { complete: view.canComplete, reopen: view.canReopen, cancel: view.canCancel };
   return (
     <>
-      {view.error ? <Failure>{view.error}{" "}<button type="button" data-request-again onClick={actions.readAgain}>{COPY.retry}</button></Failure> : null}
+      {view.error ? <Failure>{view.error}{" "}<button type="button" className="wizard-button" data-request-again onClick={actions.readAgain}>{COPY.retry}</button></Failure> : null}
       {data.original?.text || data.unverified ? (
         <section className="project-themes__group" data-request-original>
           <h2>{COPY.asked}</h2>
           {data.original?.text ? <p className="project-themes__purpose">{data.original.text}</p> : null}
           {data.unverified ? <p className="project-themes__hint" data-request-unverified>{data.original?.text ? COPY.earlier : COPY.noWords}</p> : null}
           {view.message ? <div className="project-themes__actions">
-            <button type="button" data-request-message onClick={actions.openMessage}>{COPY.inConversation}</button>
+            <button type="button" className="wizard-button" data-request-message onClick={actions.openMessage}>{COPY.inConversation}</button>
           </div> : null}
         </section>
       ) : null}
@@ -176,7 +176,7 @@ function Body({ view, form, problem, actions }) {
             {data.completion_conditions?.length ? <><h2>{COPY.doneWhen}</h2><Texts items={data.completion_conditions} total={data.completion_condition_total} /></> : null}
             <div className="project-themes__actions">
               {!view.canCorrect ? null
-                : data.editable_draft ? <button type="button" data-request-correct onClick={() => actions.startChange("update")}>{COPY.edit}</button>
+                : data.editable_draft ? <button type="button" className="wizard-button" data-request-correct onClick={() => actions.startChange("update")}>{COPY.edit}</button>
                   : <span className="project-themes__hint">{COPY.notEditable}</span>}
             </div>
           </>
@@ -211,7 +211,7 @@ function Body({ view, form, problem, actions }) {
         {data.review_required && view.status !== "cancelled" ? <p>{COPY.checkAgain}</p> : null}
         {Object.keys(CHANGES).filter(change => possible[change]).map(change => (
           <Action key={change} title={CHANGES[change].title} lead={changeCopy(change, view.status).lead}>
-            <button type="button" className={CHANGES[change].danger ? "project-themes__danger" : undefined} data-request-change={change}
+            <button type="button" className={CHANGES[change].danger ? "wizard-button is-compact destructive" : "wizard-button"} data-request-change={change}
               disabled={view.sending || form !== null} onClick={() => actions.startChange(change)}>{CHANGES[change].button}</button>
           </Action>
         ))}
@@ -238,7 +238,7 @@ export function ProjectRequest({ store, actions }) {
       </header>
       {view?.data ? <Body key={key} view={view} form={form} problem={problem} actions={actions} />
         : !view ? <p className="project-themes__status">{COPY.gone}</p>
-        : view.error || !view.reading ? <Failure>{view.error || COPY.gone}{" "}<button type="button" data-request-again onClick={actions.readAgain}>{COPY.retry}</button></Failure>
+        : view.error || !view.reading ? <Failure>{view.error || COPY.gone}{" "}<button type="button" className="wizard-button" data-request-again onClick={actions.readAgain}>{COPY.retry}</button></Failure>
           : <p className="project-themes__status" role="status">{COPY.loading}</p>}
       {body && view?.data && CHANGES[form] ? createPortal(<ChangeDialog change={form} view={view} problem={problem} actions={actions} />, body) : null}
     </section>

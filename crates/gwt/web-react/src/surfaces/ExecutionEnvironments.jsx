@@ -9,7 +9,7 @@ import { AccountColumn } from "./AccountColumn.jsx";
 import { Tool, Tools, needsAttention } from "./Tools.jsx";
 import { LocalModel } from "./LocalModel.jsx";
 import { AGENT_TOOLS, AgentTool, MoreTools } from "./AgentTools.jsx";
-import { EnvironmentName, EnvironmentRuntime, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
+import { AddedOnPhone, EnvironmentName, EnvironmentRuntime, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
 import { AccountLogin, AccountSessions, CopilotSignIn, DeleteRow, ReplaceSignIn } from "./AccountPool.jsx";
 import { say, said } from "../../../web/say.js";
 
@@ -110,7 +110,7 @@ function SettingsProblem({ tool, problem, saving, onCheckAgain }) {
     <section className="exec-env__detail" aria-label={say`Settings file`} data-settings-problem>
       <h2>{say`${tool} cannot read its settings file`}</h2>
       <dl className="exec-env__facts">
-        <div><dt>{say`File`}</dt><dd><code>{problem.path}</code></dd></div>
+        <div><dt>{say`File`}</dt><dd>{problem.path ? <code>{problem.path}</code> : say`On the computer`}</dd></div>
         <div><dt>{say`What is wrong`}</dt><dd>{said(problem.reason)}{problem.line ? ` ${say`Look at line ${problem.line}.`}` : ""}</dd></div>
       </dl>
       <p className="exec-env__hint">{say`Open the file, correct it and save it. gwt does not change it.`}</p>
@@ -206,6 +206,7 @@ function Detail({ model, row, headingRef, actions }) {
             <div><dt>{say`Used by`}</dt><dd data-used-by>{environment.projects.map(project => project.title).join(", ")}</dd></div>
           ) : null}
         </dl>
+        <AddedOnPhone added={place?.addedOnPhone} />
         {account ? (
           <div className="exec-env__actions">
             {account.canSignIn ? <button type="button" disabled={model.saving} onClick={() => onSignIn(row)}>{account.replacesSignIn ? say`Sign in with another account` : account.signedIn ? say`Sign in again` : say`Sign in`}</button> : null}
@@ -298,6 +299,7 @@ export function ExecutionEnvironments({
   onAddPoolAccount = nothing, onSignInPoolAccount = nothing, onSaveCopilotAccount = nothing, onSaveApiKey = nothing, onUse = nothing,
   onLook = nothing, onForgetLook = nothing, onAddServer = nothing, onChangeServer = nothing,
   onDeletePoolAccount = nothing, onResumeNextPoolAccount = nothing, onMountLoginTerminal = nothing, onCloseLogin = nothing,
+  onPhone = false, onAnswerLogin = nothing,
 }) {
   const model = useStoreSelector(store, selectModel, { frame: true }) || {};
   const view = model.view || { name: "environments", key: null };
@@ -363,7 +365,7 @@ export function ExecutionEnvironments({
         }} />
       )}
       {login ? (
-        <AccountLogin login={login} row={rows.find(item => item.id === login.accountId)} already={rows.find(item => item.id === login.alreadyAdded)} error={model.error} onMount={onMountLoginTerminal} onClose={onCloseLogin} />
+        <AccountLogin login={login} row={rows.find(item => item.id === login.accountId)} already={rows.find(item => item.id === login.alreadyAdded)} error={model.error} onMount={onMountLoginTerminal} onClose={onCloseLogin} onPhone={onPhone} onAnswer={onAnswerLogin} onCopy={onCopy} />
       ) : target && dialog.kind === "copilot" ? (
         <CopilotSignIn row={target} saving={model.saving} onDismiss={closeDialog}
           onSave={(id, user, token) => { closeDialog(); onSaveCopilotAccount(id, user, token); }} />

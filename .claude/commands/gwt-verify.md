@@ -17,10 +17,12 @@ dedicated execution path.
 ## Usage
 
 ```text
-/gwt:gwt-verify [--mode full|pre-pr] [--headed]
+/gwt:gwt-verify [--mode full|pre-pr]
 ```
 
-If `--mode` is omitted, defaults to `full`.
+If `--mode` is omitted, defaults to `full`. `gwt-verify` has no `--headed`
+flag: gwt's own browser verification runs headless, and the gwt repository
+refuses a request for a window.
 
 ## Steps
 
@@ -43,7 +45,7 @@ If `--mode` is omitted, defaults to `full`.
 ```
 
 ```text
-/gwt:gwt-verify --mode pre-pr --headed
+/gwt:gwt-verify --mode pre-pr
 ```
 
 ## Chain Suggestion

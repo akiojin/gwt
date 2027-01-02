@@ -1,0 +1,422 @@
+/* Made by `node scripts/site-motions.mjs`. Do not edit it here. */
+:root { --site-beat: 130ms; }
+@keyframes site-works {
+  0% { background-position-x: calc(-10 * var(--cell)); }
+  16.667% { background-position-x: calc(-11 * var(--cell)); }
+  33.333% { background-position-x: calc(-12 * var(--cell)); }
+  50% { background-position-x: calc(-13 * var(--cell)); }
+  66.667% { background-position-x: calc(-14 * var(--cell)); }
+  83.333% { background-position-x: calc(-15 * var(--cell)); }
+}
+@keyframes site-works-slowly {
+  0% { background-position-x: calc(-10 * var(--cell)); }
+  16.667% { background-position-x: calc(-11 * var(--cell)); }
+  33.333% { background-position-x: calc(-12 * var(--cell)); }
+  50% { background-position-x: calc(-13 * var(--cell)); }
+  66.667% { background-position-x: calc(-14 * var(--cell)); }
+  83.333% { background-position-x: calc(-15 * var(--cell)); }
+}
+@keyframes site-walks {
+  0% { background-position-x: calc(-4 * var(--cell)); }
+  16.667% { background-position-x: calc(-5 * var(--cell)); }
+  33.333% { background-position-x: calc(-6 * var(--cell)); }
+  50% { background-position-x: calc(-7 * var(--cell)); }
+  66.667% { background-position-x: calc(-8 * var(--cell)); }
+  83.333% { background-position-x: calc(-9 * var(--cell)); }
+}
+@keyframes site-waits {
+  0% { background-position-x: calc(-16 * var(--cell)); }
+  25% { background-position-x: calc(-17 * var(--cell)); }
+  50% { background-position-x: calc(-18 * var(--cell)); }
+  75% { background-position-x: calc(-19 * var(--cell)); }
+}
+@keyframes site-rests {
+  0% { background-position-x: calc(-20 * var(--cell)); }
+  25% { background-position-x: calc(-21 * var(--cell)); }
+  50% { background-position-x: calc(-22 * var(--cell)); }
+  75% { background-position-x: calc(-23 * var(--cell)); }
+}
+@keyframes site-troubled {
+  0% { background-position-x: calc(-24 * var(--cell)); }
+  25% { background-position-x: calc(-25 * var(--cell)); }
+  50% { background-position-x: calc(-26 * var(--cell)); }
+  75% { background-position-x: calc(-27 * var(--cell)); }
+}
+@keyframes site-joy {
+  0% { background-position-x: calc(-28 * var(--cell)); }
+  20% { background-position-x: calc(-29 * var(--cell)); }
+  40% { background-position-x: calc(-30 * var(--cell)); }
+  80% { background-position-x: calc(-31 * var(--cell)); }
+}
+@keyframes site-arrives {
+  0% { background-position-x: calc(-4 * var(--cell)); translate: calc(-60 * var(--dot)); scale: none; }
+  6.667% { background-position-x: calc(-5 * var(--cell)); translate: calc(-56 * var(--dot)); scale: none; }
+  13.333% { background-position-x: calc(-6 * var(--cell)); translate: calc(-52 * var(--dot)); scale: none; }
+  20% { background-position-x: calc(-7 * var(--cell)); translate: calc(-48 * var(--dot)); scale: none; }
+  26.667% { background-position-x: calc(-8 * var(--cell)); translate: calc(-44 * var(--dot)); scale: none; }
+  33.333% { background-position-x: calc(-9 * var(--cell)); translate: calc(-40 * var(--dot)); scale: none; }
+  40% { background-position-x: calc(-4 * var(--cell)); translate: calc(-36 * var(--dot)); scale: none; }
+  46.667% { background-position-x: calc(-5 * var(--cell)); translate: calc(-32 * var(--dot)); scale: none; }
+  53.333% { background-position-x: calc(-6 * var(--cell)); translate: calc(-28 * var(--dot)); scale: none; }
+  60% { background-position-x: calc(-7 * var(--cell)); translate: calc(-24 * var(--dot)); scale: none; }
+  66.667% { background-position-x: calc(-8 * var(--cell)); translate: calc(-20 * var(--dot)); scale: none; }
+  73.333% { background-position-x: calc(-9 * var(--cell)); translate: calc(-16 * var(--dot)); scale: none; }
+  80% { background-position-x: calc(-4 * var(--cell)); translate: calc(-12 * var(--dot)); scale: none; }
+  86.667% { background-position-x: calc(-5 * var(--cell)); translate: calc(-8 * var(--dot)); scale: none; }
+  93.333% { background-position-x: calc(-6 * var(--cell)); translate: calc(-4 * var(--dot)); scale: none; }
+}
+@keyframes site-comes {
+  0% { background-position-x: calc(-4 * var(--cell)); translate: calc(-200 * var(--dot)); scale: none; visibility: hidden; }
+  7.874% { background-position-x: calc(-4 * var(--cell)); translate: calc(-200 * var(--dot)); scale: none; visibility: visible; }
+  8.661% { background-position-x: calc(-5 * var(--cell)); translate: calc(-196 * var(--dot)); scale: none; visibility: visible; }
+  9.449% { background-position-x: calc(-6 * var(--cell)); translate: calc(-192 * var(--dot)); scale: none; visibility: visible; }
+  10.236% { background-position-x: calc(-7 * var(--cell)); translate: calc(-188 * var(--dot)); scale: none; visibility: visible; }
+  11.024% { background-position-x: calc(-8 * var(--cell)); translate: calc(-184 * var(--dot)); scale: none; visibility: visible; }
+  11.811% { background-position-x: calc(-9 * var(--cell)); translate: calc(-180 * var(--dot)); scale: none; visibility: visible; }
+  12.598% { background-position-x: calc(-4 * var(--cell)); translate: calc(-176 * var(--dot)); scale: none; visibility: visible; }
+  13.386% { background-position-x: calc(-5 * var(--cell)); translate: calc(-172 * var(--dot)); scale: none; visibility: visible; }
+  14.173% { background-position-x: calc(-6 * var(--cell)); translate: calc(-168 * var(--dot)); scale: none; visibility: visible; }
+  14.961% { background-position-x: calc(-7 * var(--cell)); translate: calc(-164 * var(--dot)); scale: none; visibility: visible; }
+  15.748% { background-position-x: calc(-8 * var(--cell)); translate: calc(-160 * var(--dot)); scale: none; visibility: visible; }
+  16.535% { background-position-x: calc(-9 * var(--cell)); translate: calc(-156 * var(--dot)); scale: none; visibility: visible; }
+  17.323% { background-position-x: calc(-4 * var(--cell)); translate: calc(-152 * var(--dot)); scale: none; visibility: visible; }
+  18.11% { background-position-x: calc(-5 * var(--cell)); translate: calc(-148 * var(--dot)); scale: none; visibility: visible; }
+  18.898% { background-position-x: calc(-6 * var(--cell)); translate: calc(-144 * var(--dot)); scale: none; visibility: visible; }
+  19.685% { background-position-x: calc(-7 * var(--cell)); translate: calc(-140 * var(--dot)); scale: none; visibility: visible; }
+  20.472% { background-position-x: calc(-8 * var(--cell)); translate: calc(-136 * var(--dot)); scale: none; visibility: visible; }
+  21.26% { background-position-x: calc(-9 * var(--cell)); translate: calc(-132 * var(--dot)); scale: none; visibility: visible; }
+  22.047% { background-position-x: calc(-4 * var(--cell)); translate: calc(-128 * var(--dot)); scale: none; visibility: visible; }
+  22.835% { background-position-x: calc(-5 * var(--cell)); translate: calc(-124 * var(--dot)); scale: none; visibility: visible; }
+  23.622% { background-position-x: calc(-6 * var(--cell)); translate: calc(-120 * var(--dot)); scale: none; visibility: visible; }
+  24.409% { background-position-x: calc(-7 * var(--cell)); translate: calc(-116 * var(--dot)); scale: none; visibility: visible; }
+  25.197% { background-position-x: calc(-8 * var(--cell)); translate: calc(-112 * var(--dot)); scale: none; visibility: visible; }
+  25.984% { background-position-x: calc(-9 * var(--cell)); translate: calc(-108 * var(--dot)); scale: none; visibility: visible; }
+  26.772% { background-position-x: calc(-4 * var(--cell)); translate: calc(-104 * var(--dot)); scale: none; visibility: visible; }
+  27.559% { background-position-x: calc(-5 * var(--cell)); translate: calc(-100 * var(--dot)); scale: none; visibility: visible; }
+  28.346% { background-position-x: calc(-6 * var(--cell)); translate: calc(-96 * var(--dot)); scale: none; visibility: visible; }
+  29.134% { background-position-x: calc(-7 * var(--cell)); translate: calc(-92 * var(--dot)); scale: none; visibility: visible; }
+  29.921% { background-position-x: calc(-8 * var(--cell)); translate: calc(-88 * var(--dot)); scale: none; visibility: visible; }
+  30.709% { background-position-x: calc(-9 * var(--cell)); translate: calc(-84 * var(--dot)); scale: none; visibility: visible; }
+  31.496% { background-position-x: calc(-4 * var(--cell)); translate: calc(-80 * var(--dot)); scale: none; visibility: visible; }
+  32.283% { background-position-x: calc(-5 * var(--cell)); translate: calc(-76 * var(--dot)); scale: none; visibility: visible; }
+  33.071% { background-position-x: calc(-6 * var(--cell)); translate: calc(-72 * var(--dot)); scale: none; visibility: visible; }
+  33.858% { background-position-x: calc(-7 * var(--cell)); translate: calc(-68 * var(--dot)); scale: none; visibility: visible; }
+  34.646% { background-position-x: calc(-8 * var(--cell)); translate: calc(-64 * var(--dot)); scale: none; visibility: visible; }
+  35.433% { background-position-x: calc(-9 * var(--cell)); translate: calc(-60 * var(--dot)); scale: none; visibility: visible; }
+  36.22% { background-position-x: calc(-4 * var(--cell)); translate: calc(-56 * var(--dot)); scale: none; visibility: visible; }
+  37.008% { background-position-x: calc(-5 * var(--cell)); translate: calc(-52 * var(--dot)); scale: none; visibility: visible; }
+  37.795% { background-position-x: calc(-6 * var(--cell)); translate: calc(-48 * var(--dot)); scale: none; visibility: visible; }
+  38.583% { background-position-x: calc(-7 * var(--cell)); translate: calc(-44 * var(--dot)); scale: none; visibility: visible; }
+  39.37% { background-position-x: calc(-8 * var(--cell)); translate: calc(-40 * var(--dot)); scale: none; visibility: visible; }
+  40.157% { background-position-x: calc(-9 * var(--cell)); translate: calc(-36 * var(--dot)); scale: none; visibility: visible; }
+  40.945% { background-position-x: calc(-4 * var(--cell)); translate: calc(-32 * var(--dot)); scale: none; visibility: visible; }
+  41.732% { background-position-x: calc(-5 * var(--cell)); translate: calc(-28 * var(--dot)); scale: none; visibility: visible; }
+  42.52% { background-position-x: calc(-6 * var(--cell)); translate: calc(-24 * var(--dot)); scale: none; visibility: visible; }
+  43.307% { background-position-x: calc(-7 * var(--cell)); translate: calc(-20 * var(--dot)); scale: none; visibility: visible; }
+  44.094% { background-position-x: calc(-8 * var(--cell)); translate: calc(-16 * var(--dot)); scale: none; visibility: visible; }
+  44.882% { background-position-x: calc(-9 * var(--cell)); translate: calc(-12 * var(--dot)); scale: none; visibility: visible; }
+  45.669% { background-position-x: calc(-4 * var(--cell)); translate: calc(-8 * var(--dot)); scale: none; visibility: visible; }
+  46.457% { background-position-x: calc(-5 * var(--cell)); translate: calc(-4 * var(--dot)); scale: none; visibility: visible; }
+  47.244% { background-position-x: calc(-13 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  48.031% { background-position-x: calc(-12 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  49.606% { background-position-x: calc(-14 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  51.181% { background-position-x: calc(-11 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  52.756% { background-position-x: calc(-10 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  55.906% { background-position-x: calc(-11 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  57.48% { background-position-x: calc(-12 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  59.055% { background-position-x: calc(-13 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  60.63% { background-position-x: calc(-4 * var(--cell)); translate: calc(0 * var(--dot)); scale: -1 1; visibility: visible; }
+  61.417% { background-position-x: calc(-5 * var(--cell)); translate: calc(-4 * var(--dot)); scale: -1 1; visibility: visible; }
+  62.205% { background-position-x: calc(-6 * var(--cell)); translate: calc(-8 * var(--dot)); scale: -1 1; visibility: visible; }
+  62.992% { background-position-x: calc(-7 * var(--cell)); translate: calc(-12 * var(--dot)); scale: -1 1; visibility: visible; }
+  63.78% { background-position-x: calc(-8 * var(--cell)); translate: calc(-16 * var(--dot)); scale: -1 1; visibility: visible; }
+  64.567% { background-position-x: calc(-9 * var(--cell)); translate: calc(-20 * var(--dot)); scale: -1 1; visibility: visible; }
+  65.354% { background-position-x: calc(-4 * var(--cell)); translate: calc(-24 * var(--dot)); scale: -1 1; visibility: visible; }
+  66.142% { background-position-x: calc(-5 * var(--cell)); translate: calc(-28 * var(--dot)); scale: -1 1; visibility: visible; }
+  66.929% { background-position-x: calc(-6 * var(--cell)); translate: calc(-32 * var(--dot)); scale: -1 1; visibility: visible; }
+  67.717% { background-position-x: calc(-7 * var(--cell)); translate: calc(-36 * var(--dot)); scale: -1 1; visibility: visible; }
+  68.504% { background-position-x: calc(-8 * var(--cell)); translate: calc(-40 * var(--dot)); scale: -1 1; visibility: visible; }
+  69.291% { background-position-x: calc(-9 * var(--cell)); translate: calc(-44 * var(--dot)); scale: -1 1; visibility: visible; }
+  70.079% { background-position-x: calc(-4 * var(--cell)); translate: calc(-48 * var(--dot)); scale: -1 1; visibility: visible; }
+  70.866% { background-position-x: calc(-5 * var(--cell)); translate: calc(-52 * var(--dot)); scale: -1 1; visibility: visible; }
+  71.654% { background-position-x: calc(-6 * var(--cell)); translate: calc(-56 * var(--dot)); scale: -1 1; visibility: visible; }
+  72.441% { background-position-x: calc(-7 * var(--cell)); translate: calc(-60 * var(--dot)); scale: -1 1; visibility: visible; }
+  73.228% { background-position-x: calc(-8 * var(--cell)); translate: calc(-64 * var(--dot)); scale: -1 1; visibility: visible; }
+  74.016% { background-position-x: calc(-9 * var(--cell)); translate: calc(-68 * var(--dot)); scale: -1 1; visibility: visible; }
+  74.803% { background-position-x: calc(-4 * var(--cell)); translate: calc(-72 * var(--dot)); scale: -1 1; visibility: visible; }
+  75.591% { background-position-x: calc(-5 * var(--cell)); translate: calc(-76 * var(--dot)); scale: -1 1; visibility: visible; }
+  76.378% { background-position-x: calc(-6 * var(--cell)); translate: calc(-80 * var(--dot)); scale: -1 1; visibility: visible; }
+  77.165% { background-position-x: calc(-7 * var(--cell)); translate: calc(-84 * var(--dot)); scale: -1 1; visibility: visible; }
+  77.953% { background-position-x: calc(-8 * var(--cell)); translate: calc(-88 * var(--dot)); scale: -1 1; visibility: visible; }
+  78.74% { background-position-x: calc(-9 * var(--cell)); translate: calc(-92 * var(--dot)); scale: -1 1; visibility: visible; }
+  79.528% { background-position-x: calc(-4 * var(--cell)); translate: calc(-96 * var(--dot)); scale: -1 1; visibility: visible; }
+  80.315% { background-position-x: calc(-5 * var(--cell)); translate: calc(-100 * var(--dot)); scale: -1 1; visibility: visible; }
+  81.102% { background-position-x: calc(-6 * var(--cell)); translate: calc(-104 * var(--dot)); scale: -1 1; visibility: visible; }
+  81.89% { background-position-x: calc(-7 * var(--cell)); translate: calc(-108 * var(--dot)); scale: -1 1; visibility: visible; }
+  82.677% { background-position-x: calc(-8 * var(--cell)); translate: calc(-112 * var(--dot)); scale: -1 1; visibility: visible; }
+  83.465% { background-position-x: calc(-9 * var(--cell)); translate: calc(-116 * var(--dot)); scale: -1 1; visibility: visible; }
+  84.252% { background-position-x: calc(-4 * var(--cell)); translate: calc(-120 * var(--dot)); scale: -1 1; visibility: visible; }
+  85.039% { background-position-x: calc(-5 * var(--cell)); translate: calc(-124 * var(--dot)); scale: -1 1; visibility: visible; }
+  85.827% { background-position-x: calc(-6 * var(--cell)); translate: calc(-128 * var(--dot)); scale: -1 1; visibility: visible; }
+  86.614% { background-position-x: calc(-7 * var(--cell)); translate: calc(-132 * var(--dot)); scale: -1 1; visibility: visible; }
+  87.402% { background-position-x: calc(-8 * var(--cell)); translate: calc(-136 * var(--dot)); scale: -1 1; visibility: visible; }
+  88.189% { background-position-x: calc(-9 * var(--cell)); translate: calc(-140 * var(--dot)); scale: -1 1; visibility: visible; }
+  88.976% { background-position-x: calc(-4 * var(--cell)); translate: calc(-144 * var(--dot)); scale: -1 1; visibility: visible; }
+  89.764% { background-position-x: calc(-5 * var(--cell)); translate: calc(-148 * var(--dot)); scale: -1 1; visibility: visible; }
+  90.551% { background-position-x: calc(-6 * var(--cell)); translate: calc(-152 * var(--dot)); scale: -1 1; visibility: visible; }
+  91.339% { background-position-x: calc(-7 * var(--cell)); translate: calc(-156 * var(--dot)); scale: -1 1; visibility: visible; }
+  92.126% { background-position-x: calc(-8 * var(--cell)); translate: calc(-160 * var(--dot)); scale: -1 1; visibility: visible; }
+  92.913% { background-position-x: calc(-9 * var(--cell)); translate: calc(-164 * var(--dot)); scale: -1 1; visibility: visible; }
+  93.701% { background-position-x: calc(-4 * var(--cell)); translate: calc(-168 * var(--dot)); scale: -1 1; visibility: visible; }
+  94.488% { background-position-x: calc(-5 * var(--cell)); translate: calc(-172 * var(--dot)); scale: -1 1; visibility: visible; }
+  95.276% { background-position-x: calc(-6 * var(--cell)); translate: calc(-176 * var(--dot)); scale: -1 1; visibility: visible; }
+  96.063% { background-position-x: calc(-7 * var(--cell)); translate: calc(-180 * var(--dot)); scale: -1 1; visibility: visible; }
+  96.85% { background-position-x: calc(-8 * var(--cell)); translate: calc(-184 * var(--dot)); scale: -1 1; visibility: visible; }
+  97.638% { background-position-x: calc(-9 * var(--cell)); translate: calc(-188 * var(--dot)); scale: -1 1; visibility: visible; }
+  98.425% { background-position-x: calc(-4 * var(--cell)); translate: calc(-192 * var(--dot)); scale: -1 1; visibility: visible; }
+  99.213% { background-position-x: calc(-5 * var(--cell)); translate: calc(-196 * var(--dot)); scale: -1 1; visibility: visible; }
+}
+@keyframes site-carries {
+  0% { background-position-x: calc(-4 * var(--cell)); translate: calc(-200 * var(--dot)); scale: none; visibility: visible; }
+  1.22% { background-position-x: calc(-5 * var(--cell)); translate: calc(-192 * var(--dot)); scale: none; visibility: visible; }
+  2.439% { background-position-x: calc(-6 * var(--cell)); translate: calc(-184 * var(--dot)); scale: none; visibility: visible; }
+  3.659% { background-position-x: calc(-7 * var(--cell)); translate: calc(-176 * var(--dot)); scale: none; visibility: visible; }
+  4.878% { background-position-x: calc(-8 * var(--cell)); translate: calc(-168 * var(--dot)); scale: none; visibility: visible; }
+  6.098% { background-position-x: calc(-9 * var(--cell)); translate: calc(-160 * var(--dot)); scale: none; visibility: visible; }
+  7.317% { background-position-x: calc(-4 * var(--cell)); translate: calc(-152 * var(--dot)); scale: none; visibility: visible; }
+  8.537% { background-position-x: calc(-5 * var(--cell)); translate: calc(-144 * var(--dot)); scale: none; visibility: visible; }
+  9.756% { background-position-x: calc(-6 * var(--cell)); translate: calc(-136 * var(--dot)); scale: none; visibility: visible; }
+  10.976% { background-position-x: calc(-7 * var(--cell)); translate: calc(-128 * var(--dot)); scale: none; visibility: visible; }
+  12.195% { background-position-x: calc(-8 * var(--cell)); translate: calc(-120 * var(--dot)); scale: none; visibility: visible; }
+  13.415% { background-position-x: calc(-9 * var(--cell)); translate: calc(-112 * var(--dot)); scale: none; visibility: visible; }
+  14.634% { background-position-x: calc(-4 * var(--cell)); translate: calc(-104 * var(--dot)); scale: none; visibility: visible; }
+  15.854% { background-position-x: calc(-5 * var(--cell)); translate: calc(-96 * var(--dot)); scale: none; visibility: visible; }
+  17.073% { background-position-x: calc(-6 * var(--cell)); translate: calc(-88 * var(--dot)); scale: none; visibility: visible; }
+  18.293% { background-position-x: calc(-7 * var(--cell)); translate: calc(-80 * var(--dot)); scale: none; visibility: visible; }
+  19.512% { background-position-x: calc(-8 * var(--cell)); translate: calc(-72 * var(--dot)); scale: none; visibility: visible; }
+  20.732% { background-position-x: calc(-9 * var(--cell)); translate: calc(-64 * var(--dot)); scale: none; visibility: visible; }
+  21.951% { background-position-x: calc(-4 * var(--cell)); translate: calc(-56 * var(--dot)); scale: none; visibility: visible; }
+  23.171% { background-position-x: calc(-5 * var(--cell)); translate: calc(-48 * var(--dot)); scale: none; visibility: visible; }
+  24.39% { background-position-x: calc(-6 * var(--cell)); translate: calc(-40 * var(--dot)); scale: none; visibility: visible; }
+  25.61% { background-position-x: calc(-7 * var(--cell)); translate: calc(-32 * var(--dot)); scale: none; visibility: visible; }
+  26.829% { background-position-x: calc(-8 * var(--cell)); translate: calc(-24 * var(--dot)); scale: none; visibility: visible; }
+  28.049% { background-position-x: calc(-9 * var(--cell)); translate: calc(-16 * var(--dot)); scale: none; visibility: visible; }
+  29.268% { background-position-x: calc(-4 * var(--cell)); translate: calc(-8 * var(--dot)); scale: none; visibility: visible; }
+  30.488% { background-position-x: calc(-13 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  31.707% { background-position-x: calc(-12 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  34.146% { background-position-x: calc(-14 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  36.585% { background-position-x: calc(-11 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  39.024% { background-position-x: calc(-10 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  43.902% { background-position-x: calc(-11 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  46.341% { background-position-x: calc(-12 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  48.78% { background-position-x: calc(-13 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; visibility: visible; }
+  51.22% { background-position-x: calc(-4 * var(--cell)); translate: calc(0 * var(--dot)); scale: -1 1; visibility: visible; }
+  52.439% { background-position-x: calc(-5 * var(--cell)); translate: calc(-5 * var(--dot)); scale: -1 1; visibility: visible; }
+  53.659% { background-position-x: calc(-6 * var(--cell)); translate: calc(-10 * var(--dot)); scale: -1 1; visibility: visible; }
+  54.878% { background-position-x: calc(-7 * var(--cell)); translate: calc(-15 * var(--dot)); scale: -1 1; visibility: visible; }
+  56.098% { background-position-x: calc(-8 * var(--cell)); translate: calc(-20 * var(--dot)); scale: -1 1; visibility: visible; }
+  57.317% { background-position-x: calc(-9 * var(--cell)); translate: calc(-25 * var(--dot)); scale: -1 1; visibility: visible; }
+  58.537% { background-position-x: calc(-4 * var(--cell)); translate: calc(-30 * var(--dot)); scale: -1 1; visibility: visible; }
+  59.756% { background-position-x: calc(-5 * var(--cell)); translate: calc(-35 * var(--dot)); scale: -1 1; visibility: visible; }
+  60.976% { background-position-x: calc(-6 * var(--cell)); translate: calc(-40 * var(--dot)); scale: -1 1; visibility: visible; }
+  62.195% { background-position-x: calc(-7 * var(--cell)); translate: calc(-45 * var(--dot)); scale: -1 1; visibility: visible; }
+  63.415% { background-position-x: calc(-8 * var(--cell)); translate: calc(-50 * var(--dot)); scale: -1 1; visibility: visible; }
+  64.634% { background-position-x: calc(-9 * var(--cell)); translate: calc(-55 * var(--dot)); scale: -1 1; visibility: visible; }
+  65.854% { background-position-x: calc(-4 * var(--cell)); translate: calc(-60 * var(--dot)); scale: -1 1; visibility: visible; }
+  67.073% { background-position-x: calc(-5 * var(--cell)); translate: calc(-65 * var(--dot)); scale: -1 1; visibility: visible; }
+  68.293% { background-position-x: calc(-6 * var(--cell)); translate: calc(-70 * var(--dot)); scale: -1 1; visibility: visible; }
+  69.512% { background-position-x: calc(-7 * var(--cell)); translate: calc(-75 * var(--dot)); scale: -1 1; visibility: visible; }
+  70.732% { background-position-x: calc(-8 * var(--cell)); translate: calc(-80 * var(--dot)); scale: -1 1; visibility: visible; }
+  71.951% { background-position-x: calc(-9 * var(--cell)); translate: calc(-85 * var(--dot)); scale: -1 1; visibility: visible; }
+  73.171% { background-position-x: calc(-4 * var(--cell)); translate: calc(-90 * var(--dot)); scale: -1 1; visibility: visible; }
+  74.39% { background-position-x: calc(-5 * var(--cell)); translate: calc(-95 * var(--dot)); scale: -1 1; visibility: visible; }
+  75.61% { background-position-x: calc(-6 * var(--cell)); translate: calc(-100 * var(--dot)); scale: -1 1; visibility: visible; }
+  76.829% { background-position-x: calc(-7 * var(--cell)); translate: calc(-105 * var(--dot)); scale: -1 1; visibility: visible; }
+  78.049% { background-position-x: calc(-8 * var(--cell)); translate: calc(-110 * var(--dot)); scale: -1 1; visibility: visible; }
+  79.268% { background-position-x: calc(-9 * var(--cell)); translate: calc(-115 * var(--dot)); scale: -1 1; visibility: visible; }
+  80.488% { background-position-x: calc(-4 * var(--cell)); translate: calc(-120 * var(--dot)); scale: -1 1; visibility: visible; }
+  81.707% { background-position-x: calc(-5 * var(--cell)); translate: calc(-125 * var(--dot)); scale: -1 1; visibility: visible; }
+  82.927% { background-position-x: calc(-6 * var(--cell)); translate: calc(-130 * var(--dot)); scale: -1 1; visibility: visible; }
+  84.146% { background-position-x: calc(-7 * var(--cell)); translate: calc(-135 * var(--dot)); scale: -1 1; visibility: visible; }
+  85.366% { background-position-x: calc(-8 * var(--cell)); translate: calc(-140 * var(--dot)); scale: -1 1; visibility: visible; }
+  86.585% { background-position-x: calc(-9 * var(--cell)); translate: calc(-145 * var(--dot)); scale: -1 1; visibility: visible; }
+  87.805% { background-position-x: calc(-4 * var(--cell)); translate: calc(-150 * var(--dot)); scale: -1 1; visibility: visible; }
+  89.024% { background-position-x: calc(-5 * var(--cell)); translate: calc(-155 * var(--dot)); scale: -1 1; visibility: visible; }
+  90.244% { background-position-x: calc(-6 * var(--cell)); translate: calc(-160 * var(--dot)); scale: -1 1; visibility: visible; }
+  91.463% { background-position-x: calc(-7 * var(--cell)); translate: calc(-165 * var(--dot)); scale: -1 1; visibility: visible; }
+  92.683% { background-position-x: calc(-8 * var(--cell)); translate: calc(-170 * var(--dot)); scale: -1 1; visibility: visible; }
+  93.902% { background-position-x: calc(-9 * var(--cell)); translate: calc(-175 * var(--dot)); scale: -1 1; visibility: visible; }
+  95.122% { background-position-x: calc(-4 * var(--cell)); translate: calc(-180 * var(--dot)); scale: -1 1; visibility: visible; }
+  96.341% { background-position-x: calc(-5 * var(--cell)); translate: calc(-185 * var(--dot)); scale: -1 1; visibility: visible; }
+  97.561% { background-position-x: calc(-6 * var(--cell)); translate: calc(-190 * var(--dot)); scale: -1 1; visibility: visible; }
+  98.78% { background-position-x: calc(-7 * var(--cell)); translate: calc(-195 * var(--dot)); scale: -1 1; visibility: visible; }
+}
+@keyframes site-looks-over {
+  0% { background-position-x: calc(-10 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  3.448% { background-position-x: calc(-11 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  6.897% { background-position-x: calc(-12 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  10.345% { background-position-x: calc(-13 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  13.793% { background-position-x: calc(-14 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  17.241% { background-position-x: calc(-15 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  20.69% { background-position-x: calc(-10 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  24.138% { background-position-x: calc(-11 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  27.586% { background-position-x: calc(-12 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  31.034% { background-position-x: calc(-13 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  34.483% { background-position-x: calc(-14 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  37.931% { background-position-x: calc(-15 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  41.379% { background-position-x: calc(-4 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  43.103% { background-position-x: calc(-5 * var(--cell)); translate: calc(3 * var(--dot)); scale: none; }
+  44.828% { background-position-x: calc(-6 * var(--cell)); translate: calc(6 * var(--dot)); scale: none; }
+  46.552% { background-position-x: calc(-7 * var(--cell)); translate: calc(9 * var(--dot)); scale: none; }
+  48.276% { background-position-x: calc(-8 * var(--cell)); translate: calc(12 * var(--dot)); scale: none; }
+  50% { background-position-x: calc(-10 * var(--cell)); translate: calc(15 * var(--dot)); scale: none; }
+  53.448% { background-position-x: calc(-11 * var(--cell)); translate: calc(15 * var(--dot)); scale: none; }
+  56.897% { background-position-x: calc(-12 * var(--cell)); translate: calc(15 * var(--dot)); scale: none; }
+  60.345% { background-position-x: calc(-13 * var(--cell)); translate: calc(15 * var(--dot)); scale: none; }
+  63.793% { background-position-x: calc(-14 * var(--cell)); translate: calc(15 * var(--dot)); scale: none; }
+  67.241% { background-position-x: calc(-15 * var(--cell)); translate: calc(15 * var(--dot)); scale: none; }
+  70.69% { background-position-x: calc(-10 * var(--cell)); translate: calc(15 * var(--dot)); scale: none; }
+  74.138% { background-position-x: calc(-11 * var(--cell)); translate: calc(15 * var(--dot)); scale: none; }
+  77.586% { background-position-x: calc(-12 * var(--cell)); translate: calc(15 * var(--dot)); scale: none; }
+  81.034% { background-position-x: calc(-13 * var(--cell)); translate: calc(15 * var(--dot)); scale: none; }
+  84.483% { background-position-x: calc(-14 * var(--cell)); translate: calc(15 * var(--dot)); scale: none; }
+  87.931% { background-position-x: calc(-15 * var(--cell)); translate: calc(15 * var(--dot)); scale: none; }
+  91.379% { background-position-x: calc(-4 * var(--cell)); translate: calc(15 * var(--dot)); scale: -1 1; }
+  93.103% { background-position-x: calc(-5 * var(--cell)); translate: calc(12 * var(--dot)); scale: -1 1; }
+  94.828% { background-position-x: calc(-6 * var(--cell)); translate: calc(9 * var(--dot)); scale: -1 1; }
+  96.552% { background-position-x: calc(-7 * var(--cell)); translate: calc(6 * var(--dot)); scale: -1 1; }
+  98.276% { background-position-x: calc(-8 * var(--cell)); translate: calc(3 * var(--dot)); scale: -1 1; }
+}
+@keyframes site-looks-round {
+  0% { background-position-x: calc(-10 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  4.545% { background-position-x: calc(-11 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  9.091% { background-position-x: calc(-12 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  13.636% { background-position-x: calc(-13 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  18.182% { background-position-x: calc(-14 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  22.727% { background-position-x: calc(-15 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  27.273% { background-position-x: calc(-10 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  31.818% { background-position-x: calc(-11 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  36.364% { background-position-x: calc(-12 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  40.909% { background-position-x: calc(-13 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  45.455% { background-position-x: calc(-14 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  50% { background-position-x: calc(-15 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  54.545% { background-position-x: calc(-4 * var(--cell)); translate: calc(0 * var(--dot)); scale: -1 1; }
+  56.818% { background-position-x: calc(-5 * var(--cell)); translate: calc(-3 * var(--dot)); scale: -1 1; }
+  59.091% { background-position-x: calc(-6 * var(--cell)); translate: calc(-6 * var(--dot)); scale: -1 1; }
+  61.364% { background-position-x: calc(-7 * var(--cell)); translate: calc(-9 * var(--dot)); scale: -1 1; }
+  63.636% { background-position-x: calc(-10 * var(--cell)); translate: calc(-12 * var(--dot)); scale: none; }
+  68.182% { background-position-x: calc(-11 * var(--cell)); translate: calc(-12 * var(--dot)); scale: none; }
+  72.727% { background-position-x: calc(-12 * var(--cell)); translate: calc(-12 * var(--dot)); scale: none; }
+  77.273% { background-position-x: calc(-13 * var(--cell)); translate: calc(-12 * var(--dot)); scale: none; }
+  81.818% { background-position-x: calc(-14 * var(--cell)); translate: calc(-12 * var(--dot)); scale: none; }
+  86.364% { background-position-x: calc(-15 * var(--cell)); translate: calc(-12 * var(--dot)); scale: none; }
+  90.909% { background-position-x: calc(-4 * var(--cell)); translate: calc(-12 * var(--dot)); scale: none; }
+  93.182% { background-position-x: calc(-5 * var(--cell)); translate: calc(-9 * var(--dot)); scale: none; }
+  95.455% { background-position-x: calc(-6 * var(--cell)); translate: calc(-6 * var(--dot)); scale: none; }
+  97.727% { background-position-x: calc(-7 * var(--cell)); translate: calc(-3 * var(--dot)); scale: none; }
+}
+@keyframes site-leads {
+  0% { background-position-x: calc(-16 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  7.895% { background-position-x: calc(-17 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  15.789% { background-position-x: calc(-18 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  23.684% { background-position-x: calc(-19 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  31.579% { background-position-x: calc(-10 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  34.211% { background-position-x: calc(-11 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  36.842% { background-position-x: calc(-12 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  39.474% { background-position-x: calc(-13 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  42.105% { background-position-x: calc(-14 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  44.737% { background-position-x: calc(-15 * var(--cell)); translate: calc(0 * var(--dot)); scale: none; }
+  47.368% { background-position-x: calc(-4 * var(--cell)); translate: calc(0 * var(--dot)); scale: -1 1; }
+  48.684% { background-position-x: calc(-5 * var(--cell)); translate: calc(-3 * var(--dot)); scale: -1 1; }
+  50% { background-position-x: calc(-6 * var(--cell)); translate: calc(-6 * var(--dot)); scale: -1 1; }
+  51.316% { background-position-x: calc(-7 * var(--cell)); translate: calc(-9 * var(--dot)); scale: -1 1; }
+  52.632% { background-position-x: calc(-8 * var(--cell)); translate: calc(-12 * var(--dot)); scale: -1 1; }
+  53.947% { background-position-x: calc(-9 * var(--cell)); translate: calc(-15 * var(--dot)); scale: -1 1; }
+  55.263% { background-position-x: calc(-4 * var(--cell)); translate: calc(-18 * var(--dot)); scale: -1 1; }
+  56.579% { background-position-x: calc(-5 * var(--cell)); translate: calc(-21 * var(--dot)); scale: -1 1; }
+  57.895% { background-position-x: calc(-16 * var(--cell)); translate: calc(-24 * var(--dot)); scale: none; }
+  65.789% { background-position-x: calc(-17 * var(--cell)); translate: calc(-24 * var(--dot)); scale: none; }
+  73.684% { background-position-x: calc(-18 * var(--cell)); translate: calc(-24 * var(--dot)); scale: none; }
+  81.579% { background-position-x: calc(-19 * var(--cell)); translate: calc(-24 * var(--dot)); scale: none; }
+  89.474% { background-position-x: calc(-4 * var(--cell)); translate: calc(-24 * var(--dot)); scale: none; }
+  90.789% { background-position-x: calc(-5 * var(--cell)); translate: calc(-21 * var(--dot)); scale: none; }
+  92.105% { background-position-x: calc(-6 * var(--cell)); translate: calc(-18 * var(--dot)); scale: none; }
+  93.421% { background-position-x: calc(-7 * var(--cell)); translate: calc(-15 * var(--dot)); scale: none; }
+  94.737% { background-position-x: calc(-8 * var(--cell)); translate: calc(-12 * var(--dot)); scale: none; }
+  96.053% { background-position-x: calc(-9 * var(--cell)); translate: calc(-9 * var(--dot)); scale: none; }
+  97.368% { background-position-x: calc(-4 * var(--cell)); translate: calc(-6 * var(--dot)); scale: none; }
+  98.684% { background-position-x: calc(-5 * var(--cell)); translate: calc(-3 * var(--dot)); scale: none; }
+}
+.site-person { --works: site-works 780ms step-end; --works-long: 780ms; }
+.site-person { --works-slowly: site-works-slowly 1560ms step-end; --works-slowly-long: 1560ms; }
+.site-person { --walks: site-walks 780ms step-end; --walks-long: 780ms; }
+.site-person { --waits: site-waits 2080ms step-end; --waits-long: 2080ms; }
+.site-person { --rests: site-rests 2600ms step-end; --rests-long: 2600ms; }
+.site-person { --troubled: site-troubled 1560ms step-end; --troubled-long: 1560ms; }
+.site-person { --joy: site-joy 650ms step-end; --joy-long: 650ms; }
+.site-person { --arrives: site-arrives 1950ms step-end; --arrives-long: 1950ms; }
+.site-person { --comes: site-comes 16510ms step-end; --comes-long: 16510ms; }
+.site-person { --carries: site-carries 10660ms step-end; --carries-long: 10660ms; }
+.site-person { --looks-over: site-looks-over 7540ms step-end; --looks-over-long: 7540ms; }
+.site-person { --looks-round: site-looks-round 5720ms step-end; --looks-round-long: 5720ms; }
+.site-person { --leads: site-leads 9880ms step-end; --leads-long: 9880ms; }
+@keyframes site-walks-strip {
+  0% { translate: calc(-4 * var(--cell)); }
+  16.667% { translate: calc(-5 * var(--cell)); }
+  33.333% { translate: calc(-6 * var(--cell)); }
+  50% { translate: calc(-7 * var(--cell)); }
+  66.667% { translate: calc(-8 * var(--cell)); }
+  83.333% { translate: calc(-9 * var(--cell)); }
+}
+.site-person { --walks-strip: site-walks-strip 780ms step-end; }
+@keyframes site-works-strip {
+  0% { translate: calc(-10 * var(--cell)); }
+  16.667% { translate: calc(-11 * var(--cell)); }
+  33.333% { translate: calc(-12 * var(--cell)); }
+  50% { translate: calc(-13 * var(--cell)); }
+  66.667% { translate: calc(-14 * var(--cell)); }
+  83.333% { translate: calc(-15 * var(--cell)); }
+}
+.site-person { --works-strip: site-works-strip 780ms step-end; }
+@keyframes site-waits-strip {
+  0% { translate: calc(-16 * var(--cell)); }
+  25% { translate: calc(-17 * var(--cell)); }
+  50% { translate: calc(-18 * var(--cell)); }
+  75% { translate: calc(-19 * var(--cell)); }
+}
+.site-person { --waits-strip: site-waits-strip 2080ms step-end; }
+@keyframes site-town-walk-1 {
+  0% { opacity: 1; }
+  16.667% { opacity: 0; }
+}
+.site-pose:nth-child(1) { --pose-frame: 4; --walk-pose: site-town-walk-1 780ms step-end; }
+@keyframes site-town-walk-2 {
+  0% { opacity: 0; }
+  16.667% { opacity: 1; }
+  33.333% { opacity: 0; }
+}
+.site-pose:nth-child(2) { --pose-frame: 5; --walk-pose: site-town-walk-2 780ms step-end; }
+@keyframes site-town-walk-3 {
+  0% { opacity: 0; }
+  33.333% { opacity: 1; }
+  50% { opacity: 0; }
+}
+.site-pose:nth-child(3) { --pose-frame: 6; --walk-pose: site-town-walk-3 780ms step-end; }
+@keyframes site-town-walk-4 {
+  0% { opacity: 0; }
+  50% { opacity: 1; }
+  66.667% { opacity: 0; }
+}
+.site-pose:nth-child(4) { --pose-frame: 7; --walk-pose: site-town-walk-4 780ms step-end; }
+@keyframes site-town-walk-5 {
+  0% { opacity: 0; }
+  66.667% { opacity: 1; }
+  83.333% { opacity: 0; }
+}
+.site-pose:nth-child(5) { --pose-frame: 8; --walk-pose: site-town-walk-5 780ms step-end; }
+@keyframes site-town-walk-6 {
+  0% { opacity: 0; }
+  83.333% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.site-pose:nth-child(6) { --pose-frame: 9; --walk-pose: site-town-walk-6 780ms step-end; }

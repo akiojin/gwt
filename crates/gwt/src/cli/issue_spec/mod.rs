@@ -581,6 +581,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             run_spec_inspection_complete(env, out, number)?
         }
         IssueCommand::SpecRename { number, title } => {
+            let title = crate::process::public_text(&title).map_err(super::io_as_api_error)?;
             let snapshot = env.client().patch_title(IssueNumber(number), &title)?;
             Cache::new(env.cache_root()).write_snapshot(&snapshot)?;
             out.push_str(&format!(
@@ -947,6 +948,45 @@ fn refuse_unseen_section(
     }
 }
 
+fn prepare_issue_body(
+    client: &dyn gwt_github::IssueClient,
+    number: u64,
+    body: &str,
+) -> Result<Option<String>, SpecOpsError> {
+    crate::session_launch::prepare_spec_github_body(body, || {
+        let can_update = client.viewer_can_update_issue(IssueNumber(number)).map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("cannot verify permission to correct the writer stamp of Issue #{number}: {error}"),
+            )
+        })?;
+        if !can_update {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("permission to correct the writer stamp of Issue #{number} is required"),
+            ));
+        }
+        Ok(())
+    })
+    .map_err(|error| SpecOpsError::Validation(error.to_string()))
+}
+
+fn validate_edited_issue_body(body: &str) -> Result<(), SpecOpsError> {
+    crate::session_launch::prepare_spec_github_body(body, || {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the section edit changes the Markdown context of a legacy writer stamp",
+        ))
+    })
+    .map(|_| ())
+    .map_err(|error| SpecOpsError::Validation(error.to_string()))
+}
+
+fn validate_spec_section_for_publication(content: &str) -> Result<(), SpecOpsError> {
+    crate::session_launch::validate_github_spec_section(content)
+        .map_err(|error| SpecOpsError::Validation(error.to_string()))
+}
+
 fn write_spec_section<E: CliEnv>(
     env: &mut E,
     out: &mut String,
@@ -955,14 +995,12 @@ fn write_spec_section<E: CliEnv>(
     content: String,
     expected_sha256: Option<&str>,
 ) -> Result<i32, SpecOpsError> {
+    let content = crate::process::public_text(&content).map_err(super::io_as_api_error)?;
+    validate_spec_section_for_publication(&content)?;
     let cache = Cache::new(env.cache_root());
-    let ops = SpecOps::new(
-        ClientRef {
-            inner: env.client(),
-        },
-        cache,
-    );
-    let receipt = ops.rewrite_section(
+    let client = env.client();
+    let ops = SpecOps::new(ClientRef { inner: client }, cache);
+    let receipt = ops.rewrite_section_preparing_body(
         IssueNumber(number),
         &SectionName(section.clone()),
         |existing, _| {
@@ -974,6 +1012,9 @@ fn write_spec_section<E: CliEnv>(
             }
             Ok(content)
         },
+        |body| prepare_issue_body(client, number, body),
+        validate_edited_issue_body,
+        validate_spec_section_for_publication,
     )?;
     super::intake_outcome::auto_record_issue_operation(
         env.repo_path(),
@@ -1024,14 +1065,10 @@ fn write_structured_spec_section<E: CliEnv>(
     expected_sha256: Option<&str>,
 ) -> Result<i32, SpecOpsError> {
     let cache = Cache::new(env.cache_root());
-    let ops = SpecOps::new(
-        ClientRef {
-            inner: env.client(),
-        },
-        cache,
-    );
-    let structured = parse_structured_spec_json(raw_json)?;
-    let receipt = ops.rewrite_section(
+    let client = env.client();
+    let ops = SpecOps::new(ClientRef { inner: client }, cache);
+    let structured = parse_structured_spec_json(&public_json(raw_json).map_err(super::io_as_api_error)?)?;
+    let receipt = ops.rewrite_section_preparing_body(
         IssueNumber(number),
         &SectionName(section.clone()),
         |existing, issue_title| {
@@ -1039,14 +1076,19 @@ fn write_structured_spec_section<E: CliEnv>(
                 existing.ok_or_else(|| SpecOpsError::SectionNotFound(section.clone()))?;
             // Without `replace` only the parts it names change.
             refuse_unseen_section(number, &section, Some(existing), expected_sha256, replace)?;
-            Ok(if replace {
+            let content = if replace {
                 let title = extract_document_title(existing)
                     .unwrap_or_else(|| normalize_spec_heading_from_title(issue_title));
                 render_structured_spec(&title, &structured)
             } else {
                 merge_structured_spec(existing, &structured)
-            })
+            };
+            validate_spec_section_for_publication(&content)?;
+            Ok(content)
         },
+        |body| prepare_issue_body(client, number, body),
+        validate_edited_issue_body,
+        validate_spec_section_for_publication,
     )?;
     super::intake_outcome::auto_record_issue_operation(
         env.repo_path(),
@@ -1099,6 +1141,8 @@ fn create_spec_from_markdown<E: CliEnv>(
     labels: Vec<String>,
     theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
+    let raw = &crate::process::public_text(raw).map_err(super::io_as_api_error)?;
+    let title = crate::process::public_text(&title).map_err(super::io_as_api_error)?;
     let parsed = gwt_github::extract_sections(raw)
         .map_err(|err| SpecOpsError::from(gwt_github::body::ParseError::Section(err)))?;
     let mut sections: BTreeMap<SectionName, String> = parsed
@@ -1177,6 +1221,28 @@ fn render_create_receipts(sections: &BTreeMap<SectionName, String>) -> String {
         .collect()
 }
 
+/// The texts of `raw` as they may go to an Issue. They are read out of the JSON
+/// first: in there a line break before a folder looks like a letter.
+fn public_json(raw: &str) -> std::io::Result<String> {
+    fn public(value: &mut serde_json::Value) -> std::io::Result<()> {
+        match value {
+            serde_json::Value::String(text) => *text = crate::process::public_text(text)?,
+            serde_json::Value::Array(items) => items.iter_mut().try_for_each(public)?,
+            serde_json::Value::Object(fields) => fields.values_mut().try_for_each(public)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    match serde_json::from_str(raw) {
+        Ok(mut value) => {
+            public(&mut value)?;
+            Ok(value.to_string())
+        }
+        // The caller says what is wrong with it.
+        Err(_) => Ok(raw.to_string()),
+    }
+}
+
 fn create_spec_from_structured_json<E: CliEnv>(
     env: &mut E,
     out: &mut String,
@@ -1185,7 +1251,8 @@ fn create_spec_from_structured_json<E: CliEnv>(
     labels: Vec<String>,
     theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
-    let structured = parse_structured_spec_json(raw_json)?;
+    let structured = parse_structured_spec_json(&public_json(raw_json).map_err(super::io_as_api_error)?)?;
+    let title = crate::process::public_text(&title).map_err(super::io_as_api_error)?;
     let spec = render_structured_spec(&normalize_spec_heading_from_title(&title), &structured);
     spec_validate::refuse_incomplete_spec(&spec, &title, &spec_validate::structured_rules())
         .map_err(SpecOpsError::Validation)?;

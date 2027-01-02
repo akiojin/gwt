@@ -4,6 +4,7 @@ import { TaskMark } from "../components/TaskMark.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 import { HomeConversation } from "./HomeConversation.jsx";
 import { NeedsYou } from "./NeedsYou.jsx";
+import { PixelIcon } from "../components/Pixel.jsx";
 import { say } from "../../../web/say.js";
 
 // Home (SPEC pm-conversation-home FR-023, FR-036): the chat, and beside it what
@@ -12,9 +13,7 @@ import { say } from "../../../web/say.js";
 const selectView = state => state;
 const COPY = { title: say`Needs you`, waiting: count => count === 1 ? say`1 needs you` : say`${count} need you` };
 
-const Chevron = ({ open }) => (
-  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
-);
+const Chevron = ({ open }) => <PixelIcon name={open ? "up" : "down"} />;
 
 function Item({ item }) {
   const age = relativeTimeLabel(item.createdAt);
@@ -61,14 +60,14 @@ function Waiting({ projects }) {
   );
 }
 
-export function HomeScreen({ store, actions }) {
+export function HomeScreen({ store, actions, side }) {
   const view = useStoreSelector(store, selectView);
   const drafts = useRef(null);
   if (view.decisionsOnly) return <NeedsYou view={view} actions={actions} />;
-  const chat = <HomeConversation store={store} actions={actions} drafts={drafts} />;
+  const chat = <HomeConversation store={store} actions={actions} drafts={drafts} side={side} />;
   if (view.inProject) return chat;
   return (
-    <div className="home-screen">
+    <div className="home-screen" data-needs={view.waitingIn.length ? "" : undefined}>
       {chat}
       {view.waitingIn.length ? <Waiting projects={view.waitingIn} /> : null}
     </div>

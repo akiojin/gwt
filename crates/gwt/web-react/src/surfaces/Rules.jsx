@@ -125,7 +125,7 @@ export function Rules({ state, scope, items, error, phone, actions, openOther })
     <h3 className="settings-card-title">{say`Rules`}</h3>
     <MovingRows steady order={items.map(({ item }) => item.id + item.rule).join()} items=".rule-group > h4, [data-rule-id], .rule-add" className="settings-card">
       <Help>{project ? say`What AI may do in this project. The PM and the agents follow it from their next step on.` : say`What AI may do in every project. The PM and the agents follow it from their next step on.`}
-        {" "}{phone ? say`Tell the PM a rule, and you approve it on the computer.` : say`Tell the PM a rule, and it asks you here in gwt to approve it.`}
+        {" "}{phone ? say`Tell the PM a rule, and it asks you under Needs you to approve it.` : say`Tell the PM a rule, and it asks you here in gwt to approve it.`}
         {phone ? <> {say`Those for every project are on the computer, where you also change a rule or take it out.`}</> : project ? <> <ForEveryProject count={others} onOpen={openOther} /></> : null}</Help>
       {unread.map(list => <Unread key={list.scope} list={list} busy={Boolean(state.pending)} phone={phone} actions={actions} />)}
       {aside.map(list => <PutAside key={list.scope} list={list} />)}

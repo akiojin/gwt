@@ -282,6 +282,11 @@ impl WorkspaceProjection {
         entry: &BoardEntry,
         state_cutoff: Option<UtcTimestamp>,
     ) {
+        // What is kept here goes into the history of the Work, a tracked file.
+        let entry = &BoardEntry {
+            body: crate::public_identity::hide_private_places(&entry.body),
+            ..entry.clone()
+        };
         if !self.board_refs.iter().any(|id| id == &entry.id) {
             self.board_refs.push(entry.id.clone());
         }
@@ -833,13 +838,12 @@ impl WorkspaceProjection {
         self.id = item.id.clone();
         self.title = item.title.clone();
         self.status_category = item.status_category;
-        self.status_text = item
+        self.summary = item.words_for_now().map(str::to_owned);
+        self.status_text = self
             .summary
             .clone()
-            .or_else(|| item.intent.clone())
             .unwrap_or_else(|| "Workspace selected".to_string());
-        self.summary = item.summary.clone().or_else(|| item.intent.clone());
-        self.progress_summary = item.progress_summary.clone();
+        self.progress_summary = item.progress_for_now().map(str::to_owned);
         self.owner = item.owner.clone();
         self.updated_at = updated_at;
     }

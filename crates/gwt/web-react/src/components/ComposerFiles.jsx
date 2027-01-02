@@ -1,12 +1,10 @@
 import { chooseFiles } from "../hosts/file-input.js";
+import { PixelIcon } from "./Pixel.jsx";
 import { say } from "../../../web/say.js";
 
 // The files of a message to an agent: chosen, still being added, or refused
 // with the reason. What they are is decided by `composer-files.js`.
-const Clip = () => (
-  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-    <path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4L14.5 7" /></svg>
-);
+const Clip = () => <PixelIcon name="clip" />;
 
 export const AttachButton = ({ disabled, onChoose }) => (
   <button type="button" className="task-files__attach" data-action="add-files" aria-label={say`Attach files`} title={say`Attach files`} disabled={disabled}

@@ -1,30 +1,38 @@
 import { useEffect, useRef } from "react";
 
 // The mark of a running task turns slowly, the same way on every screen. Only
-// `transform` moves (components.css), a mark out of sight or in a hidden window
-// stands still, and the angle follows the clock, so redrawing never jumps.
-const TURN_MS = 3200;
-const inSight = new Set();
+// `transform` moves (app.css), a mark out of sight or in a hidden window stands
+// still, and all marks go with the page's own time, so redrawing never jumps.
 let observer = null;
 let watchedDocument = null;
 
+// Everything that goes round does so on one beat, however late it began: the
+// page is drawn once for all marks and figures, and rests in between. How often a
+// page is drawn costs more than how much moves on it.
+export function onOneBeat(element) {
+  for (const motion of element.getAnimations?.({ subtree: true }) ?? []) {
+    // To give one that stands still its time would start it.
+    if (motion.startTime !== 0 && motion.playState !== "paused" && motion.effect?.getTiming().iterations === Infinity) {
+      motion.startTime = 0;
+    }
+  }
+}
+
 function turn(element, on) {
   if (on) {
-    inSight.add(element);
-    element.style.animationDelay = `${-(Date.now() % TURN_MS)}ms`;
     element.dataset.turning = "true";
+    onOneBeat(element);
   } else {
-    inSight.delete(element);
     delete element.dataset.turning;
   }
 }
 
-function watchWindow(document) {
+export function watchWindow(document) {
   if (watchedDocument === document) return;
   watchedDocument = document;
   document.addEventListener("visibilitychange", () => {
     document.documentElement.toggleAttribute("data-page-hidden", document.hidden);
-    if (!document.hidden) for (const element of inSight) turn(element, true);
+    if (!document.hidden) onOneBeat(document.documentElement);
   });
 }
 

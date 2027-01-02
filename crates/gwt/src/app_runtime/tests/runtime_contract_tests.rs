@@ -672,6 +672,51 @@ fn a_text_refused_at_a_question_leaves_the_keys_of_the_person() {
     }
 }
 
+/// agent-interruption-lifecycle FR-093: a message that got no Enter did not go,
+/// so the person can send it again. Of any other nobody can say that.
+#[test]
+fn a_message_that_got_no_enter_can_be_sent_again() {
+    use gwt::pm_words::Begun;
+    use gwt_terminal::submit::{ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT};
+    for (reason, sent_again) in [
+        (WORDS_WAIT, Begun::New),
+        (ENTER_IS_NOT_FOR_THE_TEXT, Begun::New),
+        ("write failed", Begun::Unsure),
+    ] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (mut runtime, _probe, id) = owner_browser_input_fixture(temp.path());
+        let context = runtime.test_context();
+        let words = Arc::clone(&runtime.project_state_mut(&context).unwrap().pm_words);
+        let send = || {
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            let sender = ("phone".to_string(), 7);
+            let mut words = words.lock().unwrap();
+            words.begin(Some("m1"), sender, Some("s1"), "Go on", now)
+        };
+        assert_eq!(send(), Begun::New);
+        runtime.pane_send_input_to_window_events("phone".into(), &id, "Go on\r", Some(7));
+        let (connection_id, token) = runtime.runtimes[&id].input_in_flight.unwrap();
+        let completion = RemoteRuntimeCommandCompletion {
+            context,
+            connection_id,
+            identity: runtime.runtimes[&id].owner_identity.clone(),
+            id: id.clone(),
+            incarnation: runtime.runtimes[&id].incarnation,
+            kind: RemoteRuntimeCommandKind::Input {
+                reply_client: Some("phone".into()),
+                request_id: Some(7),
+            },
+            approval_resolution_started: false,
+            input_command_id: Some(token),
+            attachment_outcome: None,
+            result: Err(format!("PTY I/O error: {reason}")),
+        };
+        runtime.handle_remote_runtime_command_complete(completion);
+        assert_eq!(send(), sent_again, "{reason}");
+    }
+}
+
 /// gwt types a notice for the PM, and holds the pane for about a second. What
 /// the person sends then comes right after it.
 #[test]
@@ -1880,6 +1925,50 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
     }
 }
 
+/// pm-agent FR-229: an agent that freed its place while it waited goes on when
+/// the Project Manager queues its Issue again, so the answer wakes the PM.
+#[test]
+fn an_answer_for_an_agent_that_ended_is_work_for_the_pm() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let waits = || {
+        crate::app_runtime::pm::pm_standing_durable_work(&repo)
+            .into_iter()
+            .filter(|work| work.starts_with("answered:"))
+            .collect::<Vec<_>>()
+    };
+    let ask = |session: &str, target: &str| {
+        queue::register(&repo, &decision_registration(session, target)).unwrap();
+        let open = queue::list(&repo, None, true).unwrap();
+        open.into_iter()
+            .find(|item| item.target == target)
+            .unwrap()
+            .id
+    };
+    let ended = ask("planner", "storage");
+    let running = ask("builder", "colour");
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::mutate_scheduler_prefs(&path, |prefs| {
+        prefs.autonomous_records.push(
+            serde_json::from_value(serde_json::json!({"issue_number": 7742, "work_failure": {
+                "failed_at": "2027-01-02T00:00:00Z", "message": "blocked", "session_id": "planner",
+            }}))
+            .unwrap(),
+        );
+    })
+    .unwrap();
+    assert!(waits().is_empty(), "the question is still open");
+
+    for id in [&ended, &running] {
+        queue::answer(&repo, id, "Keep JSON", queue::AnsweredBy::User).unwrap();
+    }
+    assert_eq!(waits(), [format!("answered:7742:{ended}")]);
+}
+
 /// first-run-setup FR-051, AC-039: the yes to the first order starts the
 /// project, and nothing else does.
 #[test]
@@ -1924,6 +2013,7 @@ fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
                 request_id: 5,
                 decision_id: card.id,
                 answer: card.options[option].clone(),
+                sure: false,
             },
         );
         let told = drain_decision_queue(&mut runtime);
@@ -2303,6 +2393,7 @@ fn decision_answer_is_delivered_to_the_waiting_session_without_a_pm() {
             request_id: 5,
             decision_id: item.id.clone(),
             answer: "1. Keep JSON".into(),
+            sure: false,
         },
     );
     assert!(

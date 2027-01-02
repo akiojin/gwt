@@ -591,16 +591,20 @@ A human handoff is mandatory only when the owner explicitly requests it;
 a missing, pending, or legacy deferred field is not such a request. Manual
 launches still require an explicit delivery request to drive to merge.
 
-Automated test / headed E2E / CI failures, known blockers, and all other Ready
+Automated test / browser E2E / CI failures, known blockers, and all other Ready
 Gate conditions still require repair. When the project has a supported
-protected CI headed path, follow the gwt-verify Agent Visual Check runbook and
+protected CI evidence path, follow the gwt-verify Agent Visual Check runbook and
 review the exact-head artifacts before its required check can pass. For local
-headed UI verification, use the project's isolated setup and record
+UI verification, use the project's isolated setup and record
 `Agent Visual Check: pass` separately from the user
 result (`n/a (no UI surface)` otherwise). Select Playwright commands already in
 `verify.run`'s `params.commands` with `params.headed_e2e_commands`; the same fresh
-record must contain actual passing headed Chromium results for dark and light
-themes. The E2E suite must check console/page errors and the changed behavior.
+record must contain actual passing Chromium results for dark and light
+themes. gwtd never adds `--headed`, and the parameter keeps its name only for
+installed versions and stored records. In the gwt repository a request for a
+window is refused and a measured window fails the run; in another project its
+own Playwright configuration decides the browser mode.
+The E2E suite must check console/page errors and the changed behavior.
 The agent's own check is never human `confirmed`.
 
 Existing autonomous PRs may retain the legacy `deferred (autonomous execution)`
@@ -623,7 +627,9 @@ restriction.
 gwtd has no merge operation. A PR is merged by the repository's own merge
 automation (GitHub auto-merge, or a workflow that merges non-Draft PRs) or by
 a human. Keep auto-merge enabled across routine pushes; verify code changes
-before pushing. For a BEHIND PR use `pr.update_branch`, or hand synchronization
+before pushing. Leave a BEHIND PR as it is when its `pr.list` row has
+`required_status_checks_strict: false` or a `default_action` that starts with
+`leave:`; otherwise use `pr.update_branch`, or hand synchronization
 to the PM when assigned. Draft creation and demotion are unavailable; repair
 failed verification before creating a PR. Promote an inherited Draft with
 `pr.ready`. The registered PM can promote a verified existing Draft using its
@@ -634,7 +640,7 @@ CI, review, and measured UI evidence requirements still apply.
 
 Only canonical `verify.run` acquires the host-wide lease, in-process for
 its own run. Initial `cargo build -p gwt --bin gwtd`, ordinary `cargo test`,
-`cargo clippy`, `cargo build`, coverage, direct headed browser checks, and
+`cargo clippy`, `cargo build`, coverage, direct browser checks, and
 pre-push checks do not require a verification lease. Run them directly.
 
 Use `verify.plan` followed by `verify.run` for canonical verification
@@ -673,12 +679,12 @@ Failed, killed, crashed, unreadable or mismatched records start a fresh run;
 registered plan/context mismatches still require `verify.plan`.
 Resume references the immutable predecessor by record id/content hash, keeps
 the original start timestamp (`started_at`), and copies measured per-command
-headed/nextest/admission evidence. Run outstanding Light commands first,
+browser/nextest/admission evidence. Run outstanding Light commands first,
 preserve Heavy commands' original relative order, and keep artifact restoration last.
 A timeout in the first remaining command's admission writes no replacement
 record and preserves any predecessor; a later timeout retains incomplete results.
 The full registered local matrix must pass before `Overall: PASS` or Ready.
-Local UI verification includes the required headed Chromium evidence in
+Local UI verification includes the required measured Chromium evidence in
 dark/light. Protected CI may collect that evidence after Ready; its exact-head
 check must pass before merge.
 
@@ -1158,7 +1164,7 @@ binary の `search` JSON operation で実行します:
 host 全体の lease を取得するのは canonical `verify.run` だけです。
 各 run がプロセス内で取得・管理します。初回の
 `cargo build -p gwt --bin gwtd`、通常の `cargo test`、`cargo clippy`、
-`cargo build`、coverage、直接の headed browser 確認、pre-push 確認には
+`cargo build`、coverage、直接の browser 確認、pre-push 確認には
 verification lease は不要です。そのまま実行してください。
 
 canonical な検証記録は `verify.plan` → `verify.run` で生成します。
@@ -1651,7 +1657,7 @@ mod tests {
             "artifact restoration last",
             "first remaining command's admission",
             "Overall: PASS",
-            "required headed Chromium evidence",
+            "required measured Chromium evidence",
             "`deferred` is a temporary wait, not a verification failure or a terminal outcome",
             "keep polling that same invocation",
             "explicit `params.number`",

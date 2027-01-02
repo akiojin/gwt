@@ -3221,6 +3221,7 @@ pub fn latest_pr_by_created_at(prs: impl IntoIterator<Item = PrStatus>) -> Optio
 
 fn effective_merge_status_label<'a>(mergeable: &'a str, merge_state_status: &'a str) -> &'a str {
     match merge_state_status {
+        _ if mergeable == "CONFLICTING" => "CONFLICTING",
         "BEHIND" => "BEHIND",
         "" | "UNKNOWN" => {
             if mergeable.is_empty() {
@@ -4052,11 +4053,18 @@ pub struct OpenPrInventory {
 }
 
 /// One open PR's head as the inventory read reported it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenPrHead {
     pub number: u64,
     pub head_ref: String,
     pub head_sha: String,
+    /// `owner/repo` the head branch is in. Empty when GitHub named none, as
+    /// for a deleted fork.
+    pub head_repo: String,
+    pub base_ref: String,
+    /// The Issues of this repository that the body says it closes. A claim of
+    /// whoever wrote the body, never a proof of whose pull request this is.
+    pub closes: Vec<u64>,
 }
 
 fn open_pr_heads(rows: &[serde_json::Value]) -> Vec<OpenPrHead> {
@@ -4069,10 +4077,17 @@ fn open_pr_heads(rows: &[serde_json::Value]) -> Vec<OpenPrHead> {
                     .filter(|value| !value.is_empty())
                     .map(str::to_string)
             };
+            let named = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
             Some(OpenPrHead {
                 number: row["number"].as_u64()?,
                 head_ref: text("ref")?,
                 head_sha: text("sha")?,
+                head_repo: named(&row["head"]["repo"]["full_name"]),
+                base_ref: named(&row["base"]["ref"]),
+                closes: crate::release_status::closing_issue_numbers(
+                    row["body"].as_str().unwrap_or_default(),
+                    row["base"]["repo"]["full_name"].as_str().unwrap_or_default(),
+                ),
             })
         })
         .collect()
@@ -6026,6 +6041,12 @@ mod tests {
         assert_eq!(pr.merge_state_status, "BEHIND");
         assert_eq!(pr.effective_merge_status(), "BEHIND");
         assert!(pr.requires_update_branch());
+
+        // pr-lifecycle-monitoring AC-018: a base that accepts a behind branch
+        // does not accept its conflict.
+        let conflicted = json.replace("\"MERGEABLE\"", "\"CONFLICTING\"");
+        let pr = parse_pr_status_json(&conflicted).unwrap();
+        assert_eq!(pr.effective_merge_status(), "CONFLICTING");
     }
 
     #[test]
@@ -6786,6 +6807,38 @@ mod tests {
                 number: 7,
                 head_ref: "work/issue-43".to_string(),
                 head_sha: "aaa111".to_string(),
+                ..Default::default()
+            }]
+        );
+    }
+
+    /// Issue #9997: where an open PR comes from, where it goes, and which
+    /// Issues of this repository its body says it closes.
+    #[test]
+    fn open_pr_inventory_says_where_a_pull_request_comes_from_and_what_it_closes() {
+        let row = serde_json::json!([{
+            "number": 9,
+            "head": {"ref": "claude/fix", "sha": "aaa111", "repo": {"full_name": "owner/repo"}},
+            "base": {"ref": "develop", "repo": {"full_name": "owner/repo"}},
+            "body": "Closes #42, fixes: Owner/Repo#43\nResolves https://github.com/owner/repo/issues/44\nCloses other/repo#45\nCloses https://github.com/other/repo/issues/46\nRefs #47\ncloses #42",
+        }]);
+        let inventory = try_fetch_open_pr_inventory_with(Path::new("/repo"), |_, _| {
+            Ok(GhCliOutput {
+                success: true,
+                stdout: format!("HTTP/2.0 200 OK\n\r\n{row}"),
+                stderr: String::new(),
+            })
+        })
+        .expect("open PR inventory");
+        assert_eq!(
+            inventory.heads,
+            [OpenPrHead {
+                number: 9,
+                head_ref: "claude/fix".to_string(),
+                head_sha: "aaa111".to_string(),
+                head_repo: "owner/repo".to_string(),
+                base_ref: "develop".to_string(),
+                closes: vec![42, 43, 44],
             }]
         );
     }

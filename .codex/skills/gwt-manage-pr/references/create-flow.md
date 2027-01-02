@@ -32,11 +32,10 @@
   `git merge-tree --write-tree HEAD "origin/$base"`.
   - Exit status `0` (no conflict): keep the verified HEAD and create the PR
     behind the base. `pr.create` gates on the HEAD + diff fingerprint, not on
-    the base, so the existing record stays fresh. Synchronize after creation:
-    when the base's branch protection is strict (or strict is unknown), run
-    JSON operation `pr.update_branch`; required CI then validates the merged
-    head. When strict is `false`, leave the PR `BEHIND`; post-merge CI on the
-    base covers it.
+    the base, so the existing record stays fresh. After creation follow
+    BRANCH-BEHIND in [fix-flow.md](fix-flow.md): it says when the PR stays
+    `BEHIND` and when to run JSON operation `pr.update_branch`, after which
+    required CI validates the merged head.
   - Exit status `1` (conflict): merge with `git merge "origin/$base"` (never
     rebase), resolve only when coherent, push, then re-run the canonical
     matrix (`verify.plan` → `verify.run`) before PR creation. If you cannot
@@ -54,17 +53,19 @@
 - Treat the literal line `no current pull request` as the canonical no-PR sentinel.
 - Treat `merged_at` as the source of truth for "merged".
 - Treat `state == open && merged_at == null` as the source of truth for "existing active PR".
-- Treat open PR `mergeable: CONFLICTING`, `DIRTY`, and `BEHIND` as blocking states that must enter fix flow before any push-only path.
+- Treat open PR `mergeable: CONFLICTING` / `DIRTY`, and `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`, as blocking states that must enter fix flow before any push-only path.
 
 ### Decision rules
 
 1. **Do not create or switch branches.** Always use the current branch as head.
 2. **In a repository with `develop`, `main` accepts `develop` or validated `release/vX.Y.Z` snapshots.** A same-repository snapshot must match its merge base's source tree on `develop`, as proven by required `check-source-branch`. Refuse other sources. Prepare Release owns snapshot creation; never create or advance release branches locally.
-3. **No PR exists** --> create a new PR.
-4. **Open unmerged PR exists and merge state is clean** --> push only (do not create a new PR). Only update title/body/labels if explicitly requested.
-5. **Open unmerged PR exists and mergeable is `CONFLICTING` / `DIRTY` / `BEHIND`** --> switch to fix mode before push-only.
-6. **No open unmerged PR; at least one merged** --> treat `git rev-list --count "origin/$base..HEAD"` as the source of truth for new work.
-7. **Only closed unmerged PRs** --> create a new PR.
+3. **No PR exists** --> create a new PR when `git rev-list --count "origin/$base..HEAD"` is above 0.
+4. **Open unmerged PR exists and its merge state is not blocking** --> push only (do not create a new PR), or fix mode when that count is 0. Only update title/body/labels if explicitly requested.
+5. **Open unmerged PR exists and its merge state is blocking** (`CONFLICTING` / `DIRTY`, or `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`) --> switch to fix mode before push-only.
+6. **No open unmerged PR; at least one merged** --> the same count is the source of truth for new work: create a new PR when it is above 0.
+7. **Only closed unmerged PRs** --> create a new PR when that count is above 0.
+8. **No open unmerged PR and that count is 0** --> NO ACTION.
+9. **The PR state, an open PR's merge state, or that count cannot be read** --> stop before any push or PR write.
 
 ## Step 6: Decide PR readiness before pushing
 
@@ -204,7 +205,7 @@ if [ "${behind_count:-0}" -gt 0 ] &&
 fi
 
 # Check existing PRs (canonical surface)
-if ! pr_summary="$("$GWT_BIN" <<'JSON' 2>/tmp/gwt-pr-current.err
+if ! pr_response="$("$GWT_BIN" <<'JSON' 2>/tmp/gwt-pr-current.err
 {"schema_version":1,"operation":"pr.current","params":{}}
 JSON
 )"; then
@@ -212,20 +213,53 @@ JSON
   cat /tmp/gwt-pr-current.err >&2
   exit 1
 fi
+# gwtd prints one JSON envelope; the text lines are its `output`.
+if ! pr_summary="$(printf '%s' "$pr_response" | jq -er 'select(.ok) | .output')"; then
+  echo "Failed to resolve current PR: pr.current returned no text output" >&2
+  exit 1
+fi
+# The newest PR can be a finished one; only an open PR's merge state routes.
+pr_state="$(printf '%s\n' "$pr_summary" | sed -n \
+  -e 's/^no current pull request$/NONE/p' \
+  -e 's/^PR #[0-9]* \[\([A-Z]*\)\].*/\1/p' | head -n1)"
 merge_state="$(printf '%s\n' "$pr_summary" | sed -n 's/^mergeable: //p' | head -n1)"
 
-if printf '%s\n' "$pr_summary" | grep -qx 'no current pull request'; then
-  action=create
-elif printf '%s\n' "$merge_state" | grep -Eq '^(CONFLICTING|DIRTY|BEHIND)$'; then
+# What cannot be read decides nothing: stop before anything is written.
+missing=""
+case "$pr_state" in
+  OPEN) [ -n "$merge_state" ] || missing="the merge state" ;;
+  NONE|CLOSED|MERGED) ;;
+  *) missing="the PR state" ;;
+esac
+[ -n "$commit_count" ] || missing="the commit count"
+if [ -n "$missing" ]; then
+  echo "Failed to resolve current PR: $missing is unknown" >&2
+  exit 1
+fi
+
+# A failed read or a missing row leaves strict unknown, which synchronizes.
+behind_may_stay() {
+  number="$(printf '%s\n' "$pr_summary" | sed -n 's/^PR #\([0-9]*\) .*/\1/p' | head -n1)"
+  printf '%s' '{"schema_version":1,"operation":"pr.list","params":{}}' | "$GWT_BIN" |
+    jq -e --argjson number "${number:-0}" '.data.pull_requests[]
+      | select(.number == $number)
+      | .required_status_checks_strict == false
+        or ((.default_action // "") | startswith("leave:"))' >/dev/null
+}
+
+if [ "$pr_state" != OPEN ]; then merge_state=""; fi
+if printf '%s\n' "$merge_state" | grep -Eq '^(CONFLICTING|DIRTY)$'; then
   action=fix
-elif printf '%s\n' "$pr_summary" | grep -q '\[OPEN\]'; then
+elif [ "$merge_state" = BEHIND ] && ! behind_may_stay; then
+  action=fix
+elif [ "$pr_state" = OPEN ] && [ "$commit_count" -gt 0 ]; then
   action=push_only
+elif [ "$pr_state" = OPEN ]; then
+  action=fix
+elif [ "$commit_count" -eq 0 ]; then
+  action=none
 else
-  if [ "${commit_count:-0}" -gt 0 ]; then
-    action=create
-  else
-    action=none
-  fi
+  action=create
 fi
 
 case "$action" in
@@ -238,7 +272,7 @@ JSON
     ;;
   fix)
     printf '%s\n' "$pr_summary"
-    echo "Existing PR is blocked by merge state; enter fix workflow before push-only." >&2
+    echo "Existing PR is blocked by merge state or has no new commits; enter fix workflow." >&2
     ;;
   push_only)
     git push

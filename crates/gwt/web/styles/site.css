@@ -1,0 +1,226 @@
+/* The building site of a task (Site.jsx). One dot is two pixels; on a phone it is
+   a whole number of the screen's own points, so that dots stay square. The sky is
+   the page itself, by day in the light theme and by night in the dark one. Every
+   motion is a style of steps: no clock runs. */
+.site, .site-window { --dot: 2px; --cell: calc(32 * var(--dot)); }
+/* The conversation needs the room of a phone. */
+@media (max-width: 600px) { .site { --dot: 1px; } }
+
+.site-person, .site-bit { display: block; width: var(--cell); height: var(--cell); background-repeat: no-repeat; image-rendering: pixelated; }
+/* How they move is in site-motions.css, which `node scripts/site-motions.mjs` writes. */
+.site-person { --row: 0; --late: 0ms; flex: none; background: url("/site/people.png") 0 calc(var(--row) * -1 * var(--cell)) / calc(32 * var(--cell)) calc(6 * var(--cell)) no-repeat; }
+.site-person[data-trade="carpenter"] { --row: 1; }
+.site-person[data-trade="carrier"] { --row: 2; }
+.site-person[data-trade="inspector"] { --row: 3; }
+.site-person[data-trade="repairer"] { --row: 4; }
+.site-person[data-trade="foreman"] { --row: 5; }
+/* On one beat, but no two of them in step. */
+.site-person[data-trade="architect"] { --late: calc(-19 * var(--site-beat)); }
+.site-person[data-trade="inspector"] { --late: calc(-46 * var(--site-beat)); }
+.site-person[data-trade="repairer"] { --late: calc(-2 * var(--site-beat)); }
+.site-person[data-does="walk"] { background-position-x: calc(-4 * var(--cell)); animation: var(--walks) infinite; }
+.site-person[data-does="work"] { background-position-x: calc(-10 * var(--cell)); animation: var(--works) var(--late) infinite; }
+.site-person[data-does="work"][data-slow] { animation: var(--works-slowly) var(--late) infinite; }
+.site-person[data-does="wait"] { background-position-x: calc(-16 * var(--cell)); animation: var(--waits) var(--late) infinite; }
+.site-person[data-does="rest"] { background-position-x: calc(-20 * var(--cell)); animation: var(--rests) var(--late) infinite; }
+.site-person[data-does="trouble"] { background-position-x: calc(-24 * var(--cell)); animation: var(--troubled) var(--late) infinite; }
+
+/* A fixed clip lets the figures in the street and portraits change poses at
+   composition time. The full site keeps its cell-sized paint for moving figures. */
+:is(.site-window, .town__street) .site-person { overflow: clip; background: none; animation: var(--street-path, none); }
+:is(.site-window, .town__street) .site-person::before {
+  content: ""; display: block; width: calc(32 * var(--cell)); height: var(--cell);
+  background: url("/site/people.png") 0 calc(var(--row) * -1 * var(--cell)) / calc(32 * var(--cell)) calc(6 * var(--cell)) no-repeat;
+  translate: calc(var(--frame) * -1 * var(--cell)); animation: var(--strip-motion);
+}
+.site-person[data-does="walk"] { --frame: 4; --strip-motion: var(--walks-strip) infinite; }
+.site-person[data-does="work"] { --frame: 10; --strip-motion: var(--works-strip) var(--late) infinite; }
+.site-person[data-does="wait"] { --frame: 16; --strip-motion: var(--waits-strip) var(--late) infinite; }
+
+/* Head and shoulders for a row; the whole figure where there is room. */
+.site-window { position: relative; display: block; flex: none; overflow: hidden; width: calc(20 * var(--dot)); height: calc(20 * var(--dot)); background: var(--px-portrait); }
+.site-window > .site-person { position: absolute; left: calc(-2 * var(--dot)); top: calc(-2 * var(--dot)); }
+.site-window[data-whole] { width: var(--cell); height: var(--cell); }
+.site-window[data-whole] > .site-person { left: 0; top: calc(1 * var(--dot)); }
+.site-window > [data-told="waves"] { --strip-motion: var(--works-strip) 2; }
+
+/* Said by the row itself: a `:has()` on 500 rows made each choice in a list slower. */
+.knowledge-row-select[data-worker] { grid-template-columns: 40px minmax(0, 1fr) auto; padding-block: 6px; }
+.knowledge-row-select > .site-window { align-self: center; }
+.site-window ~ .task-row__state { display: inline-flex; gap: var(--space-1); align-items: center; }
+.site-window ~ .task-row__state[data-mark="waiting"] { color: var(--color-state-needs-input); }
+.site-window ~ .task-row__state[data-mark="error"] { color: var(--color-state-blocked); }
+
+/* No frame: the ground runs from one side of the page to the other. */
+.site { position: relative; flex: none; width: 100%; overflow: hidden; }
+.site__ground { position: relative; overflow: hidden; height: calc(84 * var(--dot)); background: var(--px-backdrop) 50% calc(var(--size, 0) * -84 * var(--dot)) / calc(408 * var(--dot)) calc(420 * var(--dot)) repeat-x; image-rendering: pixelated; }
+/* The tape says one thing: it is the person's turn. */
+.site[data-asks]::before {
+  content: ""; display: block; height: 12px;
+  background:
+    var(--px-tape-row) 2px 2px / 16px 2px repeat-x, var(--px-tape-row) 0 4px / 16px 2px repeat-x,
+    var(--px-tape-row) -2px 6px / 16px 2px repeat-x, var(--px-tape-row) -4px 8px / 16px 2px repeat-x, var(--px-tape-dark);
+}
+/* It is night while all of them rest, in both themes. */
+.site[data-state="limited"] { --px-backdrop: url("/site/backdrop.png"); background: var(--px-sky-night); }
+:is(.site, .town)[data-size="1"] { --size: 1; }
+:is(.site, .town)[data-size="2"] { --size: 2; }
+:is(.site, .town)[data-size="3"] { --size: 3; }
+:is(.site, .town)[data-size="4"] { --size: 4; }
+.site__core { position: absolute; bottom: 0; left: calc(50% - 104 * var(--dot)); width: calc(208 * var(--dot)); height: 100%; }
+.site__core > * { position: absolute; bottom: calc(2 * var(--dot)); }
+
+.site__core > .site__building { bottom: calc(-4 * var(--dot)); left: calc(106 * var(--dot)); width: calc(96 * var(--dot)); height: calc(96 * var(--dot)); }
+.site__building span, .site__building span, .site__building i { position: absolute; inset: 0; }
+/* buildings.png: a row for each kind, a column for each stage, the last one with
+   its lights out. */
+.house { background: url("/site/buildings.png") calc(var(--stage) * -96 * var(--dot)) calc(var(--row) * -96 * var(--dot)) / calc(672 * var(--dot)) calc(768 * var(--dot)) no-repeat; image-rendering: pixelated; }
+.site__beside { position: absolute; bottom: calc(-4 * var(--dot)); left: calc(50% + 98 * var(--dot)); width: calc(96 * var(--dot)); height: calc(96 * var(--dot)); filter: brightness(.6); }
+:root[data-theme="light"] .site:not([data-state="limited"]) .site__beside { filter: saturate(.6) contrast(.6) brightness(1.25); }
+.site__beside > i { position: absolute; inset: 0; }
+
+.site-person[data-trade="foreman"] { --x: -8; }
+.site-person[data-trade="architect"] { --x: 32; }
+.site-person[data-trade="carpenter"] { --x: 74; }
+.site-person[data-trade="inspector"] { --x: 112; }
+.site-person[data-trade="repairer"] { --x: 146; }
+/* Where a scaffold stands the carpenter works up there, turned to the wall. */
+.site__core[data-scaffold] > [data-trade="carpenter"] { left: calc((106 + var(--sx)) * var(--dot)); bottom: calc((91 - var(--sy)) * var(--dot)); scale: -1 1; }
+.site__core:not([data-low]) > [data-trade="inspector"] { --x: 60; }
+.site__core:not([data-low]) > [data-trade="repairer"] { --x: 96; }
+.site__core:not([data-low], [data-scaffold]) > [data-trade="carpenter"] { --x: 178; scale: -1 1; }
+/* When it is done they stand back and leave the house to be seen. */
+.site__core[data-done] > [data-trade="architect"] { --x: 27; }
+.site__core[data-done] > [data-trade="inspector"] { --x: 54; }
+.site__core[data-done] > [data-trade="carpenter"] { --x: 80; scale: none; }
+.site__core > .site-person { left: calc(var(--x, 0) * var(--dot)); }
+.site__core > .site-person[data-trade="carrier"] { --x: 80; visibility: hidden; }
+
+.site-bit { background-image: url("/site/bits.png"); background-size: 400% 500%; }
+.site-bit[data-bit] { background-position-y: 75%; }
+.site__core > .site-bit[data-bit="question"] { bottom: calc(27 * var(--dot)); left: calc(-6 * var(--dot)); background-position-x: 100%; }
+.site-bit[data-bit="barrier"] { left: calc(146 * var(--dot)); }
+.site-bit[data-bit="rubble"] { left: calc(180 * var(--dot)); background-position-x: calc(100% / 3); }
+.site-bit[data-bit="moon"] { position: absolute; top: calc(4 * var(--dot)); left: calc(50% - 16 * var(--dot)); background-position-x: calc(200% / 3); }
+.site__night { position: absolute; inset: 0; background: var(--px-dusk); }
+
+/* What is told once. */
+.site-bit[data-told] { visibility: hidden; }
+.site-bit[data-told="dust"] { left: calc(98 * var(--dot)); animation: site-shown 440ms 3, site-puffs 440ms step-end 3; }
+.site-bit[data-told="dust"][data-side="right"] { left: calc(180 * var(--dot)); }
+.site__core > .site-bit:is([data-told="check"], [data-told="cross"]) { left: calc(136 * var(--dot)); bottom: calc(50 * var(--dot)); background-position-x: 100%; }
+.site-bit[data-told="check"] { background-position-y: 50%; animation: site-shown 1700ms 700ms, site-pop 240ms step-end 700ms; }
+.site-bit[data-told="cross"] { background-position-y: 25%; animation: site-shown 1900ms, site-pop 240ms step-end; }
+@keyframes site-pop {
+  0% { background-position-x: 0; }
+  33% { background-position-x: calc(100% / 3); }
+  66% { background-position-x: calc(200% / 3); }
+}
+@keyframes site-shown { from, to { visibility: visible; } }
+
+.site__building [data-told="rises"] { animation: site-rises 960ms steps(16); }
+.site__building :is([data-told="goes"], [data-told="over"]) { clip-path: inset(0 0 100% 0); }
+.site__building [data-told="goes"] { animation: site-goes 960ms steps(16); }
+@keyframes site-rises { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0); } }
+@keyframes site-goes { from { clip-path: inset(0); } to { clip-path: inset(0 0 100% 0); } }
+.site__building[data-told="shakes"] { animation: site-shakes 120ms step-end 4; }
+@keyframes site-shakes { 0% { transform: translateX(var(--dot)); } 50% { transform: translateX(calc(-1 * var(--dot))); } }
+
+.site__core > .site-person[data-paces] { animation: var(--looks-over) var(--late) infinite; }
+.site__core > .site-person[data-paces][data-trade="architect"] { animation-name: site-looks-round; animation-duration: var(--looks-round-long); }
+.site__core > .site-person[data-leads] { animation: var(--leads) infinite; }
+/* Who comes, walks in from the left; then the work begins. */
+.site__core > .site-person[data-told="arrives"] { animation: var(--works) var(--arrives-long) infinite, var(--arrives); }
+.site__core > .site-person[data-told="waves"] { animation: var(--waits) infinite, var(--works) 3; }
+.site__core > .site-person[data-told="joy"] { background-position-x: calc(-16 * var(--cell)); animation: var(--waits) infinite, var(--joy) calc(900ms - var(--late) / 6) 6; }
+@keyframes site-puffs { 0% { background-position-x: 0; } 25% { background-position-x: calc(100% / 3); } 50% { background-position-x: calc(200% / 3); } 75% { background-position-x: 100%; } }
+/* The carrier brings a crate, takes another along and is soon back. */
+.site__core > .site-person[data-walks] { animation: var(--comes) infinite; }
+.site__core > .site-person[data-told="carries"] { animation: var(--comes) var(--carries-long) infinite, var(--carries); }
+
+.site__words { position: absolute; top: 12px; left: max(var(--space-4), calc((100% - 760px) / 2)); display: grid; gap: 2px; margin: 0; color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.4; }
+.site[data-asks] .site__words { top: 24px; }
+.site__words b { color: var(--color-text-strong); font-size: var(--type-caption); font-weight: 600; }
+.site[data-asks] .site__words b { color: var(--color-state-needs-input); }
+.site[data-state="limited"] .site__words { color: var(--px-night-muted); }
+.site[data-state="limited"] .site__words b { color: var(--px-night-text); }
+
+:is(.site-window, .site__ground, .town__street)[data-out-of-sight] *,
+:is(.site-window, .town__street)[data-out-of-sight] .site-person::before { animation: none !important; }
+:root[data-page-hidden] :is(.site-window, .site__ground, .town__street) *,
+:root[data-page-hidden] :is(.site-window, .town__street) .site-person::before { animation-play-state: paused !important; }
+@media (max-height: 600px) { .site { display: none; } }
+@media (max-width: 600px) {
+  .site[data-asks]::before { height: 10px; }
+  .task-talk[data-reading] .site__ground { display: none; }
+}
+/* Beside the people there is no room for the words here, so they stand above. */
+@container (max-width: 800px) {
+  .site { display: flex; flex-direction: column; }
+  .site::before { order: -2; }
+  .site__words { position: static; order: -1; display: flex; flex-wrap: wrap; gap: 0 var(--space-2); align-items: baseline; padding: var(--space-1) var(--space-4); }
+}
+@container (max-width: 600px) {
+  .site__words { padding-inline: var(--space-3); }
+  /* What is asked before a stop needs the room, and the box to write in stays in sight. */
+  .site:has(~ .task-talk__stop) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.site-window, .site__ground, .town__street) *,
+  :is(.site-window, .town__street) .site-person::before { animation: none !important; }
+}
+
+/* The town, seen from further away: one dot is one pixel. */
+.town { --dot: 1px; --cell: calc(32 * var(--dot)); flex: none; min-width: 0; overflow: hidden; }
+.town h2 { display: flex; gap: var(--space-2); align-items: baseline; margin: 0 0 var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
+.town h2 span { color: var(--color-text-faint); font-weight: 400; }
+.town h2 .town__total { margin-left: auto; }
+.town h2 a { color: inherit; }
+/* What does not fit is reached by a finger, and by the keyboard. */
+.town__street { display: flex; overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none; padding-inline-start: var(--town-side, 0px); image-rendering: pixelated; }
+.town__street::before { content: ""; position: absolute; inset: 0 0 auto; height: 84px; background: var(--px-backdrop) 0 calc(var(--size, 0) * -84px) / 408px 420px repeat-x; }
+.town__street > ul { position: relative; }
+/* The street is as wide as the page, and begins where the page's text does. */
+.home-screen { container-type: inline-size; }
+.home-screen .town { --page: 100cqi; --town-side: max(var(--space-4), calc((var(--page) - 760px) / 2)); width: var(--page); margin-inline: calc(50% - var(--page) / 2); }
+@media (min-width: 1181px) { .home-screen[data-needs] .town { --page: calc(100cqi - 296px); } }
+/* The window of the tasks measures the page. A measure of the list itself would
+   make each choice in a list of 500 slower. A page no wider than the list needs
+   none, and its scrollbar would count as page. */
+.tasks-page .town { --town-side: calc((100cqi - 980px) / 2 + var(--space-6)); width: 100cqi; margin-inline: calc(50% - 50cqi); }
+@container (max-width: 995px) { .tasks-page .town { --town-side: var(--space-6); width: calc(100% + 2 * var(--town-side)); margin-inline: calc(-1 * var(--town-side)); } }
+@media (max-width: 860px) { .tasks-page .town { --town-side: var(--space-3); } }
+.town h2 { padding-inline: var(--town-side, 0px); }
+.town ul { display: flex; flex: none; margin: 0; padding: 0; list-style: none; }
+.town li { flex: none; width: 124px; }
+.town a { color: inherit; text-decoration: none; }
+.town a:hover .town__title { text-decoration: underline; }
+.town a:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.town__plot { position: relative; display: block; height: 84px; overflow: hidden; }
+.town__plot > .house { position: absolute; left: 0; bottom: -4px; width: 96px; height: 96px; }
+.town__plot > .site-person { position: absolute; left: 88px; bottom: 2px; }
+.town .town__built li { width: 72px; }
+.town .town__built .town__plot { width: 96px; margin-left: -10px; }
+.town .town__words { display: grid; gap: 2px; padding: 6px var(--space-2) 8px; font-size: var(--type-xs); }
+.town .town__words b { display: block; overflow: hidden; color: var(--color-text-strong); font-size: var(--type-xs); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.town .town__words small { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.town .town__state { display: inline-flex; gap: var(--space-2); align-items: center; color: var(--color-text-muted); white-space: nowrap; }
+.town li[data-state="waiting"] .town__state { color: var(--color-state-needs-input); }
+.town li[data-state="error"] .town__state { color: var(--color-state-blocked); }
+.gwt-home__head:has(+ .town) { border-bottom: 0; }
+.town ~ .gwt-home__timeline { margin-top: var(--space-2); }
+.gwt-home .town { box-sizing: border-box; }
+.tasks-page .town { margin-bottom: var(--space-3); }
+@media (max-width: 600px) { .town li:not(.town__built li) { width: 112px; } .town__plot > .site-person { left: 78px; } }
+/* Somebody is always on the way along the street. */
+.town__street { position: relative; }
+.town__street > .site-person { position: absolute; left: 0; top: 50px; --street-path: town-strolls calc(650 * var(--site-beat)) steps(650) infinite; }
+@keyframes town-strolls { from { translate: -40px 0; } to { translate: 1910px 0; } }
+/* The long walk is a separate translation. Switch between six fixed cells. */
+.town__street > .site-person::before { content: none; }
+.town__street > .site-person > .site-pose {
+  position: absolute; inset: 0; opacity: 0;
+  background: url("/site/people.png") calc(var(--pose-frame) * -1 * var(--cell)) calc(var(--row) * -1 * var(--cell)) / calc(32 * var(--cell)) calc(6 * var(--cell)) no-repeat;
+  animation: var(--walk-pose) infinite;
+}
+.town__street > .site-person > .site-pose:first-child { opacity: 1; }

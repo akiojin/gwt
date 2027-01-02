@@ -102,6 +102,19 @@ const PR_STATUS_FIELDS: &str =
     "number,title,state,url,headRefName,headRepository,headRepositoryOwner,createdAt,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision";
 const PR_LIST_FIELDS: &str = "number,title,state,url,createdAt,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,headRefName,headRepository,headRepositoryOwner";
 
+/// The most completion candidates one read asks GitHub for.
+const COMPLETION_CANDIDATE_LIMIT: usize = 100;
+
+/// A full page may hide more PRs, so it is never a base for a choice.
+pub(crate) fn require_complete_candidate_page(len: usize) -> io::Result<()> {
+    if len >= COMPLETION_CANDIDATE_LIMIT {
+        return Err(io::Error::other(
+            "completion candidate list may be truncated",
+        ));
+    }
+    Ok(())
+}
+
 /// Completion must inspect earlier deliveries on a reused branch (#5842).
 pub fn fetch_completion_pr_candidates_via_gh(
     repo_path: &std::path::Path,
@@ -134,7 +147,7 @@ pub fn fetch_completion_pr_candidates_via_gh(
             "--state".into(),
             "all".into(),
             "--limit".into(),
-            "100".into(),
+            COMPLETION_CANDIDATE_LIMIT.to_string(),
             "--json".into(),
             fields.into(),
         ]
@@ -153,9 +166,7 @@ pub fn fetch_completion_pr_candidates_via_gh(
     } else {
         let values: Vec<serde_json::Value> = serde_json::from_value(value)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        if values.len() >= 100 {
-            return Err(io::Error::other("completion candidate list may be truncated; specify the target with build.complete params.pr"));
-        }
+        require_complete_candidate_page(values.len())?;
         values
     };
     parse_completion_pr_candidates(values, &branch, &repo)
@@ -1754,6 +1765,15 @@ mod tests {
         assert!(
             super::parse_completion_pr_candidates(vec![missing], "work/slices", &repo).is_err()
         );
+    }
+
+    #[test]
+    fn completion_candidate_page_is_complete_only_below_the_limit() {
+        assert!(super::require_complete_candidate_page(99).is_ok());
+        for len in [100, 101, 104] {
+            let error = super::require_complete_candidate_page(len).unwrap_err();
+            assert!(error.to_string().contains("may be truncated"), "{error}");
+        }
     }
 
     fn fork_repository(name: &str, source_id: u64) -> serde_json::Value {

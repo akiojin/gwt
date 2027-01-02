@@ -2105,7 +2105,9 @@ fn sample_runtime_with_events(
         project_states: super::initial_project_states(&project_tab_incarnations),
         project_aggregates: HashMap::new(),
         sent_side_list: None,
+        sent_standings: HashMap::new(),
         agent_rests: HashMap::new(),
+        task_sites: Default::default(),
         notices: Default::default(),
         board_copies_looked_at: Default::default(),
         next_project_aggregate_revision: 0,
@@ -2197,6 +2199,7 @@ fn sample_runtime_with_events(
         pending_update_resume_notice: None,
         active_agent_sessions: HashMap::<String, ActiveAgentSession>::new(),
         pool_account_logins: HashMap::new(),
+        phone_pages: Default::default(),
         decision_answers_sent: HashSet::new(),
         decision_answers_in_flight: HashMap::new(),
         decision_answers_held: HashMap::new(),
@@ -2209,7 +2212,9 @@ fn sample_runtime_with_events(
         terminal_convergence_scan_in_flight: false,
         idle_seats_checked_at: None,
         update_drain_scan_in_flight: false,
+        quiet_executions: Default::default(),
         update_hours: Default::default(),
+        automatic_update_watch: Default::default(),
         project_marks: Default::default(),
         update_drain_host_blockers: None,
         github_limit: Default::default(),
@@ -2915,6 +2920,7 @@ fn scheduler_autonomous_record(
         review_passed: None,
         review_basis: None,
         review_stands: false,
+        review_tally: Default::default(),
         corrected_delivery: None,
         wait: None,
         wait_control: None,
@@ -12283,7 +12289,7 @@ fn assert_wake_prompt_reports_only_on_change(prompt: &str, label: &str) {
         "{label} must not order a digest unconditionally; got: {prompt}"
     );
     assert!(
-        prompt.contains("issue.monitor.status"),
+        prompt.contains("`pm.round`"),
         "{label} must still drive one full reconcile cycle (FR-3); got: {prompt}"
     );
     assert!(
@@ -12294,26 +12300,24 @@ fn assert_wake_prompt_reports_only_on_change(prompt: &str, label: &str) {
         !prompt.contains("contract's 10-second outer deadline"),
         "{label} must not retain the superseded ten-second ceiling; got: {prompt}"
     );
-    // Issue #3825 AC-1 / AC-4: the supervision tick must not hand the PM a
-    // subscribe that blocks for the whole loop interval. Five seconds is the
-    // ceiling for one call, and the tick never waits on it at all.
+    // pm-agent FR-230: the tick reads once. It hands the PM no subscription to
+    // wait for (#3825) and no reason to write a script.
     for phrase in [
         "contract's 5-second outer deadline",
-        "`params.timeout_seconds:5`",
+        "no script around gwtd",
         "background task",
-        "do not wait for it",
     ] {
         assert!(
             prompt.contains(phrase),
-            "{label} must carry the nonblocking subscribe contract `{phrase}`; got: {prompt}"
+            "{label} must carry `{phrase}`; got: {prompt}"
         );
     }
     assert!(
-        !prompt.contains("`params.timeout_seconds:60`"),
-        "{label} must not restore the 60-second blocking subscribe (#3825); got: {prompt}"
+        !prompt.contains("daemon.subscribe"),
+        "{label} must not ask for a subscription; got: {prompt}"
     );
     assert!(
-        prompt.contains("`pr.list`"),
+        prompt.contains("owner-closed PRs") || prompt.contains("owner-Issue-closed PRs"),
         "{label} must inventory open PRs each cycle (Issue #3781); got: {prompt}"
     );
     assert!(
@@ -12386,8 +12390,7 @@ fn seed_quiet_standing_supervision(repo: &Path) {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            consecutive_continuations: 12,
-            last_continued_at: Some("2026-08-10T00:00:00Z".to_string()),
+            last_user_prompt_at: Some("2026-08-10T00:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )
@@ -13260,6 +13263,8 @@ mod managed_codex_config_tests;
 mod managed_launch_tests;
 #[cfg(test)]
 mod monitor_feedback_tests;
+#[cfg(test)]
+mod next_generation_tests;
 #[cfg(test)]
 mod notice_list_tests;
 #[cfg(test)]

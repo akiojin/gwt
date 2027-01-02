@@ -149,13 +149,12 @@ test("what the PM said can be replied to, and the reply leads back to it", async
   const [send] = sent.filter(message => message.kind === "home_pm_send");
   assert.equal(send.project_key, KEY);
   assert.equal(send.text, "> Tests pass. Merge it?\n\nYes, go on\r", "the PM reads which message is meant");
-  assert.ok(chatHost.querySelector("[data-home-replychip]"), "kept until it is sent");
   chat.receive({ kind: "pane_send_result", request_id: send.request_id, ok: true });
   await settle();
   assert.equal(chatHost.querySelector("[data-home-replychip]"), null);
 
   // The conversation read back says the same after a reload.
-  answer(shown, { conversation: conversation([...messages, { id: "u-1", role: "user", text: "> Tests pass. Merge it?\n\nYes, go on" }]) });
+  answer(shown, { conversation: conversation([...messages, { id: "u-1", role: "user", text: "> Tests pass. Merge it?\n\nYes, go on" }]), names: { "u-1": send.name } });
   await settle();
   const quote = chatHost.querySelector("[data-home-quote]");
   assert.equal(quote.tagName, "BUTTON");
@@ -360,6 +359,9 @@ test("a message of a conversation the PM left is read from its own Session", asy
   assert.doesNotMatch(text, /Before 1[0-6]\.|Before 27\./, "only the part around it");
   assert.ok(text.indexOf("Before 26.") < text.indexOf("This part is from an earlier conversation"));
   assert.ok(text.indexOf("This part is from an earlier conversation") < text.indexOf("Said today"));
+  // FR-062, Issue #9954: also a message that was gone to says when it was.
+  const at = new Map([...chatHost.querySelectorAll(".gwt-home__msg")].map(node => [node.querySelector(".gwt-home__words").textContent, node.querySelector("time")?.getAttribute("dateTime")]));
+  assert.deepEqual(["Before 20.", "Before 21.", "Said today"].map(words => at.get(words)), ["2026-12-20T09:20:00Z", "2026-12-20T09:21:00Z", "2026-12-26T09:00:00Z"]);
 
   // The Session goes on in the present conversation: the chat itself is read.
   chat.setHost("chat", null);

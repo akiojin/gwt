@@ -9,7 +9,8 @@ import { say } from "./say.js";
 // The file itself is no data of a state, so it stays in here under its id.
 const MOST = 16;
 const PREVIEWED = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-const reasonOf = error => error?.status === 413 ? say`This file is too large.` : say`This file could not be added.`;
+// An `upload` that knows what the person can do about it says so in `reason`.
+const reasonOf = error => error?.reason ? error.reason : error?.status === 413 ? say`This file is too large.` : say`This file could not be added.`;
 
 // `read` and `write` hold the files of one session's composer. `write` ignores
 // a session that is no longer on the screen. `upload` gets a signal, which
@@ -64,7 +65,8 @@ export function createComposerFiles({ upload, read, write, urls = globalThis.URL
 
 const NAMED = /(?:^|\n\n)(?:File: ("(?:[^"\\]|\\.)*")|Files: (\[[^\n]*\]))\s*$/;
 
-// A message as it was written, and the names of the files that went with it.
+// A message as it was written, and the names of the files that went with it,
+// as the person knows them (`files`) and in the work folder (`places`).
 export function withoutFiles(text) {
   const match = NAMED.exec(text ?? "");
   if (!match) return null;
@@ -72,7 +74,8 @@ export function withoutFiles(text) {
     const paths = match[1] ? [JSON.parse(match[1])] : JSON.parse(match[2]);
     // Words that only look like this stay as they are.
     if (!paths.length || !paths.every(path => typeof path === "string" && /[\\/]?\.gwt[\\/]drop-files[\\/]/.test(path))) return null;
-    return { text: text.slice(0, match.index), files: paths.map(path => path.split(/[\\/]/).at(-1).replace(/^[0-9a-f]{32}-/, "")) };
+    const names = paths.map(path => path.split(/[\\/]/).at(-1));
+    return { text: text.slice(0, match.index), files: names.map(name => name.replace(/^[0-9a-f]{32}-/, "")), places: names };
   } catch {
     return null;
   }

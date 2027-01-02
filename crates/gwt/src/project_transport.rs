@@ -353,6 +353,11 @@ pub enum TransportEvent {
             >,
         >,
     },
+    /// This agent now works in another execution generation.
+    ExecutionMoved {
+        grant: AgentCapabilityGrant,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
     RuntimeHook(RuntimeHookEvent),
     AuthenticatedRuntimeHook {
         grant: AgentCapabilityGrant,
@@ -1309,6 +1314,8 @@ pub struct ClientHub {
     /// The project pages of late, newest last. How something ended still
     /// belongs to the project when the page that asked for it is gone.
     late_pages: Arc<Mutex<VecDeque<(String, gwt_core::repo_hash::ProjectKey)>>>,
+    /// gwt is about to end for an update and starts again.
+    updating: Arc<tokio::sync::watch::Sender<bool>>,
     #[cfg(test)]
     before_dispatch_enqueue: Arc<Mutex<Option<ClientHubDispatchHook>>>,
 }
@@ -1333,7 +1340,8 @@ impl ClientRegistration {
     }
 
     /// Whether an event is meant for this phone's screen: its own project's or
-    /// a reply to it. What goes to every page is about the whole computer.
+    /// a reply to it. What goes to every page is about the whole computer, and
+    /// of that a phone hears what [`crate::mobile_screen::for_every_phone`] says.
     fn shows_on_phone(&self, client_id: &str, target: &DispatchTarget) -> bool {
         self.phone_screen
             && matches!(
@@ -1352,7 +1360,10 @@ impl ClientRegistration {
         let ClientScope::Project(project) = &self.scope else {
             return None;
         };
-        if !self.shows_on_phone(client_id, target) {
+        let to_all = self.phone_screen
+            && *target == DispatchTarget::All
+            && crate::mobile_screen::for_every_phone(event);
+        if !to_all && !self.shows_on_phone(client_id, target) {
             return None;
         }
         match crate::mobile_screen::for_phone(event, project) {
@@ -1446,6 +1457,16 @@ fn target_selects(
 }
 
 impl ClientHub {
+    /// Connected phones hear it, as they lose their connection by it
+    /// (mobile-remote-access FR-064).
+    pub fn set_updating(&self, updating: bool) {
+        self.updating.send_replace(updating);
+    }
+
+    pub(crate) fn updating(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.updating.subscribe()
+    }
+
     #[doc(hidden)]
     pub fn capture_project_binding(&self, client_id: &str) -> Option<ClientProjectBinding> {
         let clients = self.clients.lock().ok()?;
@@ -1888,6 +1909,11 @@ impl ClientHub {
     }
 
     pub fn dispatch(&self, events: Vec<OutboundEvent>) {
+        // The event loop asks several times for each thing that happens, mostly
+        // with nothing to send (Issue #8121).
+        if events.is_empty() {
+            return;
+        }
         // Snapshot queue handles under a short-lived lock so serialization
         // and per-client enqueue work happen outside the registry mutex. This
         // keeps register/unregister responsive even when the broadcast batch
@@ -2856,8 +2882,11 @@ async fn execution_adoption_handler(
     };
     let project_root = grant.principal().canonical_project_root().to_path_buf();
     let capabilities = state.agent_capabilities.clone();
-    match tokio::task::spawn_blocking(move || capabilities.adopt_execution(&grant, request)).await {
+    let adopter = grant.clone();
+    match tokio::task::spawn_blocking(move || capabilities.adopt_execution(&adopter, request)).await
+    {
         Ok(Ok(receipt)) => {
+            follow_moved_execution(&state, grant).await;
             state.send(TransportEvent::WorkspaceProjectionChanged { project_root });
             Json(receipt).into_response()
         }
@@ -2963,8 +2992,26 @@ async fn execution_continuation_handler(
             ),
         );
     }
+    follow_moved_execution(&state, grant).await;
     state.send(TransportEvent::WorkspaceProjectionChanged { project_root });
     Json(receipt).into_response()
+}
+
+/// Issue #9844: the owner of the live process learns of its next generation
+/// before the agent goes on, so that a message or a stop right after it still
+/// reaches this agent. The move itself is already durable; an owner that can't
+/// publish it now tries again by itself.
+async fn follow_moved_execution(state: &TransportState, grant: AgentCapabilityGrant) {
+    let (reply, response) = std::sync::mpsc::channel();
+    state.send(TransportEvent::ExecutionMoved { grant, reply });
+    let followed =
+        tokio::task::spawn_blocking(move || response.recv_timeout(Duration::from_secs(5))).await;
+    if !matches!(followed, Ok(Ok(Ok(())))) {
+        tracing::warn!(
+            ?followed,
+            "the owner has not taken over the next execution generation yet"
+        );
+    }
 }
 
 fn execution_binding_error_response(diagnostic_reason: &'static str) -> Response {
@@ -5824,6 +5871,7 @@ mod tests {
         let status = |state| BackendEvent::WindowState {
             window_id: "pane-a".into(),
             state,
+            detail: None,
         };
         queue.enqueue(&prepare_outbound(&status(
             crate::WindowProcessStatus::Starting,
@@ -5874,6 +5922,7 @@ mod tests {
             queue.enqueue(&prepare_outbound(&BackendEvent::WindowState {
                 window_id: pane.into(),
                 state,
+                detail: None,
             }));
         }
 
@@ -5997,6 +6046,7 @@ mod tests {
             BackendEvent::WindowState {
                 window_id: "pane".into(),
                 state: crate::WindowProcessStatus::Stopped,
+                detail: None,
             },
             BackendEvent::SchedulerInbox { items: Vec::new() },
             BackendEvent::BoardEntries {

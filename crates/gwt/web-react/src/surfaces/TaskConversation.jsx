@@ -4,7 +4,8 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { TerminalKeys } from "../components/TerminalKeys.jsx";
 import { TerminalHost } from "../hosts/TerminalHost.jsx";
-import { followEnd, restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
+import { followEnd, restoreScrollAnchor, scrollToEnd, scrollToTopOf } from "../hosts/scroll.js";
+import { Site } from "../components/Site.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { SessionFacts } from "../components/SessionFacts.jsx";
 import { AttachButton, ComposerFiles, SentFiles } from "../components/ComposerFiles.jsx";
@@ -19,6 +20,7 @@ import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useSteadyPress } from "../hosts/useSteadyPress.js";
 import { Answer } from "./NeedsYou.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
+import { PixelIcon } from "../components/Pixel.jsx";
 import { say, said } from "../../../web/say.js";
 
 // One task's screen: the conversation with its agents opens first, what they
@@ -129,8 +131,7 @@ function Work({ item, several, actions }) {
 }
 
 // Who speaks is the tool, so the mark only says that it is not a person.
-const ToolMark = () => <span className="task-talk__mark" aria-hidden="true">
-  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m5 7 5 5-5 5M13 17h6" /></svg></span>;
+const ToolMark = () => <span className="task-talk__mark" aria-hidden="true"><PixelIcon name="prompt" /></span>;
 
 // What a person sent: their words, and the files that went with them by name.
 function Said({ attached, children }) {
@@ -488,8 +489,20 @@ function Decided({ decided, actions }) {
   );
 }
 
-function Conversation({ view, actions, askToStop }) {
+// The end of the conversation. A question that does not fit is shown from its
+// beginning, so that it is read before it is answered.
+function showEnd(list) {
+  scrollToEnd(list);
+  const asked = list?.querySelector("[data-question], [data-agent-question]");
+  if (asked && asked.getBoundingClientRect().top < list.getBoundingClientRect().top) scrollToTopOf(list, asked);
+}
+
+function Conversation({ view, actions, askToStop, reading, onRead }) {
   const list = useRef(null);
+  // Where the screen itself put the list, and whether a person moved it since.
+  const shown = useRef({ at: 0, moved: false, top: 0 });
+  const show = node => { showEnd(node); shown.current = { ...shown.current, at: node?.scrollTop ?? 0, moved: false }; };
+  const moves = () => { shown.current.moved = true; };
   const following = useRef(true);
   const anchor = useRef(null);
   const first = view.items[0]?.key, last = view.items.at(-1)?.key;
@@ -498,9 +511,11 @@ function Conversation({ view, actions, askToStop }) {
     if (kept && kept.first !== first) {
       anchor.current = null;
       if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
-    } else if (following.current) scrollToEnd(list.current);
+    } else if (following.current) show(list.current);
   }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.asking.map(({ id, error }) => `${id}${error}`).join(), view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
-  useLayoutEffect(() => followEnd(list.current, () => following.current), [first, last, view.items.length]);
+  useLayoutEffect(() => followEnd(list.current, () => following.current, show), [first, last, view.items.length]);
+  // What is read stays under the finger when the site above it folds.
+  useLayoutEffect(() => { if (reading && list.current) restoreScrollAnchor(list.current, list.current, shown.current.top); }, [reading]);
   const press = useSteadyPress([view.question?.id, ...view.asking.map(({ id }) => id)].join());
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
@@ -509,7 +524,13 @@ function Conversation({ view, actions, askToStop }) {
   };
   return (
     <div className="task-talk__list" role="log" aria-label={say`Conversation about ${view.title}`} tabIndex={0} ref={list}
-      onClickCapture={press} onScroll={event => { const box = event.currentTarget; following.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 16; }}>
+      onClickCapture={press} onWheel={moves} onTouchMove={moves} onPointerDown={moves} onKeyDown={moves} onScroll={event => {
+        const box = event.currentTarget, { at, moved } = shown.current, far = Math.abs(box.scrollTop - at);
+        following.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 16 || far < 2;
+        if (!moved || far <= 48 || reading) return;
+        shown.current.top = box.getBoundingClientRect().top;
+        onRead();
+      }}>
       {view.hasOlder ? <button type="button" className="text-button" data-action="older" disabled={view.loadingOlder} onClick={older}>
         {view.loadingOlder ? say`Reading earlier messages…` : say`Show earlier messages`}</button> : null}
       {view.items.map(item => <div key={item.key} data-item={item.kind}><Item item={item} several={view.several} actions={actions} /></div>)}
@@ -584,6 +605,9 @@ function Terminal({ view, actions, openTerminal }) {
 export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack }) {
   const view = useStoreSelector(store, selectView);
   const [facts, setFacts] = useState(false);
+  // On a phone the site folds while the conversation is read, until something
+  // happens on it.
+  const scene = `${view?.key} ${view?.tab} ${view?.site?.turn}`, [readIn, setReadIn] = useState(null);
   const [stopping, setStopping] = useState(null);
   const [afterStop, setAfterStop] = useState(undefined);
   const root = useRef(null);
@@ -604,9 +628,9 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
     actions.openTab(tab);
   };
   return (
-    <section className="task-talk" ref={root} {...drop} data-task={view.key} data-tab={view.tab} aria-label={view.title}>
+    <section className="task-talk" ref={root} {...drop} data-task={view.key} data-tab={view.tab} data-reading={readIn === scene || undefined} data-asks={Boolean(view.question || view.asking.length) || undefined} aria-label={view.title}>
       <header className="task-talk__head">
-        {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>{say`‹ Tasks`}</button> : null}
+        {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>‹<span> {say`Tasks`}</span></button> : null}
         <h1>{view.number && view.title !== say`Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
         {view.status ? <Status session={view.status} /> : view.sessions.length < 2 && selected?.stateLabel ? <Status session={selected} /> : null}
         {view.tabs.length || (view.number && actions.openIssue) ? <div className="settings-segment task-talk__tabs" role="group" aria-label={say`View##tabs`} ref={tabs}>
@@ -617,6 +641,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
         {selected?.running && selected.windowId && !["saving", "not_saved"].includes(view.stop?.state) ? <button type="button" className="wizard-button is-compact" data-action="stop" ref={stopButton} aria-expanded={stopping === selected.id}
           onClick={() => { setStopping(selected.id); setAfterStop(undefined); }}>{say`Stop…`}</button> : null}
       </header>
+      {view.site && view.tab === "conversation" ? <Site site={view.site} /> : null}
       <Glance view={view} actions={actions} />
       {view.followUp ? null : <Progress session={selected} />}
       {view.stop && (view.stop.line || view.stop.busy || view.stop.error) ? <StopState stop={view.stop} actions={actions} /> : null}
@@ -631,8 +656,8 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
       <Stalled notes={view.notes} />
       {selected?.reason && !view.asking.some(({ sessionId }) => sessionId === selected.id) ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">
-        {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} askToStop={(id, next) => { actions.select(id); setStopping(id); setAfterStop(next); }} />}
-        {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label={say`Session details`}><SessionFacts facts={selected.facts} open={selected.open} openFact={actions.openFact} />
+        {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} reading={readIn === scene} onRead={() => setReadIn(scene)} askToStop={(id, next) => { actions.select(id); setStopping(id); setAfterStop(next); }} />}
+        {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label={say`Session details`}><Glance view={view} actions={actions} /><SessionFacts facts={selected.facts} open={selected.open} openFact={actions.openFact} />
           {view.number && view.tokens ? <TaskTokens tokens={view.tokens} /> : null}</aside> : null}
       </div>
       {view.followUp && view.tab === "conversation" ? <FollowUp followUp={view.followUp} actions={actions} /> : null}

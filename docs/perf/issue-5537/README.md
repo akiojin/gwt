@@ -23,7 +23,7 @@ status/inbox, and rereading after a control changes the source.
 
 ## Real headed Chromium
 
-Command: `pwsh -NoProfile -File scripts/diagnostics/issue-5537-browser-check.ps1 -Label after --headed --trace on`.
+Command: `pwsh -NoProfile -File scripts/diagnostics/issue-5537-browser-check.ps1 -Label after --trace on`.
 
 The checkout binary runs with a fresh HOME, disabled PM/Monitor auto-start,
 and exact owned-PID cleanup. An armed Git shim delays the local origin read;

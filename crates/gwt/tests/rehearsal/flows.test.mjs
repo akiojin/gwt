@@ -2,12 +2,15 @@
 // and GitHub are stand-ins: no account, no key and no network is used.
 //
 //   cargo build -p gwt --bin gwt --bin gwtd
+//   cargo build -p gwt --example rehearsal_phone
 //   node --test crates/gwt/tests/rehearsal/flows.test.mjs
 //
 // GWT_REHEARSAL_BIN names the folder of another build.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { layOlderHome } from "./older-home.mjs";
@@ -59,8 +62,9 @@ async function walk({ older, ...options }, body) {
     writeFileSync(rig.at("messages.jsonl"), rig.messages.map(said => JSON.stringify(said)).join("\n"));
     throw error;
   } finally { await rig.close(); }
-  // A daemon may still write its last lines.
-  rmSync(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
+  // A daemon may still write its last lines. The other walks go on meanwhile,
+  // and some of them go by the clock.
+  await rm(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
 }
 
 // Who waited for whom when it stopped. The log can be read where the kept home
@@ -110,6 +114,22 @@ async function signedInTwice(rig) {
   const sessions = own => new Set(rig.lines("typed.jsonl").filter(row => own(row.cwd) && conversationIn(rig.at(home), row.session)).map(row => row.session));
   const works = own => { const its = sessions(own); return rig.lines("hooks.jsonl").filter(row => row.event === "PostToolUse" && its.has(row.session)).length; };
   return { home, starts: on(home), first: on(FIRST), sessions, works };
+}
+
+// Before gwt starts an agent for a task it reads the settings of this computer,
+// finds out whose project it is, and looks whether the settings are still the
+// same. With the address of the project written twice it asks git for it, and
+// here the settings change while git answers. So every start is refused, until
+// the function that this returns is called.
+function refuseStarts(rig) {
+  const config = (...words) => execFileSync("git", ["config", ...words], { cwd: join(rig.project, `work/issue-${NUMBER}`), env: rig.env, encoding: "utf8" }).trim();
+  const address = config("remote.origin.url"), on = rig.at("refuse-starts"), git = rig.at("bin/git");
+  const [first, ...rest] = readFileSync(git, "utf8").split("\n");
+  writeFileSync(on, "");
+  writeFileSync(`${git}.new`, [first, `[ "$*" = "remote get-url origin" ] && [ -e '${on}' ] && touch '${rig.at(".gwt/machine-state/agent-settings.json")}'`, ...rest].join("\n"), { mode: 0o755 });
+  renameSync(`${git}.new`, git);
+  config("--add", "remote.origin.url", address);
+  return () => { rmSync(on); config("--replace-all", "remote.origin.url", address); };
 }
 
 // What the person can see, in the words of a rehearsal.
@@ -447,6 +467,33 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
     assert.ok(verdicts("operations.jsonl").every(row => row.ok));
   }));
 
+  // scheduler FR-105, AC-079 (#9836). Nobody asks for the review again, and gwt
+  // is not opened again.
+  test("the start of the review is refused, and it starts again by itself", () => walk({ pace: 12 }, async (rig, step) => {
+    const reviewers = () => rig.lines("claude-starts.jsonl").filter(row => row.cwd.endsWith("/.intake"));
+    const record = () => JSON.parse(readFileSync(rig.at(`.gwt/projects/${rig.key}/project-state/issue-monitor.json`), "utf8")).autonomous_records?.find(row => row.issue_number === NUMBER);
+    const head = async () => (await rig.github()).pulls.map(pull => pull.headSha);
+    await step("the PM makes a theme and one task", () => rig.asks());
+    const question = await step("the agent starts and asks", () => rig.question());
+    const allow = refuseStarts(rig);
+    rig.answer(question);
+    const refused = await step("the start of the review is refused, and the task says when the next try is", async () => {
+      const hold = await rig.until("the review waits", () => /waits to start, next try at .*spawn admission changed/.test(record()?.review_dispatch_hold?.reason) && record(), 300_000);
+      assert.deepEqual(reviewers(), [], "no reviewer runs");
+      assert.ok(!hold.review_attempts && !hold.review_passed, "no try is used up");
+      return head();
+    });
+    allow();
+    await step("the review starts by itself", () => rig.until("a reviewer runs", () => reviewers().length, 180_000));
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
+    const verdicts = rig.lines("operations.jsonl").filter(row => row.operation === "scheduler.review_verdict");
+    assert.deepEqual(verdicts.map(row => [row.ok, row.params.reviewed_sha]), refused.map(sha => [true, sha]), "one verdict, on the change whose review was refused");
+    assert.deepEqual(await head(), refused, "that change is the one that was merged");
+    assert.equal(reviewers().length, 1);
+    assert.deepEqual(rig.lines("operations.jsonl").filter(row => /queue|review|launch|start/.test(row.operation)).map(row => row.operation), ["scheduler.queue.push", "scheduler.review_verdict"], "nobody asked for it again");
+    assert.ok(!rig.startedAgain && rig.gwt.code === undefined, "it is still the same gwt");
+  }));
+
   // The person's own "go on with the next account", at no limit at all.
   test("two accounts: the person moves an agent that waits for an answer", () => walk({ pace: 12 }, async (rig, step) => {
     const second = await step("the person adds a second account", () => signedInTwice(rig));
@@ -510,7 +557,8 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
         // A gwt that remembers nothing of the limits may ask each account once.
         const again = killed === "powerCut" ? 1 : 0;
         await sleep(Math.max(0, soon.until - Date.now() - 2000));
-        assert.equal(second.first(isAgent).length, first + again);
+        // By the time of each start: a busy machine may look a little late.
+        assert.equal(second.first(isAgent).filter(row => Date.parse(row.at) < soon.until).length, first + again);
         first += again;
       });
       const starts = second.starts(isAgent).length;
@@ -668,6 +716,167 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
       assert.deepEqual(kept(), before);
       assert.equal(await rig.all(), undefined);
     });
+  }));
+
+  // mobile-remote-access FR-063 and FR-064. How a phone itself comes back is
+  // walked in mobile_link_test.rs and phone-page.spec.ts.
+  test("an update with nobody at the computer, and phone connections are on again", () => walk({ pace: 12, updates: true }, async (rig, step) => {
+    let port;
+    await step("phone connections are off until a person turns them on", async () => {
+      assert.equal((await rig.phones({ action: "status" })).enabled, false);
+      assert.equal((await rig.phones({ action: "enable" })).enabled, true);
+      port = (await rig.phones({ action: "fixed_port", on: true })).link.udp_port;
+      assert.ok(port);
+      rig.sendPage({ kind: "set_auto_apply_updates", enabled: true });
+      await rig.until("automatic updates are on", () => rig.latest("update_settings")?.status.auto_apply_updates_effective);
+    });
+    await step("gwt updates by itself, with no page open", () => rig.updateWithNobodyThere());
+    await step("phone connections are on again, at the same port", async () => {
+      await rig.until("they are on", async () => (await rig.phones({ action: "status" })).enabled, 130_000);
+      const view = await rig.phones({ action: "status" });
+      assert.deepEqual([view.link.udp_port, view.link.udp_port_problem, view.resuming, view.unsaved_choice], [port, null, null, null]);
+    });
+    await step("what the person turns off stays off", async () => {
+      await rig.phones({ action: "disable" });
+      // The next one takes the storage as soon as this one is gone.
+      rig.quit(); await rig.until("gwt has ended", () => !rig.processes().some(({ args }) => /\/app\/gwt( |$)/.test(args)), 60_000);
+      await rig.start(); await sleep(3_000);
+      const view = await rig.phones({ action: "status" });
+      assert.deepEqual([view.enabled, view.resuming], [false, null]);
+    });
+  }));
+
+  // mobile-remote-access FR-065. The PC's screen and its PM take no part in the
+  // answer: only what the person presses on the phone lets gwt act.
+  test("the person is away and lets gwt download its update from the phone", () => walk({ pace: 12, updates: true, phone: true }, async (rig, step) => {
+    const answers = () => rig.lines("typed.jsonl").filter(row => isPm(row.cwd) && /^Answer to /.test(row.text));
+    const runs = () => rig.lines("update-downloads.jsonl");
+    let phone, version, question;
+    await step("the phone shows the project, and nothing waits", async () => {
+      phone = await rig.connectPhone();
+      await rig.until("the project on the phone", () => phone.now);
+      assert.deepEqual(phone.now.questions, []);
+    });
+    await step("the phone asks the PM for the new version, and gets the question with all it means", async () => {
+      version = rig.updates.offer();
+      const found = await rig.ask({ kind: "check_for_updates" }, "update_check_result");
+      if (!found.result) await rig.until("the update is found", () => rig.messages.findLast(row => row.kind === "update_check_result" && row.result));
+      await phone.ask({ ask: "tell", text: `Please get gwt ${version}.` });
+      question = await rig.until("the question on the phone", () => phone.now.questions[0], 120_000);
+      const words = JSON.stringify(question);
+      assert.ok(words.includes(version) && words.includes("You asked for the newest version."), words);
+      assert.deepEqual([question.sure, question.exact, question.on_computer], [undefined, true, false], "a download can be thrown away, so one press is enough");
+      // gwt shows the question before the call that made it has come back.
+      await rig.until("the PM's call is over", () => runs().length, 30_000);
+      assert.deepEqual([runs().map(row => row.performed), rig.updates.fetched()], [[false], 0], "nothing has happened before the answer");
+    });
+    await step("one press on the phone lets gwt download it, once", async () => {
+      await phone.ask({ ask: "choose", question: question.id, option: 0 });
+      await assert.rejects(phone.ask({ ask: "choose", question: question.id, option: 0 }), /no longer waits/);
+      await rig.until("the download", () => rig.updates.fetched(), 120_000);
+      await rig.until("the PM's second call", () => runs().length > 1);
+      await rig.until("nothing waits on the phone", () => phone.now.questions.length === 0);
+      await sleep(3_000);
+      assert.deepEqual([answers().length, runs().map(row => row.performed), rig.updates.fetched()], [1, [false, true], 1]);
+    });
+  }));
+
+  // mobile-remote-access FR-071.
+  test("the person is away and updates gwt from the phone's own screens, and the phone comes back", () => walk({ pace: 12, updates: true, phone: true }, async (rig, step) => {
+    let phone, version;
+    const hears = (kind, which = () => true) => rig.until(`${kind} on the phone`, () => phone.screen.find(row => row.kind === kind && which(row)), 120_000);
+    await step("the phone opens the computer's screens", async () => {
+      phone = await rig.connectPhone();
+      await phone.openScreens();
+      await hears("update_settings").catch(() => phone.askScreen({ kind: "get_update_settings" }));
+    });
+    await step("it looks for the new version and has gwt download it, and no other folder reaches the phone", async () => {
+      version = rig.updates.offer();
+      phone.askScreen({ kind: "check_for_updates" });
+      await hears("update_check_result", row => row.result?.latest === version);
+      phone.askScreen({ kind: "apply_update_start" });
+      assert.deepEqual(await hears("update_ready"), { kind: "update_ready", version, asset_path: "" });
+      assert.equal(rig.updates.fetched(), 1);
+      phone.askScreen({ kind: "get_update_restart_impact", request_id: "phone" });
+      await hears("update_restart_impact", row => row.request_id === "phone");
+      const ofTheUpdate = phone.screen.filter(row => /update/.test(row.kind));
+      assert.ok(ofTheUpdate.length);
+      // The page knows its own project by its folder, as on the computer.
+      const withFolder = ofTheUpdate.map(({ project_root: _own, ...row }) => JSON.stringify(row)).filter(row => row.includes(rig.home));
+      assert.deepEqual(withFolder.map(row => row.slice(0, 2_000)), [], "where gwt keeps things stays on the computer");
+    });
+    await step("a restart that nobody confirmed does not happen", async () => {
+      phone.askScreen({ kind: "apply_update_restart_now" });
+      const refused = await rig.until("the refusal", () => phone.screen.find(row => row.type === "screen_refused"));
+      assert.deepEqual([refused.kind, refused.why], ["apply_update_restart_now", "sure"]);
+      await sleep(3_000);
+      assert.equal(rig.gwt.code, undefined);
+    });
+    await step("confirmed, gwt updates, and the phone is back without the computer", async () => {
+      await rig.replaced(() => phone.askScreen({ kind: "apply_update_restart_now", sure: true }));
+      phone = await rig.phoneAgain();
+      await rig.until("the project on the phone", () => phone.now, 60_000);
+      await phone.openScreens();
+      phone.askScreen({ kind: "get_update_settings" });
+      const { status } = await hears("update_settings");
+      assert.equal(status.last_apply_result?.to_version ?? status.history?.[0]?.to_version, version);
+    });
+  }));
+
+  // mobile-remote-access FR-073.
+  test("the person is away and adds an account from the phone", () => walk({ pace: 12, phone: true }, async (rig, step) => {
+    let phone, login;
+    const hears = (kind, which = () => true) => rig.until(`${kind} on the phone`, () => phone.screen.findLast(row => row.kind === kind && which(row)), 60_000);
+    const answers = data => phone.askScreen({ kind: "pool_account_login_input", login_id: login.login_id, data });
+    const added = row => row.view.accounts.find(account => account.id === login.account_id);
+    await step("the sign-in asks on the phone, and nothing opens on the computer", async () => {
+      phone = await rig.connectPhone();
+      await phone.openScreens();
+      phone.askScreen({ kind: "add_pool_account", tool: "claude" });
+      login = await hears("pool_account_login_started");
+      const said = () => phone.screen.filter(row => row.kind === "pool_account_login_output").map(row => atob(row.data_base64)).join("");
+      await rig.until("the link", () => /https:\/\/claude\.com\/cai\/oauth\/authorize\?code=true&state=s{300}\s[^]*Paste code here/.test(said()), 30_000);
+    });
+    await step("the page of the maker takes the place of gwt's, and the next page goes on", async () => {
+      await phone.openScreens();
+      answers("");
+      const again = await hears("pool_account_login_started", row => row.said_base64);
+      assert.equal(again.login_id, login.login_id);
+      assert.match(atob(again.said_base64), /Paste code here/);
+      answers("one-time\r");
+      await hears("pool_account_login_finished", row => row.login_id === login.login_id);
+    });
+    await step("the account is there for every project, and says where it came from", async () => {
+      phone.askScreen({ kind: "get_execution_environments" });
+      const account = added(await hears("execution_environments", row => added(row)?.sign_in === "signed_in"));
+      assert.ok(account.added_on_phone.phone);
+      const heard = JSON.stringify(phone.screen.filter(row => /^(execution_environment|pool_account|provider_usage)/.test(row.kind)));
+      assert.ok(!heard.includes(rig.home), "where gwt keeps things stays on the computer");
+      assert.ok(!heard.includes("fixture-only"), "and so does the sign-in");
+      rig.sendPage({ kind: "get_execution_environments" });
+      await rig.until("the computer's page has it", () => { const row = rig.messages.findLast(row => row.kind === "execution_environments"); return row && added(row)?.added_on_phone; });
+    });
+    await step("it is deleted only once the person said so twice", async () => {
+      const ask = { kind: "delete_pool_account", account_id: login.account_id };
+      phone.askScreen(ask);
+      const refused = await rig.until("the refusal", () => phone.screen.find(row => row.type === "screen_refused"));
+      assert.deepEqual([refused.kind, refused.why], ["delete_pool_account", "sure"]);
+      phone.askScreen({ ...ask, sure: true });
+      await rig.until("it is gone", () => { const row = phone.screen.findLast(row => row.kind === "execution_environments"); return !added(row); }, 60_000);
+    });
+  }));
+
+  // installer-and-update FR-125. gwt says once that there is a new version.
+  test("a new version is known, then automatic updates are switched on, and gwt updates by itself", () => walk({ pace: 12, updates: true }, async (rig, step) => {
+    await step("gwt updates by itself, with no page open", () => rig.updateWithNobodyThere(async () => {
+      // Time for a download that nobody switched on.
+      await sleep(3_000);
+      assert.equal(rig.latest("update_ready"), undefined);
+      // As the PM saves it, from a process of its own.
+      const file = rig.at(".gwt/config.toml"), before = existsSync(file) ? readFileSync(file, "utf8") : "";
+      assert.doesNotMatch(before, /^auto_apply_updates *= *true/m);
+      writeFileSync(file, `auto_apply_updates = true\n${before.replace(/^auto_apply_updates.*\n/m, "")}`);
+    }));
   }));
 
   // Nobody but this knows what gwt meets on a PC that has used it: records of

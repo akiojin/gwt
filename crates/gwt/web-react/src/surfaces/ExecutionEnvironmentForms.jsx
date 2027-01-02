@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { localTimeLabel } from "./time-labels.js";
 import { say, said } from "../../../web/say.js";
 
 // Issue #7741 (SPEC #7007 items 77-82): adding an execution environment and
@@ -20,6 +21,12 @@ export function LaterProjects({ projects }) {
       <p>{say`What a project uses is set in its settings.`}</p>
     </div>
   );
+}
+
+// From which paired phone an account was added (mobile-remote-access FR-073).
+export function AddedOnPhone({ added }) {
+  if (!added) return null;
+  return <p className="exec-env__hint" data-added-on-phone>{say`Added from the phone “${added.phone}” on ${<time key="at" dateTime={added.at}>{localTimeLabel(added.at)}</time>}.`}</p>;
 }
 
 // `automatic` is what stands there until the person gives a name.

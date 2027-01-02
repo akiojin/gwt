@@ -31,6 +31,7 @@ pub use config::{HostConfigError, MobileHostConfig};
 
 use self::registration_client::RegistrationClientError;
 use crate::mobile_connection::{AuthorizationError, DeviceUpdateError, MobileAuthorization};
+use crate::mobile_coordinator::storage::StoreError;
 use std::{
     sync::{Arc, RwLock},
     time::{Duration, Instant},
@@ -44,6 +45,10 @@ pub struct DeviceSummary {
     pub device_id: String,
     pub name: String,
     pub project: String,
+    /// When it was allowed. Two phones can have one name. An earlier gwt says
+    /// nothing of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<u64>,
     pub expires_at: u64,
     pub revoked: bool,
 }
@@ -56,6 +61,7 @@ fn summaries(authority: &MobileAuthorization) -> Vec<DeviceSummary> {
             device_id: device.id().to_owned(),
             name: device.name().to_owned(),
             project: device.project().to_owned(),
+            added_at: Some(device.issued_at()),
             expires_at: device.expires_at(),
             revoked: device.is_revoked(),
         })
@@ -79,7 +85,27 @@ pub struct MobileHost {
     closing: std::sync::Weak<link::Link>,
     /// Why gwt itself cut every phone off, until the person turns it on again.
     stopped: Option<Stopped>,
+    /// gwt left phone connections on and could not turn them on again yet.
+    resuming: Option<Resuming>,
+    /// Why gwt could not save whether they are on after a restart.
+    unsaved_choice: Option<String>,
 }
+
+/// Phone connections were on when gwt ended, and are not on again yet.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Resuming {
+    /// Why not, in words, once it was tried.
+    pub problem: Option<String>,
+    /// gwt tries again by itself.
+    pub again: bool,
+    #[serde(skip)]
+    tries: u32,
+}
+
+/// An earlier gwt that an update replaced may hold the private storage for a
+/// while. After two minutes the person is asked instead.
+const RESUME_TRIES: u32 = 24;
+pub const RESUME_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A change to the allowed phones that could not be saved. gwt then lets no
 /// phone in, because a restart would go back to the list on disk.
@@ -129,8 +155,10 @@ impl MobileHost {
         self.stop_link();
         if !self.unsaved_revocation {
             let closing = std::mem::take(&mut self.closing);
+            let unsaved_choice = self.unsaved_choice.take();
             *self = Self::default();
             self.closing = closing;
+            self.unsaved_choice = unsaved_choice;
             return;
         }
         // Wake the registration task but keep its receiver counted until exit.
@@ -213,6 +241,7 @@ impl MobileHost {
         if let Err(error) = result {
             authority.disable();
             drop(authority);
+            self.stay_off();
             keep_back_words_of(&device_id.to_string());
             if let Some(link) = &self.link {
                 link.release_device(&device_id.to_string());
@@ -247,6 +276,16 @@ impl MobileHost {
         home: &std::path::Path,
         setup: link::LinkSetup,
     ) -> Result<(), link::LinkError> {
+        self.open_link(launcher, home, setup, true)
+    }
+
+    fn open_link(
+        &mut self,
+        launcher: &crate::mobile_transport::MobileSessionLauncher,
+        home: &std::path::Path,
+        setup: link::LinkSetup,
+        by_person: bool,
+    ) -> Result<(), link::LinkError> {
         if self.stopped.is_some() {
             if self.unsaved_revocation {
                 self.save_ended_access()?;
@@ -265,6 +304,11 @@ impl MobileHost {
             return Err(link::LinkError::Closing);
         }
         let opened = link::Link::open(home, setup)?;
+        // Another gwt may have been told to turn them off until this one got
+        // the storage. Nobody else can change it from here on.
+        if !by_person && !link::was_left_on(opened.store.path())? {
+            return Err(link::LinkError::NotEnabled);
+        }
         self.authorization = opened.authorization.clone();
         self.device_store = Some(opened.store.clone());
         self.link = Some(opened.link.clone());
@@ -272,9 +316,111 @@ impl MobileHost {
             .write()
             .map_err(|_| AuthorizationError::Unavailable)?
             .enable();
+        opened.link.look_at_port();
         opened.link.start(launcher);
         self.stopped = None;
+        self.resuming = None;
+        self.unsaved_choice = None;
+        if by_person {
+            let kept = opened.link.keep_on();
+            self.unsaved_choice = kept.err().map(|error| error.to_string());
+        }
         Ok(())
+    }
+
+    /// The person turned phone connections off: they stay off after a restart.
+    pub fn turn_off(&mut self, home: &std::path::Path) {
+        self.resuming = None;
+        let forgotten = link::forget_on(&link::host_directory(home));
+        self.unsaved_choice = forgotten.err().map(|error| error.to_string());
+        self.disable();
+    }
+
+    /// gwt cut every phone off itself. No restart may undo that.
+    fn stay_off(&mut self) {
+        self.resuming = None;
+        if let Some(store) = &self.device_store {
+            let forgotten = link::forget_on(store.path());
+            self.unsaved_choice = forgotten.err().map(|error| error.to_string());
+        }
+    }
+
+    /// Turn phone connections on again if the person had left them on when gwt
+    /// ended. Call it once when gwt starts, and again after [`RESUME_WAIT`] as
+    /// long as it returns true. The person's own choice meanwhile ends it.
+    pub fn resume(
+        &mut self,
+        launcher: &crate::mobile_transport::MobileSessionLauncher,
+        home: &std::path::Path,
+        setup: impl FnOnce() -> Option<link::LinkSetup>,
+        is_start: bool,
+    ) -> bool {
+        if is_start && self.link.is_none() && self.stopped.is_none() {
+            self.resuming = match link::was_left_on(&link::host_directory(home)) {
+                Ok(false) => None,
+                Ok(true) => Some(Resuming {
+                    problem: None,
+                    again: true,
+                    tries: 0,
+                }),
+                Err(error) => Some(Resuming {
+                    problem: Some(unusable(&error)),
+                    again: false,
+                    tries: 0,
+                }),
+            };
+        }
+        let Some(tries) = self
+            .resuming
+            .as_ref()
+            .filter(|one| one.again)
+            .map(|one| one.tries + 1)
+        else {
+            return false;
+        };
+        let Some(setup) = setup() else {
+            self.resuming = None;
+            return false;
+        };
+        let (words, is_busy) = match self.open_link(launcher, home, setup, false) {
+            Ok(()) => return false,
+            Err(link::LinkError::NotEnabled) => {
+                self.resuming = None;
+                return false;
+            }
+            Err(error @ link::LinkError::Closing) => (error.to_string(), true),
+            Err(link::LinkError::Store(StoreError::Busy)) => (
+                "Another gwt on this computer still uses the phone connection.".to_owned(),
+                true,
+            ),
+            Err(error) => (unusable(&error), false),
+        };
+        let again = is_busy && tries < RESUME_TRIES;
+        tracing::warn!(problem = %words, tries, "phone connections could not be turned on again");
+        self.resuming = Some(Resuming {
+            problem: Some(words),
+            again,
+            tries,
+        });
+        again
+    }
+
+    /// What could not be saved about being off is tried again whenever the
+    /// person looks, as a restart would go by it.
+    pub(crate) fn save_off(&mut self, home: &std::path::Path) {
+        if self.unsaved_choice.is_some() && self.link.is_none() && self.resuming.is_none() {
+            let forgotten = link::forget_on(&link::host_directory(home));
+            self.unsaved_choice = forgotten.err().map(|error| error.to_string());
+        }
+    }
+
+    pub fn resuming(&self) -> Option<&Resuming> {
+        self.resuming.as_ref()
+    }
+
+    /// Why gwt could not save whether phone connections are on.
+    pub fn unsaved_choice(&self) -> Option<&str> {
+        self.unsaved_choice.as_deref()
     }
 
     /// The ended access is only in memory: it goes to disk before any phone
@@ -330,6 +476,7 @@ impl MobileHost {
         if let Err(link::LinkError::Device(DeviceUpdateError::Storage(error))) = &approved {
             // The phone never learned of it, so nothing has to be kept.
             let cause = error.to_string();
+            self.stay_off();
             self.disable();
             self.stopped = Some(Stopped {
                 unsaved: UnsavedChange::AllowedPhone,
@@ -375,6 +522,10 @@ impl MobileHost {
     pub fn authorization(&self) -> &Arc<RwLock<MobileAuthorization>> {
         &self.authorization
     }
+}
+
+fn unusable(error: &dyn std::fmt::Display) -> String {
+    format!("gwt could not open its list of allowed phones. {error}")
 }
 
 /// Write the device list while the store's own lock still holds.

@@ -89,7 +89,11 @@ async function openProject(page: Page, path = "") {
         if (message.kind === "stop_task") (window as any).__taskScreenStop(message.how === "after_save" ? { state: "saving" }
           : { state: "stopped", by: "person", at: new Date().toISOString(), reason: "The other task comes first", saved_commit: "0123456789abcdef" });
         if (message.kind === "defer_decision") (window as any).__taskScreenNotes.question.deferred_seq = 1;
-        if (message.kind === "answer_decision") delete (window as any).__taskScreenNotes.question;
+        if (message.kind === "answer_decision") {
+          delete (window as any).__taskScreenNotes.question;
+          (window as any).__gwtAsked(8231, false);
+        }
+        if (message.kind === "load_task_notes") (window as any).__gwtAsked(message.issue_number, reply?.question);
         if (reply) this.emit({ ...reply, session_id: message.session_id, request_id: message.request_id });
       }
       close() { this.readyState = 3; this.dispatchEvent(new CloseEvent("close")); }
@@ -128,6 +132,9 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       const question = screen.locator("[data-question=d1]");
       await expect(question).toContainText("Should a finished command keep its tab?");
       await expect(question).toBeInViewport();
+      // The question and what can be answered are seen without a scroll (FR-090).
+      await expect(question.getByRole("heading")).toBeInViewport({ ratio: 1 });
+      await expect(question.getByRole("button", { name: "Close it after ten minutes" })).toBeInViewport({ ratio: 1 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await photo(page, info, "task-screen-notes");
       await notes.first().getByRole("button").first().click();
@@ -288,8 +295,8 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       const back = held.getByRole("button", { name: "Putting it back…" });
       await expect(back).toBeDisabled();
       // It is still the button that was pressed, not a grey one.
-      expect(await back.evaluate(node => { const style = getComputedStyle(node); return [style.backgroundColor, style.transitionProperty]; }))
-        .toEqual([await held.evaluate(() => { const probe = document.body.appendChild(document.createElement("i")); probe.style.color = "var(--color-button-bg)"; const color = getComputedStyle(probe).color; probe.remove(); return color; }), "transform"]);
+      expect(await back.evaluate(node => { const style = getComputedStyle(node); return [style.getPropertyValue("--fill").trim(), style.transitionProperty]; }))
+        .toEqual([await held.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--color-button-bg").trim()), "none"]);
       await photo(page, info, "task-putting-back");
       expect((await sent(page)).filter(message => message.kind === "issue_monitor_requeue")).toEqual([{ kind: "issue_monitor_requeue", issue_number: 8231 }]);
     });
@@ -619,6 +626,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
           expect((await screen.locator(".terminal-root").boundingBox())!.height, "the terminal keeps room to be read").toBeGreaterThan(120);
           await asked.getByRole("button", { name: "Keep it until it is closed" }).click();
           await expect(asked).toHaveCount(0);
+          await expect(mark(page)).toHaveText("Running");
           expect((await sent(page)).filter(message => message.kind === "answer_decision")).toMatchObject([{ decision_id: "d1", answer: "1. Keep it until it is closed" }]);
           await screen.getByRole("button", { name: "Paste", exact: true }).click();
           await expect.poll(async () => (await sent(page)).filter(message => message.kind === "terminal_input").at(-1)?.data).toContain("pnpm test output-tabs");

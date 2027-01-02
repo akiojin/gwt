@@ -73,6 +73,7 @@ pub mod home_path;
 pub mod hook_ledger;
 pub mod host_operations;
 pub mod idle_seats;
+pub mod idle_watch;
 pub mod index_resources;
 pub mod index_search;
 mod index_status_projection;
@@ -100,6 +101,7 @@ pub mod mobile_host;
 pub mod mobile_input_permit;
 pub mod mobile_project;
 pub mod mobile_screen;
+pub mod mobile_sure;
 pub mod mobile_transport;
 pub mod monitor_duplicate_runtime;
 pub mod monitor_issue_state;
@@ -121,12 +123,15 @@ pub mod pm_evaluation;
 pub(crate) mod pm_held_messages;
 pub mod pm_hold;
 pub mod pm_limit;
+pub mod pm_pictures;
 pub mod pm_planning;
 pub mod pm_policy;
 pub mod pm_quiet;
 pub mod pm_registry;
+pub mod pm_skills;
 pub mod pm_report_board;
 pub mod pm_review;
+pub mod pm_words;
 pub mod preset;
 pub mod process;
 pub mod profile_dispatch;
@@ -156,11 +161,13 @@ pub mod runtime_gc;
 pub(crate) mod save_request;
 pub mod scheduler;
 pub mod scheduler_authz;
+mod merged_evidence_grant;
 pub mod scheduler_ci;
 pub mod scheduler_design_phase;
 pub mod scheduler_gate;
 pub mod scheduler_review;
 pub mod scheduler_review_check;
+mod scheduler_review_target;
 pub mod scheduler_settlement;
 pub mod scheduler_worker;
 pub mod seat_host;
@@ -179,6 +186,7 @@ pub mod start_note;
 pub mod start_work;
 pub mod system_settings;
 pub mod task_registration;
+pub mod task_state;
 pub mod task_tokens;
 pub mod terminal_gwtd;
 pub mod themes;
@@ -369,6 +377,7 @@ pub use scheduler::{
     scan_scheduler_candidates_with_provenance, scheduler_authority_fence_path,
     scheduler_launch_delivery_notes, scheduler_launch_plan, scheduler_launch_profile_pool_summary,
     scheduler_launch_profile_summary, scheduler_launch_prompt, scheduler_launch_prompt_for_base,
+    scheduler_planning_prompt,
     scheduler_launch_prompt_with_requeue_reason, scheduler_owner_branch_delivery,
     scheduler_prefs_path_for_repo_path, select_launch_profile, start_after_first_order,
     stop_project_for_person, take_autonomous_resume_prompt_from_prefs, take_start_answers,

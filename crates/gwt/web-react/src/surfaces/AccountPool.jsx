@@ -2,7 +2,8 @@ import { SheetClose } from "../components/SheetClose.jsx";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
-import { focusElement } from "../hosts/focus.js";
+import { focusElement, focusWithoutScroll } from "../hosts/focus.js";
+import { PhoneLogin } from "./PhoneLogin.jsx";
 import { say } from "../../../web/say.js";
 
 function AccountDialog({ title, initialFocus, onDismiss, terminal = false, children }) {
@@ -15,7 +16,8 @@ function AccountDialog({ title, initialFocus, onDismiss, terminal = false, child
     const document = dialog.ownerDocument;
     const previous = document.activeElement;
     const release = createFocusTrap(dialog, { document });
-    focusElement(dialog.querySelector(initialFocus));
+    // It is read from its top, also where the button is further down.
+    focusWithoutScroll(dialog.querySelector(initialFocus));
     const onKeyDown = event => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
@@ -156,26 +158,29 @@ export function ReplaceSignIn({ row, sessions, onSignIn, onDismiss }) {
 // What the terminal of a tool asks for, where its words alone are not enough.
 const LOGIN_HELP = { agy: say`Open the link it shows, sign in to Google and paste the code here. Then choose your plan by its number.` };
 
-export function AccountLogin({ login, row, already, error, onMount, onClose }) {
+export function AccountLogin({ login, row, already, error, onMount, onClose, onPhone = false, onAnswer, onCopy }) {
   const terminal = useRef(null);
-  useEffect(() => onMount(terminal.current, login.id), [login.id, onMount]);
-  let status = LOGIN_HELP[row?.tool] || say`Complete sign-in in the terminal.`;
+  useEffect(() => terminal.current ? onMount(terminal.current, login.id) : undefined, [login.id, onMount]);
+  let status = onPhone ? login.away ? say`Connecting to the computer again…` : login.text ? "" : say`Starting the sign-in…`
+    : LOGIN_HELP[row?.tool] || say`Complete sign-in in the terminal.`;
   if (login.finished) {
-    status = error ? say`The terminal has closed.`
+    status = error ? onPhone ? say`The sign-in has ended.` : say`The terminal has closed.`
       : login.checking ? say`Checking sign-in…`
         : already ? say`You already have this account: ${already.title}. Nothing was added.`
         : row?.account?.signedIn ? say`Signed in` : say`Sign-in is still pending. Sign in again to retry.`;
   }
+  const ends = onPhone && login.finished;
   return (
     <AccountDialog title={row ? say`Sign in to ${row.title}` : say`Sign in`} terminal
-      initialFocus="[data-account-close-login]" onDismiss={onClose}>
+      initialFocus={onPhone ? "[data-phone-login]" : "[data-account-close-login]"} onDismiss={onClose}>
       <div className="modal-body">
-        <div className="exec-env__login-terminal" data-account-login-terminal ref={terminal} />
-        <p role="status" className="exec-env__hint">{status}</p>
+        {onPhone ? <PhoneLogin key={login.id} login={login} tool={row?.tool} failed={Boolean(error) || (!login.checking && !already && !row?.account?.signedIn)} onSend={onAnswer} onCopy={onCopy} />
+          : <div className="exec-env__login-terminal" data-account-login-terminal ref={terminal} />}
+        <p role="status" className={ends ? "exec-env__phone-end" : "exec-env__hint"}>{status}</p>
         {error ? <p className="exec-env__error" role="alert">{error}</p> : null}
       </div>
       <div className="modal-footer">
-        <button type="button" className="text-button" data-account-close-login onClick={onClose}>{login.finished ? say`Done` : say`Close terminal`}</button>
+        <button type="button" className={ends ? "wizard-button primary" : "text-button"} data-account-close-login onClick={onClose}>{login.finished ? say`Done` : onPhone ? say`Stop signing in` : say`Close terminal`}</button>
       </div>
     </AccountDialog>
   );

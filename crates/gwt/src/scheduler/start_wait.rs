@@ -169,6 +169,9 @@ pub const ISSUE_ABSENT: &str = "issue_absent";
 /// Prefix of the exclusion reason of an Issue that only groups others.
 pub const GROUPS_ISSUES: &str = "groups_issues";
 
+/// The sentence of a hold that has none of its own. Its detail names the hold.
+const UNNAMED_HOLD: &str = "gwt has not finished with earlier work on this issue.";
+
 impl SchedulerState {
     /// Why nothing runs, when every queued Issue is held for not being ready.
     pub(super) fn not_ready_blackout(&self) -> Option<String> {
@@ -237,7 +240,7 @@ impl SchedulerState {
         self.start_waits_in(prefs, number, now)
             .into_iter()
             .map(|wait| IssueStartWait {
-                detail: None,
+                detail: wait.detail.filter(|_| wait.message == UNNAMED_HOLD),
                 ..wait
             })
             .collect()
@@ -351,13 +354,41 @@ impl SchedulerState {
                     "Another gwt is working on this issue.",
                 )
                 .until(item.claim_expires_at.clone())
-                .detail(item.blocked_by_owner.clone()),
+                .detail(
+                    item.blocked_by_owner
+                        .as_deref()
+                        .map(crate::process::claim_computer_name),
+                ),
             ),
             _ => return Vec::new(),
         }
         self.push_issue_waits(prefs, number, now, &mut waits);
         self.push_project_waits(prefs, number, now, &mut waits);
+        if waits.is_empty() {
+            waits.extend(self.unnamed_start_wait(prefs, number));
+        }
         waits
+    }
+
+    /// Issue #9883: a hold that has no sentence of its own is told all the
+    /// same. Without it the first task of the queue stood there for no reason.
+    /// What starts by itself is no hold: a claim that is being made, a member
+    /// the PM named, and the review of an open pull request.
+    fn unnamed_start_wait(&self, prefs: &SharedPrefs, number: u64) -> Option<IssueStartWait> {
+        let reason = self
+            .claim_candidate_exclusions_in(prefs, number)
+            .into_iter()
+            .find(|reason| {
+                ![
+                    "claim_pending",
+                    "claim_cancelled_awaiting_runtime",
+                    "nominated_launch_active",
+                    "open_pr_pending_delivery",
+                ]
+                .iter()
+                .any(|starting| reason.starts_with(starting))
+            })?;
+        Some(IssueStartWait::new(IssueStartWaitCode::RetryLater, UNNAMED_HOLD).detail(Some(reason)))
     }
 
     fn push_issue_waits(
@@ -639,6 +670,58 @@ mod tests {
         monitor.set_gui_connected(true);
         monitor.terminal_queue_push(numbers, "pm", NOW);
         monitor
+    }
+
+    /// Issue #9883: every hold of the planner reaches the row.
+    #[test]
+    fn a_hold_without_a_sentence_of_its_own_is_told_with_its_reason() {
+        let mut monitor = monitor(&[42]);
+        monitor.set_autonomous_mode(false);
+        let issue = issue(42, "");
+        scan_scheduler_candidates(&mut monitor, std::slice::from_ref(&issue), NOW);
+        assert_eq!(monitor.start_waits_at(42, NOW), Vec::new());
+        monitor
+            .pending_effects
+            .push(PendingSchedulerEffect::prepared(
+                "claim-42",
+                0,
+                SchedulerEffectPayload::AcquireClaim {
+                    issue_number: 42,
+                    claim_id: "claim".into(),
+                    owner: "host".into(),
+                    heartbeat_at: NOW.into(),
+                    expires_at: NOW.into(),
+                    launched_work_id: None,
+                    bundle: Vec::new(),
+                },
+            ));
+        assert!(
+            monitor
+                .start_waits_at(42, NOW)
+                .iter()
+                .all(|wait| wait.message != UNNAMED_HOLD),
+            "it is starting"
+        );
+
+        monitor.pending_effects.clear();
+        monitor
+            .pending_effects
+            .push(PendingSchedulerEffect::prepared(
+                "settle-42",
+                0,
+                SchedulerEffectPayload::SettleMergedIssue {
+                    issue_number: 42,
+                    pr_number: 7,
+                    merge_sha: None,
+                    action: MergedIssueSettlementAction::AwaitVerification { unmet: Vec::new() },
+                },
+            ));
+        let waits = monitor.start_waits_at(42, NOW);
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        assert_eq!(
+            waits[0].detail.as_deref(),
+            Some("merged_settlement_pending")
+        );
     }
 
     /// A task that was stopped and put back while its pull request waited to

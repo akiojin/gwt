@@ -31,9 +31,11 @@ function WorkerNote({ machine, issues, projectRoot }) {
 const EarlierText = ({ name, text, onCopy }) => <li><b>{name}</b><p>{text}</p>
   <SettingsCopy text={text} onCopy={onCopy} aria-label={say`Copy the text of ${name}`} /></li>;
 
-function Slots({ stores, project, save }) {
+// How much runs at once. A phone has these two of the whole computer
+// (mobile-remote-access FR-059).
+export function TasksAtOnce({ stores, project, save }) {
   const state = useStoreSelector(stores.machine, selectState);
-  const { draft, loaded } = state, known = state.workerCount !== null;
+  const { draft } = state, known = state.workerCount !== null;
   return <>
     <SettingsRow title={say`Tasks at once`} help={say`Across all projects. Project Managers are not counted. If you lower it, running tasks go on until they are done.`}
       details={<WorkerNote machine={state} issues={stores.issues} projectRoot={project.root} />}>
@@ -48,6 +50,14 @@ function Slots({ stores, project, save }) {
       <SettingsSwitch data-machine-setting="lower-when-busy" aria-label={say`Do less while this computer is busy`} disabled={!known}
         checked={draft.lower_when_busy ?? state.lowerWhenBusy} onSwitch={on => save({ lower_when_busy: on })} />
     </SettingsRow>
+  </>;
+}
+
+function Slots({ stores, project, save }) {
+  const state = useStoreSelector(stores.machine, selectState);
+  const { draft, loaded } = state;
+  return <>
+    <TasksAtOnce stores={stores} project={project} save={save} />
     <SettingsRow title={say`Speed`} details={<Help data-machine-setting="speed-help">{SPEED_HELP[state.speed] || SPEED_HELP.normal}</Help>}>
       <SettingsSegment label={say`Speed`} data-machine-setting="speed" choices={SPEEDS} value={state.speed} disabled={!loaded} onChoose={speed => save({ speed })} />
     </SettingsRow>

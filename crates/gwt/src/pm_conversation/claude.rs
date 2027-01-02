@@ -1,5 +1,4 @@
 use super::{same_path, PmConversationMessage, PmConversationRole};
-use gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
 use serde_json::Value;
 use std::path::Path;
 
@@ -47,9 +46,7 @@ pub(super) fn message(
             .join("\n"),
         _ => return Ok(None),
     };
-    if text.trim().is_empty()
-        || (role == PmConversationRole::Assistant && text.trim() == REPORTS_ONLY_RESPONSE)
-    {
+    if text.trim().is_empty() {
         return Ok(None);
     }
     let uuid = value["uuid"]
@@ -66,6 +63,30 @@ pub(super) fn message(
         source_key: None,
         author: None,
     }))
+}
+
+/// Whether something was given to the PM here: the words of a person, of gwt
+/// or of the tool. What the PM says next is of a new turn. What a tool answers
+/// is of the same turn, as in the record of Codex.
+pub(super) fn is_input(value: &Value) -> bool {
+    // What waited while the PM worked is written as a command of its own.
+    let waited = value["type"] == "attachment" && value["attachment"]["type"] == "queued_command";
+    let answers_a_tool = (value["message"]["content"].as_array()).is_some_and(|blocks| {
+        !blocks.is_empty() && blocks.iter().all(|block| block["type"] == "tool_result")
+    });
+    (value["type"] == "user" && !answers_a_tool || waited)
+        && value["isSidechain"].as_bool() != Some(true)
+}
+
+/// Whether the PM goes on working after these words: they came with a call of a
+/// tool. What Claude Code itself says of a failure is never that.
+pub(super) fn goes_on(value: &Value) -> bool {
+    value["message"]["stop_reason"] == "tool_use" && !is_failure(value)
+}
+
+/// Whether Claude Code itself says here that the turn failed.
+pub(super) fn is_failure(value: &Value) -> bool {
+    value["isApiErrorMessage"] == true
 }
 
 fn verify_identity(value: &Value, id: &str, cwd: &Path) -> Result<(), &'static str> {

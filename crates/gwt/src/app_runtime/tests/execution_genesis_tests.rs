@@ -363,7 +363,7 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
     let sessions = gwt_core::paths::gwt_sessions_dir();
     let held_id = owner.pane_id("held-review");
     let mut owner_events = owner.subscribe();
-    let mut assert_held = |held: serde_json::Value| {
+    let mut assert_held = |held: serde_json::Value, reason: &str| {
         while let Ok(event) = owner_events.try_recv() {
             assert!(
                 !matches!(
@@ -377,11 +377,8 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
         }
         let detail = held["monitor_failure_closed"]["detail"]
             .as_str()
-            .expect("a full machine must close the exact unspawned review");
-        assert!(
-            detail.starts_with("Machine Agent Auto capacity hold:"),
-            "{detail}"
-        );
+            .unwrap_or_else(|| panic!("the owner must close the unspawned review: {held}"));
+        assert!(detail.starts_with(reason), "{detail}");
     };
     let review_session = || {
         gwt_agent::session_ledger::load_sessions(&sessions)
@@ -391,13 +388,51 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
     };
     let folders = || git_stdout(&project, &["worktree", "list", "--porcelain"]);
     let folders_before = folders();
+    let full = "Machine Agent Auto capacity hold:";
     // It was full before: neither the folder nor the Session is made.
     write_machine_budget(1);
-    assert_held(launch_review(held_id.clone(), "review-capacity-hold").unwrap());
+    assert_held(
+        launch_review(held_id.clone(), "review-capacity-hold").unwrap(),
+        full,
+    );
+    assert!(review_session().is_none());
+    assert_eq!(folders(), folders_before);
+    write_machine_budget(2);
+    // scheduler AC-079: a record that the start rests on changes after it was
+    // read and before it is checked again, so the start is refused. Again
+    // nothing is made.
+    let refused = owner_fixture_block_on(async {
+        let checkpoint = owner
+            .pause_next_agent_launch_at(
+                gwt::project_runtime::test_support::OwnerLaunchStage::SchedulerAdmissionPrepared,
+            )
+            .await
+            .unwrap();
+        let client = owner.client();
+        let request = review_command(held_id.clone(), "review-records-changed");
+        let launch = tokio::spawn(async move { client.command(request).await });
+        // test-hygiene: allow-wall-clock-deadline Hang guard for the real owner admission checkpoint.
+        tokio::time::timeout(Duration::from_secs(30), checkpoint.wait())
+            .await
+            .unwrap();
+        let policy = fs::File::options()
+            .write(true)
+            .open(gwt::machine_agent_settings::path())
+            .unwrap();
+        let prepared_at = policy.metadata().unwrap().modified().unwrap();
+        policy
+            .set_modified(prepared_at + Duration::from_secs(2))
+            .unwrap();
+        checkpoint.release();
+        launch.await.unwrap().unwrap()
+    });
+    assert_held(
+        refused,
+        gwt::project_runtime::installation::SCHEDULER_SPAWN_ADMISSION_STALE,
+    );
     assert!(review_session().is_none());
     assert_eq!(folders(), folders_before);
     // It became full while the folder was made: the check at the start holds.
-    write_machine_budget(2);
     let held = owner_fixture_block_on(async {
         let checkpoint = owner
             .pause_next_agent_launch_at(
@@ -416,7 +451,7 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
         checkpoint.release();
         launch.await.unwrap().unwrap()
     });
-    assert_held(held);
+    assert_held(held, full);
     let stopped_review =
         review_session().expect("the unspawned review Session remains available for audit");
     assert_eq!(stopped_review.status, gwt_agent::AgentStatus::Stopped);

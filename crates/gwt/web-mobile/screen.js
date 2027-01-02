@@ -235,6 +235,15 @@
       go(address);
       return null;
     };
+    // Some browsers tell a page without `allow-forms` nothing of a form that is
+    // sent. No form leaves this page, so its own code may as well hear of it.
+    addEventListener("click", event => {
+      const button = event.target.closest?.("button, input[type=submit]");
+      if (event.defaultPrevented || button?.type !== "submit" || !button.form || button.disabled) return;
+      event.preventDefault();
+      const { form } = button;
+      if (form.noValidate || form.reportValidity()) form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: button }));
+    });
     await import(`${NAME}/frontend-bootstrap.js`);
     port.postMessage({ started: true });
   }

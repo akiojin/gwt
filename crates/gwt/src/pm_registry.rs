@@ -91,25 +91,36 @@ pub const PM_CYCLE_REPORTING_CLAUSE: &str =
 /// Physical wake decorations shared by producers and human-prompt classification.
 pub const PM_ESCALATION_PROMPT_PREFIX: &str = " UNRESOLVED BLOCKED ESCALATIONS (";
 pub const PM_AGENT_IDLE_WAKE_PREFIX: &str = "[gwt] Agent idle: ";
+pub const PM_AGENT_IDLE_WAKE_SUFFIX: &str =
+    ". Reconcile pane.list and issue.monitor.status; steer the idle agents.";
+/// Where at least one of them was named before and nobody moved it (FR-224).
+pub const PM_AGENT_LEFT_WAKE_SUFFIX: &str =
+    ". Move each one on in this turn: give it its next step with `pm.message.send`, requeue it, \
+     or record why it rests with `scheduler.wait` (`number`, `reason`, `resume_condition`). \
+     gwt names it again until it runs or has a reason.";
 
 /// Canonical periodic instruction shared by delivery and prompt classification.
 /// ASCII punctuation preserves the exact text through Windows terminal input.
 pub const PM_PERIODIC_WAKE_INSTRUCTION: &str =
-    "[gwt] Scheduled supervision tick: reconcile now: read a fresh \
-     `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
-     (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).";
+    "[gwt] Scheduled supervision tick: read `pm.round` once; it names what differs since your \
+     last round. Act on it (stale / SUPERSEDED / owner-Issue-closed PRs: digest escalations, \
+     never auto-close).";
 
-/// The same where gwt saw no change since the last round. The Stop hook starts
-/// no other round after it.
+/// The same where gwt saw no change since the last round.
 pub const PM_AGAIN_WAKE_INSTRUCTION: &str =
-    "[gwt] One supervision round; gwt saw no change since the last: read a fresh \
-     `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
-     (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close), then stop.";
+    "[gwt] One supervision round; gwt saw no change since the last: read `pm.round` once, act \
+     on what it names (stale / SUPERSEDED / owner-Issue-closed PRs: digest escalations, never \
+     auto-close), then stop.";
+
+/// What woke the PM follows this, in parentheses.
+pub const PM_ACTIVITY_WAKE_PREFIX: &str = "[gwt] Monitor activity while the PM was idle (";
+pub const PM_ACTIVITY_WAKE_SUFFIX: &str =
+    "). Read `pm.round` once; it names what differs since your last round. Triage new items and \
+     act on the rest (stale/SUPERSEDED/owner-closed PRs: digest, never auto-close).";
 
 /// For open work that stayed the same, while the overall PM is in use.
 pub const PM_STILL_WAKE_INSTRUCTION: &str =
-    "[gwt] Open Issues have not moved for a while: read a fresh `issue.monitor.status` \
-     snapshot, find why each one stands still, and take its next step or tell the user the \
+    "[gwt] Open Issues have not moved for a while: read `pm.round` with `full:true`, find why each one stands still, and take its next step or tell the user the \
      reason and the next step. Do not repeat what you already reported.";
 
 /// Around the names of planned work whose day has come (FR-061).
@@ -122,6 +133,10 @@ pub const PM_DUE_WAKE_SUFFIX: &str =
 pub const PM_REQUEST_TASK_WAKE_CLAUSE: &str =
     "Read `pm.request_tasks.read`; absent or unreadable is unresolved.";
 
+/// The same where the round already read them (pm-agent FR-230).
+pub const PM_ROUND_REQUESTS_CLAUSE: &str =
+    "Its `requests` with `state` absent, or in `could_not_read`, is unresolved.";
+
 /// Issue #8526: only the PM's or a person's queueing starts an Issue, so one
 /// whose work failed waits until the PM decides. The Stop-gate continuation carries this; the PTY
 /// wake prompts have no room for it and name the Issue as `assign:N` instead.
@@ -133,32 +148,22 @@ pub const PM_ASSIGNMENT_WAKE_CLAUSE: &str =
 pub const PM_FIRST_ORDER_WAKE_CLAUSE: &str =
     "Nothing starts here until the user agrees to the first order: read `issue.monitor.start_gate.read`, and unless the question already waits, ask with `issue.monitor.first_order.propose`.";
 
-/// Issue #3776 / SPEC-3431 FR-148 and Issue #3825: compact execution budget
-/// and subscribe-ordering reminder for the Stop-gate continuation. The
-/// generated gwt-pm guidance owns the full retry, readback, and lifecycle
-/// rules; this clause keeps every injected prompt aligned on the five-second,
-/// nonblocking path. The two PTY wake prompts carry
-/// [`PM_GWTD_EXECUTION_WAKE_CLAUSE`] instead, for the byte reason documented
-/// there.
+/// How the PM reads gwt (pm-agent FR-230): one call for a round, no script of
+/// its own around gwtd, and nothing long in the foreground. Nothing subscribes:
+/// gwt wakes the PM for a change, and the next round names it.
 pub const PM_GWTD_EXECUTION_CLAUSE: &str =
-    "Keep the PM turn responsive: run only short read-only gwtd operations directly with the \
-     contract's 5-second outer deadline. Launch `daemon.subscribe` only as one background task \
-     with `params.timeout_seconds:5`; do not wait for it, and immediately reconcile a fresh \
-     `issue.monitor.status` snapshot. Delegate batch mutations, repeated `pane.read`, and every \
-     long-running or hang-risk operation to exactly one background task or in-session sub-agent; \
-     collect the result only from its task-completion notification, and never duplicate an \
-     operation while it is pending.";
+    "Keep the PM turn responsive: `pm.round` reads the whole round in one call, so read nothing \
+     again that it named, subscribe to nothing, and write no script around gwtd. Run other short \
+     read-only gwtd operations directly with the contract's 5-second outer deadline. Delegate \
+     batch mutations, repeated `pane.read`, and every long-running or hang-risk operation to \
+     exactly one background task or in-session sub-agent; collect the result only from its \
+     task-completion notification, and never duplicate an operation while it is pending.";
 
-/// Issue #3825 AC-1 / AC-4: the same execution budget for the two PTY wake
-/// prompts. Kept terse on purpose — those prompts must stay under the
-/// 1024-byte PTY canonical queue (#3868), and the wake text already orders the
-/// fresh `issue.monitor.status` reconcile that the full clause spells out, so
-/// only the per-call ceiling and the "never wait on the subscribe" rule need
-/// repeating here.
+/// The same for the PTY wake prompts, which must stay under the 1024-byte PTY
+/// canonical queue (#3868).
 pub const PM_GWTD_EXECUTION_WAKE_CLAUSE: &str =
-    "Keep the turn responsive: run gwtd reads directly only within the contract's 5-second outer \
-     deadline; start `daemon.subscribe` with `params.timeout_seconds:5` as a background task and \
-     do not wait for it.";
+    "Keep the turn responsive: no script around gwtd, no subscribe; other reads only within the \
+     contract's 5-second outer deadline, longer work as one background task.";
 
 /// Issue #3767 AC-1〜AC-3: compact steering obligation shared by the delta
 /// wake, the periodic wake, the Stop-gate continuation, and the PM's
@@ -168,8 +173,7 @@ pub const PM_GWTD_EXECUTION_WAKE_CLAUSE: &str =
 /// before the running launches were steered.
 pub const PM_STEERING_CLAUSE: &str =
     "Steer every running launch before you judge the cycle unchanged: from its \
-     `last_activity_at` and its latest Board posts decide whether it is stalled (no activity for \
-     more than twice the monitor scan interval), drifting outside its owner Issue's scope, or \
+     `quiet_since` in `pm.round` and its latest Board posts decide whether it is stalled, drifting outside its owner Issue's scope, or \
      waiting for its next action, and give the directive through `board.post` with a mention or \
      `pm.message.send` — the ruling channels only; never inject launch or bootstrap instructions \
      past Issues. A launch left idle without a directive is never a no-change cycle. \
@@ -1311,6 +1315,35 @@ pub fn parse_protected_pm_delivery_prompt(prompt: &str) -> Option<(String, Strin
         return None;
     }
     Some((operation_id.to_string(), body_sha256.to_string()))
+}
+
+/// `text` without the deliveries of gwt that went out behind the words of a
+/// person. The mark of each tells what gwt wrote, so nothing else goes away.
+pub(crate) fn without_pm_deliveries(text: &str) -> std::borrow::Cow<'_, str> {
+    const MARK: &str = " [gwt-delivery:";
+    let mut left = String::new();
+    let mut rest = text;
+    let mut from = 0;
+    while let Some(mark) = rest[from..].find(MARK).map(|at| from + at) {
+        let end = rest[mark..].find(']').map(|at| mark + at + 1);
+        let Some(end) = end else { break };
+        let starts = rest[from..mark]
+            .match_indices("[gwt")
+            .map(|(at, _)| from + at);
+        let start = { starts }
+            .find(|start| parse_protected_pm_delivery_prompt(&rest[*start..end]).is_some());
+        if let Some(start) = start {
+            left.push_str(rest[..start].trim_end());
+            rest = &rest[end..];
+            from = 0;
+        } else {
+            from = end;
+        }
+    }
+    if left.is_empty() && rest.len() == text.len() {
+        return text.into();
+    }
+    (left + rest).into()
 }
 
 fn is_canonical_sha256(value: &str) -> bool {
@@ -5655,42 +5688,31 @@ pub fn refresh_pm_worktree_at_safe_boundary(
     })
 }
 
-/// SPEC-3431 FR-012: durable state for the resident-loop driver. Lives beside
+/// SPEC-3431 FR-012: what gwt knows of the PM's turns. Lives beside
 /// `agents.json` so it survives context compaction, crash resume, and session
 /// succession — the PM's own notes do not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PmLoopState {
-    /// Loop continuations since the last user prompt; the cap parks the PM.
-    #[serde(default)]
-    pub consecutive_continuations: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_continued_at: Option<String>,
     /// The last real user prompt. The T-093 wake path treats a recently
     /// prompted PM as busy with a human conversation and defers injection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_user_prompt_at: Option<String>,
-    /// Whether the most recent forced continuation in the current Stop chain
-    /// was the resident loop's own block. Guards the loop against riding a
-    /// `stop_hook_active` chain that a different Stop gate started.
-    #[serde(default)]
-    pub pending_own_block: bool,
-    /// SPEC #4093 FR-008 (Issue #3879): fingerprint of the monitor snapshot
-    /// the previous cycle saw. A cycle that sees the same fingerprint is an
-    /// empty cycle even while launches run — nothing new to supervise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_snapshot_fingerprint: Option<String>,
     /// The last prompt injection by a wake path (delta or periodic). Both
     /// wake flavours stamp it so they cannot double-fire within one quiet
-    /// window, without touching the Stop-gate floor clock.
+    /// window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_wake_at: Option<String>,
     /// Identity of the current activation or scheduled delivery. Resume replaces
     /// it so queued prompts and Stop hooks cannot revive a pre-pause cycle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_wake_id: Option<String>,
-    /// This turn is one round that gwt spaces out, and no other one follows it.
+    /// This turn is a round of supervision that gwt asked for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_one_round: bool,
+    pub in_round: bool,
+    /// The user's words came into a round, and their answer ends the turn
+    /// (pm-agent FR-225). What the round still had to look at is owed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub round_cut_short: bool,
 }
 
 /// `pm-loop.json` path derived from the PM worktree itself. The hook's cwd is
@@ -5855,7 +5877,6 @@ pub fn observed_pm_wake_stall(repo_path: &Path, pm_alive: bool, now: &str) -> Op
     let parse = |instant: &str| gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(instant).ok();
     let since = [
         load_pm_wake_delivered_at(repo_path),
-        loop_state.last_continued_at,
         loop_state.last_user_prompt_at,
         registration.created_at,
     ]
@@ -7267,33 +7288,31 @@ mod tests {
         );
     }
 
-    /// Issue #3825 AC-1 / AC-4: the terse wake clause and the full Stop-gate
-    /// clause must agree that one resident `daemon.subscribe` blocks for at
-    /// most five seconds and is never awaited. The two wordings differ only in
-    /// length, because one of them rides a 1024-byte PTY queue.
+    /// Both wordings send the PM to the one read of a round, and away from
+    /// scripts and subscriptions. They differ only in length, because one of
+    /// them rides a 1024-byte PTY queue.
     #[test]
-    fn execution_clauses_cap_the_resident_subscribe_at_five_seconds() {
+    fn execution_clauses_read_a_round_in_one_call() {
         for clause in [PM_GWTD_EXECUTION_CLAUSE, PM_GWTD_EXECUTION_WAKE_CLAUSE] {
             for phrase in [
                 "contract's 5-second outer deadline",
-                "`daemon.subscribe`",
-                "`params.timeout_seconds:5`",
+                "script around gwtd",
                 "background task",
-                "do not wait for it",
             ] {
                 assert!(
                     clause.contains(phrase),
                     "execution clause is missing {phrase}: {clause}"
                 );
             }
-            assert!(
-                !clause.contains("10-second"),
-                "the superseded ten-second ceiling must not survive: {clause}"
-            );
-            assert!(
-                !clause.contains("`params.timeout_seconds:60`"),
-                "the loop cadence must never become the subscribe budget: {clause}"
-            );
+            assert!(!clause.contains("daemon.subscribe"), "{clause}");
+        }
+        for instruction in [
+            PM_PERIODIC_WAKE_INSTRUCTION,
+            PM_AGAIN_WAKE_INSTRUCTION,
+            PM_STILL_WAKE_INSTRUCTION,
+            PM_ACTIVITY_WAKE_SUFFIX,
+        ] {
+            assert!(instruction.contains("`pm.round`"), "{instruction}");
         }
         // The wake variant exists only to fit the PTY queue; if it ever grew
         // past the full clause it would have no reason to exist.
@@ -10626,6 +10645,37 @@ mod tests {
                 Some((operation_id.to_string(), pm_delivery_prompt_sha256(&body)))
             );
         }
+    }
+
+    /// pm-conversation-home FR-072: gwt can have typed behind words that waited in
+    /// the input line. The person reads their own words, and nothing of gwt.
+    #[test]
+    fn what_gwt_told_the_pm_goes_from_the_words_of_the_person() {
+        let id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
+        let wake = |body: &str| {
+            let hash = pm_delivery_prompt_sha256(body);
+            format!("{body} [gwt-delivery:{id}:{hash}]")
+        };
+        let tick = wake(PM_PERIODIC_WAKE_INSTRUCTION);
+        let noted = wake("[gwt] Agent idle: [gwt] one. Look [here].");
+        let sent = protected_pm_delivery_prompt(id, "A report\nin two lines").unwrap();
+        for (text, words) in [
+            (format!("どこですか？{tick}"), "どこですか？"),
+            (format!("どこですか？\n{noted}"), "どこですか？"),
+            (format!("Where? {}", sent.trim_end()), "Where?"),
+            (format!("One{tick}, two{noted}, three"), "One, two, three"),
+            (format!("[gwt] is slow {tick}"), "[gwt] is slow"),
+            // What a person wrote about it stays, and so does what was changed.
+            (
+                "Where is [gwt-delivery:1:2]?".into(),
+                "Where is [gwt-delivery:1:2]?",
+            ),
+        ] {
+            assert_eq!(without_pm_deliveries(&text), words);
+        }
+        let changed = format!("What is {}", tick.replace("tick", "tock"));
+        assert_eq!(without_pm_deliveries(&changed), changed);
+        assert_eq!(without_pm_deliveries(&tick), "");
     }
 
     #[test]

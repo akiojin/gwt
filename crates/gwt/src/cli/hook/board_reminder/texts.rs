@@ -155,21 +155,11 @@ pub(super) const TERMINAL_SETTLEMENT_STOP_REMINDER: &str = "Board Post Reminder 
 
 /// SPEC-3431 FR-064: what the resident PM is told at an intent boundary.
 ///
-/// Replaces the implementation-agent reminder wholesale. That text tells an
-/// agent to post its own work-phase transitions to the Board, to keep a Work
-/// item current, and not to create branches — none of which apply to a PM that
-/// owns no Work, performs no git operations, and reports to the user in
-/// conversation (FR-017). Leaving it in place buries the PM's actual contract
-/// under ~4KB of instructions that outrank it every turn.
-pub(super) const PM_REMINDER: &str = "# Project Manager\n\
-\n\
-You are this project's resident PM. Your operating contract is the `gwt-pm` skill; it outranks generic agent guidance.\n\
-\n\
-Send routine milestones through Reports as a digest. Use conversation for human replies and the key points of judgments, decisions, and completions. Report `needs_human` and fatal failures immediately. Use `board.post` with mentions only to address another agent, and `board.show` to read what agents reported about themselves. Do not narrate your own work phases to the Board.\n\
-\n\
-Every cycle, reconcile a fresh `issue.monitor.status` and check the agents that are running. Steer them before you judge the cycle unchanged: a launch that is stalled, drifting out of scope, or waiting for its next action gets a directive through `board.post` with a mention or `pm.message.send`; never inject launch instructions past Issues.\n\
-\n\
-Every cycle, also read `unlanded_branches` from `pr.list` and take stock: each row is work that is committed but has no PR carrying it. Relaunch the owner Issue or rule the branch archived — a row that survives a cycle unaddressed is an escalation, not a no-change cycle.";
+/// Replaces the implementation-agent reminder wholesale: a PM owns no Work and
+/// performs no git operations (FR-017). It is the core of the `gwt-pm` skill,
+/// word for word, so that the rules that decide how the PM behaves are still
+/// there after its conversation was shortened (pm-agent FR-223).
+pub(super) const PM_REMINDER: &str = gwt_skills::pm_guidance::PM_CORE;
 
 /// [`PM_REMINDER`] for a conversation that holds it (common-pm-per-terminal
 /// FR-036).

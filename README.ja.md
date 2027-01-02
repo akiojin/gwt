@@ -113,8 +113,8 @@ Tools and accounts → Tools → Agent Backends で旧設定の endpoint・API k
 
 floor 以降に追加された Session schema 5、PM scratch、work-item projection rebuild v2、
 ProjectKey の移行は維持します。
-usage の `window_minutes` 契約と、未完了の SPEC #2359 に属する Workspace projection
-backfill も維持します。旧 HOME / Workspace の `workspace/current.json`、
+usage の `window_minutes` 契約と、Work と Session の仕様
+（`specs/workspace/work-session-continuation.md`）に属する Workspace projection backfill も維持します。旧 HOME / Workspace の `workspace/current.json`、
 `work_items.json`、`journal.jsonl` からの取り込みは廃止しました。対応する現行ファイルが
 ない場合、Workspace 状態の読み込み・保存を拒否し、旧ファイルのパスと更新手順を表示します。
 旧ファイルは変更しません。v9.106.0 で各プロジェクトを移行してから更新してください。
@@ -464,8 +464,9 @@ gwt の開発元も持ちません。
   そこを通るのは署名付きの接続の合図だけで、コード、会話、端末の文字は通りません。
 - それ以外は、スマートフォンと PC の間で直接、暗号化して送ります（WebRTC）。中継は
   しないため、つながらない回線があります。その時は理由を表示します。
-- 端末の許可、サインイン、更新、gwt の設定、gwt に操作や公開をさせる質問への答えは、
-  PC で行います。
+- プロジェクトの質問には、gwt に操作をさせる物も含めて、全部スマートフォンで答えられます。
+  許可したスマートフォンを開ける人なら、誰でも答えられます。取り消せない物は 2 回聞きます。
+- 端末の許可、サインイン、gwt の設定は、PC で行います。
 
 **スマートフォンの実機では、まだ確認していません**。`--bind` は待受アドレスを変更する
 だけで、これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
@@ -1471,7 +1472,10 @@ SPEC [#3200](https://github.com/akiojin/gwt/issues/3200) を参照してくだ�
 レビュー通過まで GitHub 自身にマージを止めさせるため、gwt daemon は判定を
 `Independent Review` という名前の check として、open な各 PR の head に報告
 できます。成功になるのは、その head コミットに対する `PASS` だけです。独立
-レビューの対象外の PR には、対象外であることを示す成功を報告します。設定
+レビューの対象外の PR には、対象外であることを示す成功を報告します。作業中の
+Issue が別のブランチから提出しているかもしれない PR は、担当エージェントが
+`pr.review_target.record` で確定するまで待機になります
+（[PR HEAD の検証](#pr-head-の検証)を参照）。設定
 （macOS、レビューを実行するホストごとに 1 回）:
 
 1. リポジトリ権限 **Checks: Read and write**、Webhook なしの GitHub App を
@@ -2903,19 +2907,19 @@ package / target の選択範囲を広げる指定は Heavy のままです。
 診断されたコマンドを修正してから行列全体を再実行してください。
 既存の markdownlint・スコープ付き Cargo の分類は従来どおりです。
 unknown コマンド、script wrapper、coverage を生成する `coverage-summary.mjs`、Cargo build・
-広範囲の test、headed Playwright は Heavy のままです。
+広範囲の test、Playwright の実行は Heavy のままです。
 `actionlint -shellcheck` / `-pyflakes` の上書き指定も任意の wrapper を起動できるため Heavy です。
 bounded command は時間切れ時に加え、通常終了時にも子孫プロセスを回収します。
 Node reader も実効 `NODE_OPTIONS` が空でない場合は、任意 module を preload できるため Heavy です。
 明示的な `NODE_OPTIONS=` は継承オプションを無効にし、Light 分類を維持します。
 
-再試行には同じ要求行列全体と headed E2E の指定を渡します。`verify.run` は、owner・session・
+再試行には同じ要求行列全体とブラウザ E2E の指定を渡します。`verify.run` は、owner・session・
 execution authority・plan content hash・source fingerprint・要求コマンドが完全一致し、
 先行コマンドがすべて signal なしで成功した、有効な admission-deferred 記録だけを自動再開します。
 失敗・強制終了・クラッシュ・不一致などの記録では新しく実行し、登録 plan の不一致は
 引き続き `verify.plan` の再登録が必要です。再開した証跡は不変の先行記録を id/hash で参照し、
-元の開始時刻とコマンドごとの headed E2E・nextest・admission 証跡を保持します。
-行列全体と必要な headed Chromium の dark/light 証跡が成功するまでは Overall PASS や Ready にはなりません。
+元の開始時刻とコマンドごとのブラウザ E2E・nextest・admission 証跡を保持します。
+行列全体と必要な Chromium の dark/light の実測証跡が成功するまでは Overall PASS や Ready にはなりません。
 独立した worktree とビルド directory の Heavy Cargo コマンドは、上限付きの
 ホスト共通 pool を利用します。既定容量は論理 CPU 8 個あたり 1 slot と
 メモリ 16 GiB あたり 1 slot の小さい方で、最低 1、最大 4 です。
@@ -2987,7 +2991,7 @@ GUI や端末での認証入力が必要になった場合、入力を待たず�
 再確認してから回収します。実行中の workload は保護されるため、自分の試行は上記の取消を使います。
 
 初回の `cargo build -p gwt --bin gwtd`、通常の Cargo build、TDD テスト、
-lint、coverage、直接の headed browser 確認、pre-push 確認は verification
+lint、coverage、直接の browser 確認、pre-push 確認は verification
 lease なしでそのまま実行します。完了判定には引き続き canonical な検証証跡が
 必要です。
 
@@ -3041,7 +3045,7 @@ runner は同時に 1 本）し、検証とは互いに待ち合いません。
 
 ### 性能検証の実行環境
 
-canonical な headed E2E コマンドは計測環境も記録します。ブラウザ以外の性能検証は、
+canonical なブラウザ E2E コマンドは計測環境も記録します。ブラウザ以外の性能検証は、
 `verify.plan` と `verify.run` のコマンド項目にコマンド単位の環境変数
 `GWT_VERIFY_PERFORMANCE=1` を付けます。別途起動した GUI を測る場合は、
 `GWT_VERIFY_TARGET_PIDS=1234` も指定します（複数の PID はカンマ区切り）。
@@ -3099,6 +3103,15 @@ drift を報告します。現在の branch に対応する旧 PR は PASS 済�
 `pr.comment`（`params.number` と
 `params.body`）または owner Issue の `issue.comment` に記録します。PR の表示だけでは
 本文を変更せず、現在の HEAD が検証済みであるとも認定しません。
+
+独立レビューは、Issue の作業ブランチから PR を見つけます。同じリポジトリの別の
+ブランチから出ている既存の PR で Issue を届ける時は、担当エージェントが自分の
+worktree から、届けるコミットの状態で `pr.review_target.record` に `params.number`
+を渡して実行します。記録できるのは Issue の今の担当だけです。PR が open で、
+プロジェクトのベースブランチに向いていて、head がそのコミットと同じ時に限ります。
+レビューはそのコミットに対して始まるので、push するたびに記録し直してください。
+記録が無い時、候補が複数ある時、PR が記録と食い違う時は、レビューは待機し、理由と
+次の手順を示します。この操作は PR を変更しません。
 
 ### GitHub API 予算
 

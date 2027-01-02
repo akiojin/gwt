@@ -8,6 +8,7 @@ import { goToSection } from "../hosts/focus.js";
 import { useDraft } from "../hosts/useDraft.js";
 import { ProjectAutonomy } from "./ProjectAutonomy.jsx";
 import { Answered, Item, Question, Stop, StopState } from "./TaskConversation.jsx";
+import { Cells } from "../components/Pixel.jsx";
 import { say, said } from "../../../web/say.js";
 
 // The Issue of one task, in the place of the list: one issue, and what can be done with it. The
@@ -147,9 +148,7 @@ function Progress({ label, items, done, total, onRemove, children }) {
       <span className="issue-detail-ac-title">{label}</span>
       <span className="issue-detail-ac-count">{`${done} / ${total}`}</span>
     </div>
-    <div className="issue-detail-ac-gauge" role="progressbar" aria-label={say`${label} done##progress`} aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
-      <span className="issue-detail-ac-fill" style={{ width: `${Math.round((done / total) * 100)}%` }} />
-    </div>
+    <div className="issue-detail-ac-gauge" role="progressbar" aria-label={say`${label} done##progress`} aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}><Cells full={done} of={total} /></div>
     {items.length > 0 && <ul className="issue-detail-ac-list">{items.map((item, index) =>
       <li key={index} className={`issue-detail-ac-item${item.id ? "" : " issue-detail-subtask-item"}`} data-done={String(Boolean(item.done))}>
         <span className="issue-detail-ac-mark">{item.done ? "✓" : "○"}</span>

@@ -65,51 +65,179 @@ impl ListedFile {
 #[derive(Default)]
 pub(crate) struct ListingMemory {
     known: HashMap<PathBuf, ListedFile>,
+    folders: HashMap<PathBuf, Folder>,
+    listed_at: Option<Instant>,
     stated_all_at: Option<Instant>,
+    stated_recent_at: Option<Instant>,
 }
 
 /// A transcript that nobody wrote for this long belongs to a conversation that
 /// ended, unless its Session is still open.
 const SETTLED_TRANSCRIPT_AGE: Duration = Duration::from_secs(10 * 60);
-/// Look at every transcript again after this long, for a conversation that
-/// went on outside gwt.
-const LISTING_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Look again after this long at every transcript that was written within
+/// [`RECENT_TRANSCRIPT_AGE`], for a conversation that goes on outside gwt.
+const RECENT_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// People go on with what they worked on today far more often than with what
+/// ended weeks ago, and nearly all of a host's transcripts are the latter.
+const RECENT_TRANSCRIPT_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Look at the older ones too after this long.
+const LISTING_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 impl ListingMemory {
-    /// List with `list`, which gets the answer for each file. A file that
+    /// Look at the transcripts of the last day in the next listing.
+    pub(crate) fn look_at_recent(&mut self) {
+        self.stated_recent_at = None;
+    }
+
+    /// List with `list`, which asks [`Listing`] about each file. A file that
     /// `may_grow`, that is new or that was written lately is always stat'ed.
     pub(crate) fn list(
         &mut self,
         now: (SystemTime, Instant),
         may_grow: impl Fn(&Path) -> bool,
-        list: impl FnOnce(&mut dyn FnMut(PathBuf, &DirEntry) -> Option<ListedFile>) -> Vec<ListedFile>,
+        list: impl FnOnce(&mut Listing) -> Vec<ListedFile>,
     ) -> Vec<ListedFile> {
         let (now, instant) = now;
-        let stat_all = self
-            .stated_all_at
-            .is_none_or(|at| instant.saturating_duration_since(at) >= LISTING_INTERVAL);
+        let due = |last: Option<Instant>, interval| {
+            last.is_none_or(|at| instant.saturating_duration_since(at) >= interval)
+        };
+        // While nobody listed, a conversation can have been opened and ended.
+        let stat_all =
+            due(self.stated_all_at, LISTING_INTERVAL) || due(self.listed_at, RECENT_INTERVAL);
+        self.listed_at = Some(instant);
+        let stat_recent = stat_all || due(self.stated_recent_at, RECENT_INTERVAL);
         if stat_all {
             self.stated_all_at = Some(instant);
+            self.known.clear();
+            self.folders.clear();
         }
+        if stat_recent {
+            self.stated_recent_at = Some(instant);
+        }
+        let settled_age = if stat_recent {
+            RECENT_TRANSCRIPT_AGE
+        } else {
+            SETTLED_TRANSCRIPT_AGE
+        };
         let known = std::mem::take(&mut self.known);
-        let files = list(&mut |path, entry| {
-            let settled = known.get(&path).filter(|known| {
-                !stat_all
-                    && now
-                        .duration_since(known.modified)
-                        .is_ok_and(|age| age >= SETTLED_TRANSCRIPT_AGE)
-                    && !may_grow(&path)
-            });
-            match settled {
-                Some(known) => Some(known.clone()),
-                None => ListedFile::of(path, entry),
-            }
-        });
+        let mut listing = Listing {
+            now,
+            settled: &|path| {
+                known
+                    .get(path)
+                    .filter(|known| {
+                        now.duration_since(known.modified)
+                            .is_ok_and(|age| age >= settled_age)
+                            && !may_grow(path)
+                    })
+                    .cloned()
+            },
+            known_folders: std::mem::take(&mut self.folders),
+            folders: HashMap::new(),
+        };
+        let files = list(&mut listing);
+        self.folders = listing.folders;
         self.known = files
             .iter()
             .map(|file| (file.path.clone(), file.clone()))
             .collect();
         files
+    }
+}
+
+/// The transcripts in one folder, as it was when it had this modification time.
+struct Folder {
+    modified: SystemTime,
+    transcripts: Vec<PathBuf>,
+}
+
+/// Longer than one tick of any supported filesystem clock: a file that came in
+/// the same tick as the folder's time would otherwise stay unseen.
+const FOLDER_SETTLE: Duration = Duration::from_secs(2);
+
+/// One listing: answers from what the earlier ones said where that still holds.
+pub(crate) struct Listing<'a> {
+    now: SystemTime,
+    settled: &'a dyn Fn(&Path) -> Option<ListedFile>,
+    known_folders: HashMap<PathBuf, Folder>,
+    folders: HashMap<PathBuf, Folder>,
+}
+
+impl Listing<'_> {
+    /// A listing that asks the filesystem about everything.
+    pub(crate) fn afresh<T>(list: impl FnOnce(&mut Listing) -> T) -> T {
+        list(&mut Listing {
+            now: SystemTime::now(),
+            settled: &|_| None,
+            known_folders: HashMap::new(),
+            folders: HashMap::new(),
+        })
+    }
+
+    pub(crate) fn file(&self, path: PathBuf, entry: &DirEntry) -> Option<ListedFile> {
+        (self.settled)(&path).or_else(|| ListedFile::of(path, entry))
+    }
+
+    /// The `*.jsonl` files right in `folder`. A host has a folder for every
+    /// worktree it ever had, and a new file moves the folder's time: one stat
+    /// of the folder replaces opening and reading it (Issue #8121).
+    pub(crate) fn transcripts_in(&mut self, folder: PathBuf, all: &mut Vec<ListedFile>) {
+        // Windows may write the time of a folder later than its files.
+        let modified = if cfg!(unix) {
+            let Ok(metadata) = std::fs::metadata(&folder) else {
+                return;
+            };
+            if !metadata.is_dir() {
+                return;
+            }
+            metadata.modified().ok()
+        } else {
+            None
+        };
+        if let Some(known) = self
+            .known_folders
+            .remove(&folder)
+            .filter(|known| Some(known.modified) == modified)
+        {
+            for path in &known.transcripts {
+                all.extend((self.settled)(path).or_else(|| {
+                    let metadata = std::fs::metadata(path).ok()?;
+                    ListedFile::new(path.clone(), &metadata)
+                }));
+            }
+            self.folders.insert(folder, known);
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            return;
+        };
+        let mut transcripts = Vec::new();
+        let mut complete = true;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                complete = false;
+                continue;
+            };
+            let path = entry.path();
+            if path.extension().is_some_and(|end| end == "jsonl") {
+                transcripts.push(path.clone());
+                all.extend(self.file(path, &entry));
+            }
+        }
+        let settled = |modified: &SystemTime| {
+            self.now
+                .duration_since(*modified)
+                .is_ok_and(|age| age >= FOLDER_SETTLE)
+        };
+        if let Some(modified) = modified.filter(|modified| complete && settled(modified)) {
+            self.folders.insert(
+                folder,
+                Folder {
+                    modified,
+                    transcripts,
+                },
+            );
+        }
     }
 }
 
@@ -380,6 +508,7 @@ mod tests {
         for name in ["ended", "open", "gone"] {
             write(name, "1", old);
         }
+        write("long ago", "1", RECENT_TRANSCRIPT_AGE * 2);
         write("recent", "1", Duration::ZERO);
         let mut memory = ListingMemory::default();
         let start = Instant::now();
@@ -392,7 +521,7 @@ mod tests {
                     std::fs::read_dir(dir.path())
                         .unwrap()
                         .flatten()
-                        .filter_map(|entry| list(entry.path(), &entry))
+                        .filter_map(|entry| list.file(entry.path(), &entry))
                         .collect()
                 },
             );
@@ -406,19 +535,116 @@ mod tests {
                 .map(|(name, len)| (std::ffi::OsString::from(name), *len))
                 .collect::<std::collections::BTreeMap<_, _>>()
         };
-        let first = expected(&[("ended", 1), ("open", 1), ("gone", 1), ("recent", 1)]);
+        let expected = |long_ago, rows: &[(&str, u64)]| {
+            let mut all = expected(rows);
+            all.insert("long ago".into(), long_ago);
+            all
+        };
+        let first = expected(1, &[("ended", 1), ("open", 1), ("gone", 1), ("recent", 1)]);
         assert_eq!(lengths(Duration::ZERO), first);
 
         for name in ["ended", "open", "recent"] {
             write(name, "22", old);
         }
+        write("long ago", "22", old);
         write("new", "22", old);
         std::fs::remove_file(dir.path().join("gone")).unwrap();
-        let soon = expected(&[("ended", 1), ("open", 2), ("recent", 2), ("new", 2)]);
+        let soon = expected(1, &[("ended", 1), ("open", 2), ("recent", 2), ("new", 2)]);
         assert_eq!(lengths(Duration::from_secs(15)), soon);
 
-        let later = expected(&[("ended", 2), ("open", 2), ("recent", 2), ("new", 2)]);
-        assert_eq!(lengths(LISTING_INTERVAL), later);
+        let rows = [("ended", 2), ("open", 2), ("recent", 2), ("new", 2)];
+        assert_eq!(lengths(RECENT_INTERVAL), expected(1, &rows));
+        let minute = Duration::from_secs(60);
+        for minutes in [9, 13, 17, 21, 25, 29] {
+            assert_eq!(lengths(minute * minutes), expected(1, &rows));
+        }
+        assert_eq!(lengths(LISTING_INTERVAL), expected(2, &rows));
+
+        // Nobody listed for a while: what was open in between is not known.
+        write("long ago", "333", old);
+        assert_eq!(lengths(LISTING_INTERVAL + minute), expected(2, &rows));
+        let later = LISTING_INTERVAL + minute + RECENT_INTERVAL;
+        assert_eq!(lengths(later), expected(3, &rows));
+    }
+
+    /// Issue #8121: a folder that nobody added to answers without being opened,
+    /// and one that got a transcript, or lost one, is read again.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_read_again_only_after_its_own_time_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("project");
+        fs::create_dir(&folder).unwrap();
+        let old = SystemTime::now() - SETTLED_TRANSCRIPT_AGE * 2;
+        let write = |name: &str, text: &str| {
+            let path = folder.join(name);
+            fs::write(&path, text).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(old).unwrap();
+        };
+        let settle = |age| {
+            let folder = File::open(&folder).unwrap();
+            folder.set_modified(SystemTime::now() - age).unwrap();
+        };
+        write("first.jsonl", "1");
+        write("notes.txt", "1");
+        let mut memory = ListingMemory::default();
+        let start = Instant::now();
+        let names = |memory: &mut ListingMemory| {
+            let open = |path: &Path| path.ends_with("second.jsonl");
+            let files = memory.list((SystemTime::now(), start), open, |list| {
+                let mut all = Vec::new();
+                list.transcripts_in(folder.clone(), &mut all);
+                list.transcripts_in(dir.path().join("gone"), &mut all);
+                all
+            });
+            let mut names: Vec<_> = files
+                .iter()
+                .map(|file| (file.path.file_name().unwrap().to_owned(), file.len))
+                .collect();
+            names.sort();
+            names
+        };
+        let expected = |rows: &[(&str, u64)]| -> Vec<(std::ffi::OsString, u64)> {
+            rows.iter()
+                .map(|(name, len)| ((*name).into(), *len))
+                .collect()
+        };
+        // Its time is too fresh to vouch for anything yet.
+        assert_eq!(names(&mut memory), expected(&[("first.jsonl", 1)]));
+        assert!(memory.folders.is_empty());
+
+        write("second.jsonl", "1");
+        settle(FOLDER_SETTLE * 3);
+        let both = expected(&[("first.jsonl", 1), ("second.jsonl", 1)]);
+        assert_eq!(names(&mut memory), both);
+        assert_eq!(memory.folders[&folder].transcripts.len(), 2);
+
+        // An open conversation grows without moving the folder's time.
+        write("second.jsonl", "22");
+        settle(FOLDER_SETTLE * 3 + Duration::from_secs(1));
+        let _ = names(&mut memory);
+        write("second.jsonl", "333");
+        assert_eq!(
+            names(&mut memory),
+            expected(&[("first.jsonl", 1), ("second.jsonl", 3)])
+        );
+
+        // Nothing but the folder's time says that a file came.
+        let time = fs::metadata(&folder).unwrap().modified().unwrap();
+        write("third.jsonl", "1");
+        File::open(&folder).unwrap().set_modified(time).unwrap();
+        assert_eq!(
+            names(&mut memory),
+            expected(&[("first.jsonl", 1), ("second.jsonl", 3)])
+        );
+
+        settle(FOLDER_SETTLE * 3);
+        fs::remove_file(folder.join("first.jsonl")).unwrap();
+        assert_eq!(
+            names(&mut memory),
+            expected(&[("second.jsonl", 3), ("third.jsonl", 1)])
+        );
     }
 
     #[test]

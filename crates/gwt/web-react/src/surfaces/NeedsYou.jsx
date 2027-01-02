@@ -9,6 +9,7 @@ import { isComposing, sendsOnEnter } from "../hosts/keys.js";
 import { scrollIntoCenter } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 import { isPast } from "../../../web/recent.js";
+import { PixelIcon } from "../components/Pixel.jsx";
 import { say } from "../../../web/say.js";
 
 // The Needs you tab of a project, and the same list for every project at
@@ -68,9 +69,7 @@ const SHOWN_CHANGES = 3;
 // A short list needs no search.
 const FIND_FROM = 5;
 
-const Chevron = ({ open = null }) => (
-  <svg className="task-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open === null ? "M6 4l4 4-4 4" : open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
-);
+const Chevron = ({ open = null }) => <PixelIcon name={open === null ? "right" : open ? "up" : "down"} className="task-chevron" />;
 
 function Time({ iso }) {
   const label = relativeTimeLabel(iso);

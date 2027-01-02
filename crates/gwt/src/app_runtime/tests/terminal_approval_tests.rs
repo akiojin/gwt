@@ -2538,7 +2538,7 @@ fn app_runtime_start_window_registers_running_process_runtime_and_pty_writer() {
 
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::WindowState { window_id: id, state }
+        BackendEvent::WindowState { window_id: id, state, .. }
             if id == &window_id && *state == WindowProcessStatus::Running
     )));
     assert!(events.iter().any(|event| matches!(
@@ -2620,7 +2620,7 @@ fn stop_window_events_keeps_window_and_marks_stopped() {
     );
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::WindowState { window_id: id, state }
+        BackendEvent::WindowState { window_id: id, state, .. }
             if id == &window_id && *state == WindowProcessStatus::Stopped
     )));
 }
@@ -2836,7 +2836,7 @@ fn assert_process_window_restarts_in_place(status: WindowProcessStatus) {
     );
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::WindowState { window_id: id, state }
+        BackendEvent::WindowState { window_id: id, state, .. }
             if id == &window_id && *state == WindowProcessStatus::Running
     )));
     let actual = owner_runtime_probe(&runtime, &window_id);

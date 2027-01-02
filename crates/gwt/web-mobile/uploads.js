@@ -11,7 +11,7 @@ const FILE_PARTS = 16;
 const MOST_FILE = 50 * 1024 * 1024;
 const FILE_NAME_BYTES = 200;
 const LOST = say`The connection was lost before the file arrived. Try again.`;
-const UNREAD = say`This phone could not read the file.`;
+export const UNREAD = say`This phone could not read the file.`;
 
 /// The end of a long name, with what kind of file it is. A computer counts the
 /// bytes of a name, and some letters have four.

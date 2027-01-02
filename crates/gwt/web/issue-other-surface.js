@@ -894,6 +894,8 @@ function workView(work, remoteOnly, isPending) {
 
 function detailView(item, isPending) {
   const purpose = workPurpose(item), branch = item.branch || item.title, latest = item.summary || item.status_text;
+  // What a closed work set out to do, and its next step, are no state of it.
+  const closed = ["done", "discarded"].includes(item.status_category);
   const works = displayedWorkspaceWorks(item).map(work => workView(work, item.remote_only, isPending));
   const counted = works.reduce((sum, work) => sum + work.counted, 0), refs = boardDiagnosticRefs(item), pr = prOf(item);
   return {
@@ -902,7 +904,8 @@ function detailView(item, isPending) {
       : item.cleanup_blocked_reason ? cleanupBlockedLabel(item) : item.merged_into_base && say`Merged`,
     statusLabel(item.status_category), item.owner, formatLifecycleStageLabel(item.lifecycle_stage)),
     progress: item.progress_summary, hooks: hooksView(item.managed_hook_health),
-    state: { rows: rowsOf([[say`Now`, item.intent], [say`Next`, said(item.next_action)]]), latest: latest !== item.intent && latest !== purpose ? said(latest) : "", blocked: item.blocked_reason },
+    state: { rows: closed ? [] : rowsOf([[say`Now`, item.intent], [say`Next`, said(item.next_action)]]),
+      latest: [item.intent, item.progress_summary, purpose].includes(latest) ? "" : said(latest), blocked: item.blocked_reason },
     execution: executionView(item.execution_diagnosis),
     worktree: item.worktree_path || item.cleanup_candidate || item.cleanup_blocked_reason ? { path: compactPath(item.worktree_path),
       cleanup: item.cleanup_candidate ? { blocked: "" } : item.cleanup_blocked_reason ? { blocked: cleanupBlockedTitle(item.cleanup_blocked_reason) } : null } : null,

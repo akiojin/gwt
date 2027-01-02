@@ -103,6 +103,12 @@ pub struct Shared {
     pub account: Option<String>,
 }
 
+impl Shared {
+    pub fn reply_to(&self) -> Option<&str> {
+        (self.thread != self.comment).then_some(&self.thread)
+    }
+}
+
 /// Read on first use: a round in which nothing moved never opens the file.
 pub struct Ledger {
     path: PathBuf,
@@ -175,9 +181,21 @@ impl Ledger {
 
 impl LedgerIndex {
     fn insert(&mut self, shared: Shared) {
+        // Only a local receipt can correct a stale route. The sender and
+        // reader both verify that route before recording it. Replay the same
+        // correction when rebuilding the index after a restart.
+        if let Some(previous) = self.by_entry.get(&shared.entry).filter(|previous| {
+            shared.account.is_none()
+                && (previous.account.is_some()
+                    || previous.topic != shared.topic
+                    || previous.reply_to() != shared.reply_to())
+        }) {
+            self.entry_by_comment.remove(&previous.comment);
+            self.by_entry.remove(&shared.entry);
+        }
         self.entry_by_comment
             .insert(shared.comment.clone(), shared.entry.clone());
-        // A post sent twice keeps its first place.
+        // Ordinary duplicate arrivals keep their first place.
         self.by_entry.entry(shared.entry.clone()).or_insert(shared);
     }
 }

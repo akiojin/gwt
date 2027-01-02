@@ -348,14 +348,15 @@ export function createAppChrome({ document, handlers: ownHandlers = {}, currentK
     setOpenTask: task => sideList.setOpenTask(task),
     // What a task of this project does now, and when that changes.
     taskAsked: {
-      of: number => sideList.stateOf(currentKey, number),
       past: number => sideList.isPast(currentKey, number),
       pastAgent: sideList.isPastAgent,
+      town: () => sideList.store.read().town,
       subscribe: change => sideList.store.subscribeFrame(({ loaded, tasks, more, old }) => JSON.stringify([loaded, ...[...tasks, ...more, ...old]
-        .filter(task => task.projectKey === currentKey).map(task => [task.issue, task.windowId, task.stateLabel, task.old])]), change),
+        .filter(task => task.projectKey === currentKey).map(task => [task.issue, task.windowId, task.stateLabel, task.old, task.worker, task.house])]), change),
     },
     // The task that a window works on, in any open project, or null.
     taskInWindow: windowId => sideList.taskInWindow(windowId),
+    taskOf: (projectKey, issue) => sideList.taskOf(projectKey, issue),
     setPm: ({ decisions = null, decisionsAtLeast = 0 } = {}) => set({ decisions, decisionsAtLeast }),
     // The waiting decisions by project key, and those of this page's project.
     setWaiting: counts => {
@@ -417,9 +418,9 @@ export function createAppChrome({ document, handlers: ownHandlers = {}, currentK
       ...Object.fromEntries(Object.entries(chrome).filter(([name, part]) => name !== "show" && typeof part === "function").map(([name, part]) => [name, until(part)])),
       side: { ...sideList.store, subscribe: watch(sideList.store.subscribe), subscribeFrame: watch(sideList.store.subscribeFrame) },
       taskAsked: {
-        of: number => sideList.stateOf(nextKey, number),
         past: number => sideList.isPast(nextKey, number),
         pastAgent: sideList.isPastAgent,
+        town: () => sideList.store.read().town,
         subscribe: until(change => {
           const stop = chrome.taskAsked.subscribe(change);
           signal.addEventListener("abort", stop);

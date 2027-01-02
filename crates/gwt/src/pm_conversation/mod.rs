@@ -1,12 +1,13 @@
 //! Read-only, text-only projection of a PM's native conversation.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 use gwt_agent::{AgentId, Session};
+use gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +112,7 @@ fn serialize_messages<S: serde::Serializer>(
 pub(crate) mod broken_off;
 mod claude;
 mod codex;
+mod failure_text;
 pub(crate) mod recorded;
 mod session;
 pub use session::{
@@ -345,10 +347,30 @@ struct CachedConversation {
     stamp: SourceStamp,
     offset: u64,
     snapshot: PmConversationSnapshot,
-    message_indices: HashMap<String, usize>,
+    heard: Heard,
     identity_seen: bool,
     skipped_records: bool,
+    /// See [`PmConversationReader::was_broken_off`].
+    broken_off: Option<bool>,
     work: Option<session::WorkLog>,
+}
+
+/// What was read so far, next to the messages themselves.
+#[derive(Default)]
+struct Heard {
+    /// Where each message is.
+    indices: HashMap<String, usize>,
+    /// Where the words are that a PM said while it worked. The mark in the
+    /// tool's own record tells them apart, never the words themselves
+    /// (pm-conversation-home FR-073).
+    meanwhile: HashSet<usize>,
+    /// Where the failures are that Codex tells of apart from its messages. The
+    /// chat shows them. To every other reader the turn still has no answer.
+    failures: HashSet<usize>,
+    /// Where the newest turn begins: behind the last thing that was given to
+    /// the PM. That is the words of a person, of gwt or of the tool, also those
+    /// that no reader is shown.
+    turn: usize,
 }
 
 /// Shown with a conversation that has a record gwt could not read, so that
@@ -357,21 +379,32 @@ const SKIPPED_RECORDS_DETAIL: &str =
     "Some conversation records are too large or damaged, so they are not shown.";
 
 impl CachedConversation {
-    fn page(&self, limit: usize, before: Option<&str>) -> HomeConversationPage {
+    /// `chat`: only what the chat of a PM shows.
+    fn page(&self, limit: usize, before: Option<&str>, chat: bool) -> HomeConversationPage {
         if !self.identity_seen {
             return unavailable_page(
                 self.key
                     .unavailable("Conversation identity has not been verified."),
             );
         }
-        let messages = &self.snapshot.messages;
-        let latest = page_start(messages, limit);
-        let end = before.and_then(|id| self.message_indices.get(id).copied());
+        let all = &self.snapshot.messages;
+        let messages: Vec<_> = all
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| {
+                let heard = &self.heard;
+                !(if chat { &heard.meanwhile } else { &heard.failures }).contains(at)
+            })
+            .map(|(_, message)| message)
+            .collect();
+        let copied = |part: &[&PmConversationMessage]| part.iter().copied().cloned().collect();
+        let latest = page_start(&messages, limit);
+        let end = before.and_then(|id| messages.iter().position(|message| message.id == id));
         let start = end.map_or(latest, |end| page_start(&messages[..end], limit));
         let mut snapshot = PmConversationSnapshot {
             conversation_id: self.snapshot.conversation_id.clone(),
             availability: PmConversationAvailability::Ready,
-            messages: messages[latest..].to_vec(),
+            messages: copied(&messages[latest..]),
             detail: None,
         };
         if latest > 0 {
@@ -382,20 +415,23 @@ impl CachedConversation {
         }
         HomeConversationPage {
             latest: snapshot,
+            // A reader with work hears of no words said meanwhile and of no
+            // failure, so every place here is also a place among `all`.
             work: self.work.as_ref().map_or_else(Vec::new, |work| {
+                debug_assert_eq!(messages.len(), all.len());
                 work.entries(
-                    messages,
+                    all,
                     &[start..end.unwrap_or(start), latest..messages.len()],
                 )
             }),
             asking: self.work.as_ref().and_then(|work| work.asking().cloned()),
-            older_messages: end.map_or_else(Vec::new, |end| messages[start..end].to_vec()),
+            older_messages: end.map_or_else(Vec::new, |end| copied(&messages[start..end])),
             has_older: start > 0,
         }
     }
 }
 
-fn page_start(messages: &[PmConversationMessage], limit: usize) -> usize {
+fn page_start(messages: &[&PmConversationMessage], limit: usize) -> usize {
     let mut bytes = 0;
     let selected = messages
         .iter()
@@ -419,6 +455,17 @@ fn unavailable_page(latest: PmConversationSnapshot) -> HomeConversationPage {
         work: Vec::new(),
         asking: None,
     }
+}
+
+/// The person reads what they wrote, not how the tool wrapped it. Every other
+/// reader compares it with what a hook was given.
+fn as_the_person_wrote(mut page: HomeConversationPage) -> HomeConversationPage {
+    for message in page.messages_mut() {
+        if message.role == PmConversationRole::User {
+            message.text = as_written(std::mem::take(&mut message.text));
+        }
+    }
+    page
 }
 
 impl PmConversationReader {
@@ -452,6 +499,19 @@ impl PmConversationReader {
             })
     }
 
+    /// Whether the last turn of this session was broken off by a person, as far
+    /// as its record was read. No hook tells it.
+    pub fn was_broken_off(&mut self, session: &Session) -> bool {
+        let Some(cached) = &mut self.cached else {
+            return false;
+        };
+        if cached.broken_off.is_none() {
+            let broken_off = broken_off::in_record(&cached.path, &session.agent_id);
+            cached.broken_off = Some(broken_off);
+        }
+        cached.broken_off == Some(true)
+    }
+
     /// Call from a worker. Unchanged stores need only metadata; ordinary
     /// append reads begin at the last complete JSONL record, not at byte zero.
     pub fn read_for_session(&mut self, session: &Session) -> PmConversationSnapshot {
@@ -463,7 +523,55 @@ impl PmConversationReader {
         session: &Session,
         before: Option<&str>,
     ) -> HomeConversationPage {
-        self.read_page(session, 50, before)
+        as_the_person_wrote(self.read_page(session, 50, before))
+    }
+
+    /// What ended the newest turn of a PM: its last words after what was given
+    /// to it last. None when it said nothing, or only something on the way
+    /// (FR-073). The same marks tell that as in the chat.
+    pub(crate) fn read_answer_of_the_turn(&mut self, session: &Session) -> Option<String> {
+        self.read_page(session, 1, None);
+        let cached = self.cached.as_ref().filter(|cached| cached.identity_seen)?;
+        // A reader with work hears of no marks and of no turn.
+        debug_assert!(cached.work.is_none());
+        let heard = &cached.heard;
+        let messages = cached.snapshot.messages.iter().enumerate();
+        (messages.skip(heard.turn).rev())
+            .find(|(at, message)| {
+                message.role == PmConversationRole::Assistant
+                    && !heard.meanwhile.contains(at)
+                    && !heard.failures.contains(at)
+            })
+            .map(|(_, message)| message.text.clone())
+    }
+
+    /// What the chat of a PM shows: no words it says while it works (FR-073).
+    /// Every reader that looks for what happened takes [`Self::read_for_session`].
+    pub fn read_chat(&mut self, session: &Session) -> PmConversationSnapshot {
+        self.chat_page(session, MAX_MESSAGES, None).latest
+    }
+
+    /// The same for a page of Home, which a phone gets too.
+    pub fn read_chat_page(
+        &mut self,
+        session: &Session,
+        before: Option<&str>,
+    ) -> HomeConversationPage {
+        as_the_person_wrote(self.chat_page(session, 50, before))
+    }
+
+    fn chat_page(
+        &mut self,
+        session: &Session,
+        limit: usize,
+        before: Option<&str>,
+    ) -> HomeConversationPage {
+        let read = self.read_page(session, 1, None);
+        // A read that failed leaves nothing behind.
+        match &self.cached {
+            Some(cached) => cached.page(limit, before, true),
+            None => read,
+        }
     }
 
     fn read_page(
@@ -538,7 +646,7 @@ impl PmConversationReader {
         };
         if let Some(cached) = &self.cached {
             if cached.key == key && cached.path == path && cached.stamp == stamp {
-                return cached.page(limit, before);
+                return cached.page(limit, before, false);
             }
             // A shorter file, replacement, or same-length rewrite is a new
             // source generation. Only growth of the same file is an append.
@@ -560,9 +668,10 @@ impl PmConversationReader {
             path,
             stamp: stamp.clone(),
             offset: 0,
-            message_indices: HashMap::new(),
+            heard: Heard::default(),
             identity_seen: false,
             skipped_records: false,
+            broken_off: None,
             work: (self.with_work
                 && matches!(
                     key.agent,
@@ -579,7 +688,7 @@ impl PmConversationReader {
                     &cached.key,
                     &mut cached.snapshot,
                     &mut cached.identity_seen,
-                    &mut cached.message_indices,
+                    &mut cached.heard,
                     &mut cached.skipped_records,
                     cached.work.as_mut().map(|work| (work, cached.offset)),
                 )
@@ -587,12 +696,13 @@ impl PmConversationReader {
         match parsed {
             Ok(bytes) => {
                 cached.offset += bytes;
+                cached.broken_off = None;
                 cached.stamp = stamp;
                 #[cfg(test)]
                 {
                     self.processed_bytes += bytes;
                 }
-                cached.page(limit, before)
+                cached.page(limit, before, false)
             }
             Err(detail) => {
                 self.cached = None;
@@ -614,7 +724,13 @@ pub(crate) fn read_whole_for_session(session: &Session) -> PmConversationSnapsho
     let mut snapshot = reader.read_for_session(session);
     if snapshot.availability == PmConversationAvailability::Ready {
         if let Some(cached) = reader.cached.take() {
-            snapshot.messages = cached.snapshot.messages;
+            // A failure that only the chat tells of is no turn of the record.
+            let failures = cached.heard.failures;
+            let messages = cached.snapshot.messages.into_iter().enumerate();
+            snapshot.messages = messages
+                .filter(|(at, _)| !failures.contains(at))
+                .map(|(_, message)| message)
+                .collect();
         }
     }
     snapshot
@@ -719,13 +835,13 @@ fn parse_reader(
         &key,
         &mut snapshot,
         &mut identity_seen,
-        &mut HashMap::new(),
+        &mut Heard::default(),
         &mut skipped_records,
         None,
     ) {
         Ok(_) if identity_seen => {
             snapshot.detail = skipped_records.then(|| SKIPPED_RECORDS_DETAIL.to_owned());
-            let start = page_start(&snapshot.messages, MAX_MESSAGES);
+            let start = page_start(&snapshot.messages.iter().collect::<Vec<_>>(), MAX_MESSAGES);
             snapshot.messages.drain(..start);
             snapshot
         }
@@ -739,7 +855,7 @@ fn scan_records(
     key: &ConversationKey,
     snapshot: &mut PmConversationSnapshot,
     identity_seen: &mut bool,
-    message_indices: &mut HashMap<String, usize>,
+    heard: &mut Heard,
     skipped_records: &mut bool,
     mut work: Option<(&mut session::WorkLog, u64)>,
 ) -> Result<u64, &'static str> {
@@ -775,6 +891,8 @@ fn scan_records(
             }
             complete_bytes += record_bytes;
             *skipped_records = true;
+            // It may have given something to the PM.
+            heard.turn = snapshot.messages.len();
             continue;
         }
         // Keep the byte position before a partial final record. A later append
@@ -788,6 +906,7 @@ fn scan_records(
         }
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&buffer) else {
             *skipped_records = true;
+            heard.turn = snapshot.messages.len();
             continue;
         };
         if let Some((work, start)) = work.as_mut() {
@@ -801,11 +920,11 @@ fn scan_records(
                 },
                 identity_seen,
                 &mut snapshot.messages,
-                message_indices,
+                &mut heard.indices,
             );
             continue;
         }
-        let message = match key.agent {
+        let (message, meanwhile) = match key.agent {
             AgentId::ClaudeCode => {
                 let message = claude::message(&value, &key.id, &key.cwd)?;
                 if matches!(value["type"].as_str(), Some("user" | "assistant"))
@@ -817,35 +936,141 @@ fn scan_records(
                 {
                     *identity_seen = true;
                 }
-                message
+                (message, claude::goes_on(&value))
             }
             AgentId::Codex => {
                 *identity_seen |= codex::validate_identity(&value, &key.id, &key.cwd)?;
-                codex::message(&value)?
+                (codex::message(&value)?, codex::goes_on(&value))
             }
             _ => {
                 *identity_seen |= value["conversation"] == key.id.as_str();
-                recorded::message(&value, &key.id)?
+                // The hooks keep only what ended a turn.
+                (recorded::message(&value, &key.id)?, false)
             }
         };
-        let Some(mut message) = message else {
+        let given = match key.agent {
+            AgentId::ClaudeCode => claude::is_input(&value),
+            AgentId::Codex => codex::is_input(&value),
+            _ => false,
+        };
+        // Words that a reader is shown get their place below.
+        if given && message.is_none() {
+            heard.turn = snapshot.messages.len();
+        }
+        let failure = match key.agent {
+            AgentId::Codex => codex::failure(&value),
+            _ => None,
+        };
+        let failed = failure.is_some();
+        let Some(mut message) = message.or(failure) else {
             continue;
         };
+        if failed || (key.agent == AgentId::ClaudeCode && claude::is_failure(&value)) {
+            message.text = masked_failure(&message.text);
+        }
         if message.role == PmConversationRole::User && internal_prompt(&message.text) {
+            heard.turn = snapshot.messages.len();
+            continue;
+        }
+        if message.role == PmConversationRole::Assistant
+            && message.text.trim() == REPORTS_ONLY_RESPONSE
+        {
             continue;
         }
         if message.role == PmConversationRole::User {
             let source_id = native_request_source_id(key.agent.command(), &key.id, &message.id);
             message.source_key = Some(gwt_core::pm_authorization::digest(source_id.as_bytes()));
         }
-        if let Some(&index) = message_indices.get(&message.id) {
+        let index = heard.indices.get(&message.id).copied();
+        let index = index.unwrap_or(snapshot.messages.len());
+        if meanwhile && message.role == PmConversationRole::Assistant {
+            heard.meanwhile.insert(index);
+        } else {
+            heard.meanwhile.remove(&index);
+        }
+        if failed {
+            heard.failures.insert(index);
+        }
+        if message.role == PmConversationRole::User {
+            heard.turn = heard.turn.max(index + 1);
+        }
+        if index < snapshot.messages.len() {
             snapshot.messages[index] = message;
         } else {
-            message_indices.insert(message.id.clone(), snapshot.messages.len());
+            heard.indices.insert(message.id.clone(), index);
             snapshot.messages.push(message);
         }
     }
     Ok(complete_bytes)
+}
+
+/// What a tool says of its own failure, without the credentials, mail addresses
+/// and folders of a person that an address or a reply in it can carry. The
+/// reason stays (pm-conversation-home FR-074).
+pub fn masked_failure(text: &str) -> String {
+    static ADDRESS_USER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let user = ADDRESS_USER.get_or_init(|| {
+        regex::Regex::new(r#"(://)[^\s/"'<>]+@"#).expect("the user of an address")
+    });
+    let text = user.replace_all(text, "${1}[REDACTED]@");
+    let text = failure_text::without_folders(&text);
+    failure_text::readable(&gwt_core::feedback::mask_shared_text(&text, Path::new("")))
+}
+
+/// A message without the marks that Claude Code puts round a pasted one, and
+/// without what gwt told the PM in the same turn.
+pub(crate) fn as_written(text: String) -> String {
+    let plain = crate::overall_pm::conversation::unwrapped(&text);
+    let plain = crate::pm_registry::without_pm_deliveries(&plain);
+    if plain == text {
+        return text;
+    }
+    plain.trim().to_owned()
+}
+
+/// What somebody wrote into a running turn.
+pub(crate) struct WrittenIntoATurn {
+    pub(crate) text: String,
+    pub(crate) written: gwt_core::timestamp::UtcTimestamp,
+    /// When the tool put it into the conversation, which a long tool call
+    /// delays.
+    pub(crate) taken_in: gwt_core::timestamp::UtcTimestamp,
+}
+
+/// Read one line of the record of Claude Code or Codex. Only Codex also records
+/// here the words that began the turn.
+pub(crate) fn written_into_a_turn(line: &str) -> Option<WrittenIntoATurn> {
+    use gwt_core::timestamp::UtcTimestamp;
+
+    if !line.contains("\"queued_command\"") && !line.contains("\"input_text\"") {
+        return None;
+    }
+    let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
+    // Codex does not always write an id, and nobody asks for it here.
+    if value["payload"].is_object() && value["payload"]["id"].as_str().is_none_or(str::is_empty) {
+        value["payload"]["id"] = "none".into();
+    }
+    let waited = &value["attachment"];
+    let text = if value["type"] == "attachment" {
+        (waited["type"] == "queued_command"
+            && waited["humanTurn"] == true
+            && waited["origin"]["kind"] == "human"
+            && value["isSidechain"] != true)
+            .then(|| waited["prompt"].as_str())??
+            .to_owned()
+    } else {
+        codex::message(&value)
+            .ok()?
+            .filter(|message| message.role == PmConversationRole::User)?
+            .text
+    };
+    let time = |value: &serde_json::Value| UtcTimestamp::parse_rfc3339(value["timestamp"].as_str()?);
+    let taken_in = time(&value).or_else(|| time(waited))?;
+    Some(WrittenIntoATurn {
+        text,
+        written: time(waited).unwrap_or(taken_in),
+        taken_in,
+    })
 }
 
 pub(crate) fn internal_prompt(text: &str) -> bool {
@@ -909,12 +1134,31 @@ pub(crate) fn internal_prompt(text: &str) -> bool {
 /// Nobody said it, so the PM owes no answer to it.
 const CLAUDE_GOES_ON: [&str; 1] = ["Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete."];
 
+/// What gwt wrote to the PM before a round was one read (pm-agent FR-230).
+/// Conversations that hold these words stay readable.
+mod former {
+    pub(super) const EXECUTION_WAKE_CLAUSE: &str =
+        "Keep the turn responsive: run gwtd reads directly only within the contract's 5-second outer \
+         deadline; start `daemon.subscribe` with `params.timeout_seconds:5` as a background task and \
+         do not wait for it.";
+    pub(super) const ACTIVITY_WAKE_SUFFIX: &str =
+        "). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).";
+    pub(super) const INSTRUCTIONS: [&str; 4] = [
+        "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).",
+        "[gwt] Scheduled supervision tick: reconcile now: read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).",
+        "[gwt] One supervision round; gwt saw no change since the last: read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close), then stop.",
+        "[gwt] Open Issues have not moved for a while: read a fresh `issue.monitor.status` snapshot, find why each one stands still, and take its next step or tell the user the reason and the next step. Do not repeat what you already reported.",
+    ];
+}
+
 fn single_internal_prompt(text: &str) -> bool {
     use crate::pm_registry::{
-        PM_AGAIN_WAKE_INSTRUCTION, PM_AGENT_IDLE_WAKE_PREFIX, PM_CYCLE_REPORTING_CLAUSE,
-        PM_DUE_WAKE_PREFIX, PM_DUE_WAKE_SUFFIX, PM_ESCALATION_PROMPT_PREFIX,
-        PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE,
-        PM_STEERING_WAKE_CLAUSE, PM_STILL_WAKE_INSTRUCTION,
+        PM_ACTIVITY_WAKE_PREFIX, PM_ACTIVITY_WAKE_SUFFIX, PM_AGAIN_WAKE_INSTRUCTION,
+        PM_AGENT_IDLE_WAKE_PREFIX, PM_AGENT_IDLE_WAKE_SUFFIX, PM_AGENT_LEFT_WAKE_SUFFIX,
+        PM_CYCLE_REPORTING_CLAUSE, PM_DUE_WAKE_PREFIX, PM_DUE_WAKE_SUFFIX,
+        PM_ESCALATION_PROMPT_PREFIX, PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_PERIODIC_WAKE_INSTRUCTION,
+        PM_REQUEST_TASK_WAKE_CLAUSE, PM_ROUND_REQUESTS_CLAUSE, PM_STEERING_WAKE_CLAUSE,
+        PM_STILL_WAKE_INSTRUCTION,
     };
     let text = text.trim();
     // Provider task completion is delivered as a user-role message, but is
@@ -939,11 +1183,17 @@ fn single_internal_prompt(text: &str) -> bool {
     {
         return true;
     }
-    let suffix = format!(
-        " {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} {PM_CYCLE_REPORTING_CLAUSE}"
-    );
-    const IDLE_SUFFIX: &str =
-        ". Reconcile pane.list and issue.monitor.status; steer the idle agents.";
+    let suffixes =
+        [PM_GWTD_EXECUTION_WAKE_CLAUSE, former::EXECUTION_WAKE_CLAUSE].map(|execution| {
+            format!(" {PM_STEERING_WAKE_CLAUSE} {execution} {PM_CYCLE_REPORTING_CLAUSE}")
+        });
+    let without_suffix = |text: &str| {
+        (suffixes.iter()).find_map(|suffix| text.strip_suffix(suffix.as_str()).map(str::len))
+    };
+    let idle_suffixes = [PM_AGENT_IDLE_WAKE_SUFFIX, PM_AGENT_LEFT_WAKE_SUFFIX];
+    let without_idle_suffix = |text: &str| {
+        (idle_suffixes.iter()).find_map(|suffix| text.strip_suffix(suffix).map(str::len))
+    };
     // Delivery appends these blockers after the canonical wake. Idle deliveries
     // may cut the tail at the PTY byte cap, so the whole decoration is optional.
     let text = text
@@ -955,7 +1205,7 @@ fn single_internal_prompt(text: &str) -> bool {
             )
         })
         .find(|(base, tail)| {
-            (base.ends_with(&suffix) || base.ends_with(IDLE_SUFFIX))
+            (without_suffix(base).is_some() || without_idle_suffix(base).is_some())
                 && !tail.contains(['\r', '\n'])
                 && tail
                     .split_once(')')
@@ -964,30 +1214,47 @@ fn single_internal_prompt(text: &str) -> bool {
         .map_or(text, |(base, _)| base);
     if text
         .strip_prefix(PM_AGENT_IDLE_WAKE_PREFIX)
-        .and_then(|labels| labels.strip_suffix(IDLE_SUFFIX))
+        .and_then(|labels| without_idle_suffix(labels).map(|end| &labels[..end]))
         .is_some_and(|labels| !labels.trim().is_empty() && !labels.contains(['\r', '\n']))
     {
         return true;
     }
-    if let Some(body) = text.strip_suffix(&suffix) {
-        let task_suffix = format!(" {PM_REQUEST_TASK_WAKE_CLAUSE}");
-        let body = body.strip_suffix(&task_suffix).unwrap_or(body);
-        // Keep the exact historical form readable without broadening human matching.
-        if body == PM_PERIODIC_WAKE_INSTRUCTION || body == PM_AGAIN_WAKE_INSTRUCTION || body == PM_STILL_WAKE_INSTRUCTION || body == "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close)." { return true; }
+    if let Some(body) = without_suffix(text).map(|end| &text[..end]) {
+        let body = [PM_ROUND_REQUESTS_CLAUSE, PM_REQUEST_TASK_WAKE_CLAUSE]
+            .iter()
+            .find_map(|clause| body.strip_suffix(clause)?.strip_suffix(' '))
+            .unwrap_or(body);
+        // Keep the exact former texts readable without broadening human matching.
+        if [
+            PM_PERIODIC_WAKE_INSTRUCTION,
+            PM_AGAIN_WAKE_INSTRUCTION,
+            PM_STILL_WAKE_INSTRUCTION,
+        ]
+        .contains(&body)
+            || former::INSTRUCTIONS.contains(&body)
+        {
+            return true;
+        }
+        let named = |names: &str| !names.is_empty() && !names.contains(['\r', '\n']);
         if let Some(names) = body
             .strip_prefix(PM_DUE_WAKE_PREFIX)
             .and_then(|body| body.strip_suffix(PM_DUE_WAKE_SUFFIX))
         {
-            return !names.is_empty() && !names.contains(['\r', '\n']);
+            return named(names);
         }
-        if let Some(reasons) = body.strip_prefix("[gwt] Monitor activity while the PM was idle (")
-            .and_then(|body| body.strip_suffix("). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).")) {
-            return !reasons.is_empty() && !reasons.contains(['\r', '\n']);
+        if let Some(reasons) = body.strip_prefix(PM_ACTIVITY_WAKE_PREFIX).and_then(|body| {
+            [PM_ACTIVITY_WAKE_SUFFIX, former::ACTIVITY_WAKE_SUFFIX]
+                .iter()
+                .find_map(|suffix| body.strip_suffix(suffix))
+        }) {
+            return named(reasons);
         }
     }
     false
 }
 
+#[cfg(test)]
+mod chat_tests;
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]

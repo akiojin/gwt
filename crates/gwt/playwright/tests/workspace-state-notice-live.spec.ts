@@ -96,7 +96,8 @@ test.describe("Workspace state diagnostics", () => {
       });
       expect(burst).toMatchObject({ deferred: true, renders: 1, safeText: true,
         unrelatedPreserved: true, focusPreserved: true, hoverPreserved: true });
-      expect(burst.text).toBe("/fixture/current.json: Error <50>Retry");
+      expect(burst.text).toContain("gwt could not read its record of this project");
+      expect(burst.text).toContain("Error <50>/fixture/current.json");
       await testInfo.attach("notice-frame-burst", { body: JSON.stringify(burst), contentType: "application/json" });
       const banner = page.locator('.workspace-state-notice[role="alert"]');
       await banner.getByRole("button", { name: "Try again", exact: true }).click();

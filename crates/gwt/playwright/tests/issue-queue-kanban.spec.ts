@@ -130,6 +130,26 @@ test.describe("Tasks touch navigation", () => {
   });
 });
 
+test("Issue #9167 shows the current wait even with an earlier failure in the inbox", async ({ page }) => {
+  const reason = "Usage limit reached. Work resumes at 08:17 UTC.";
+  await page.evaluate(reason => {
+    const fixture = window as any;
+    fixture.__queueActivity([]);
+    fixture.__queueSetEntries([{ number: 9167, title: "Retry the task", state: "open", labels: [], related_work_refs: [] }]);
+    fixture.__queueInbox([{ issue: { number: 9167 }, state: "agent_failed", error_message: "Old failure" }]);
+    fixture.__queueEvent({ kind: "task_standings", revision: 100, full: true, removed: [], tasks: {
+      9167: { state: "stuck", pause: "waits", reason, next: "gwt" },
+    } });
+  }, reason);
+  await expect(stateOf(page, 9167)).toHaveText("Stuck");
+  await expect(reasonOf(page, 9167)).toHaveText(reason);
+  await expect(row(page, 9167)).not.toContainText(/Old failure|return the issue to the queue/);
+  await page.evaluate(async () => {
+    await Promise.all(document.getAnimations().filter(animation =>
+      animation.effect?.getTiming().iterations !== Infinity).map(animation => animation.finished.catch(() => {})));
+  });
+});
+
 test("Issue #6994 merged work awaits measurement as Stuck with an explicit requeue action", async ({ page }) => {
   const reason = "Waiting for one day of production observations: AC-4";
   await page.evaluate(reason => {
@@ -138,7 +158,7 @@ test("Issue #6994 merged work awaits measurement as Stuck with an explicit reque
     fixture.__queueSetEntries([{ number: 6994, title: "Merged work awaiting production observations",
       state: "open", labels: [], related_work_refs: [] }]);
     fixture.__queueConfirm([6994]);
-    fixture.__queueInbox([{ issue: { number: 6994 }, state: "awaiting_measurement", exclusion_reason: reason }]);
+    fixture.__queueInbox([{ issue: { number: 6994 }, state: "awaiting_measurement", exclusion_reason: reason, stuck: { kind: "information", reason } }]);
   }, reason);
   const waiting = inGroup(page, "stopped", 6994);
   await expect(waiting).toBeVisible();
@@ -164,7 +184,7 @@ test("Issue #7536 merged work awaits external verification without taking attent
     fixture.__queueConfirm([7536], { state: "idle", active_count: 0, max_active_agents: 2,
       autonomous_issues: [{ issue_number: 7536, phase: "implementing", needs_human: false,
         review_dispatch_hold: { reason: "Old dispatch hold" }, steering: { reason: "Old steering request" } }] });
-    fixture.__queueInbox([{ issue: { number: 7536 }, state: "awaiting_verification", exclusion_reason: reason }]);
+    fixture.__queueInbox([{ issue: { number: 7536 }, state: "awaiting_verification", exclusion_reason: reason, stuck: { kind: "environment", reason } }]);
   }, reason);
   const waiting = inGroup(page, "stopped", 7536);
   await expect(waiting).toBeVisible();
@@ -513,8 +533,9 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
     await page.evaluate(title => (window as any).__queueTitle(1, title), title);
     const cardTitle = row(page, 1).locator(".knowledge-row-title");
     await expect(cardTitle).toHaveText(title);
-    const cardMetrics = await titleMetrics(cardTitle);
-    expect(cardMetrics.height, "a long title is cut on its one line").toBeLessThanOrEqual(cardMetrics.lineHeight * 2 + 1);
+    // The line with the number, the title and the marks, as it is seen.
+    const cardMetrics = await titleMetrics(row(page, 1).locator(".task-row__title"));
+    expect(cardMetrics.height, "a long title is cut on its second line").toBeLessThanOrEqual(cardMetrics.lineHeight * 2 + 1);
     await openTaskIssue(page.locator(".surface-knowledge"), 1);
     await expect(root).toHaveAttribute("data-preview-hidden", "false");
     await expect(detail).toBeVisible();
@@ -1338,7 +1359,9 @@ test("T-7b.2b.2: Issue catalog bursts render once without delaying local selecti
       }));
       const before = observer.takeRecords().length;
       for (const run of [...frames.values()]) run(performance.now());
-      return { before, after: observer.takeRecords().length, text: state.textContent };
+      // The words alone: the mark beside them comes and goes in the same drawing.
+      const after = observer.takeRecords().filter(record => record.type === "characterData").length;
+      return { before, after, text: state.textContent };
     } finally {
       observer.disconnect();
       window.requestAnimationFrame = originalRaf;

@@ -3,6 +3,7 @@ import { focusElement } from "../hosts/focus.js";
 import { scrollToNearest } from "../hosts/scroll.js";
 import { IndexSettings } from "./IndexSettings.jsx";
 import { withoutMarks } from "./plain-text.js";
+import { PixelIcon } from "../components/Pixel.jsx";
 import { say, said } from "../../../web/say.js";
 
 // The search window of one project (specs/gui/search-window.md). The host
@@ -24,15 +25,7 @@ const KIND = {
 const names = items => items.length < 2 ? items.join("")
   : say`${items.slice(0, -1).reduce((list, item) => say`${list}, ${item}`)} and ${items.at(-1)}`;
 
-function Icon({ name }) {
-  const paths = {
-    search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>,
-    clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
-    open: <path d="m9 6 6 6-6 6" />,
-  };
-  return <svg className="index-search-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none"
-    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
-}
+const Icon = ({ name }) => <PixelIcon name={name === "open" ? "right" : name} className="index-search-icon" />;
 
 // Splits text at the searched words, so the words can be marked. Words are
 // data, not a pattern.

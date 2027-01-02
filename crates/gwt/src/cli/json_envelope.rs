@@ -341,6 +341,9 @@ pub(super) fn dispatch_input<E: CliEnv>(
             if let Err(err) = write_dispatch_response(env, &mut captured, &payload) {
                 return report_undelivered_response(env, prog, &operation, &err);
             }
+            if code == 0 && operation == "pm.round" {
+                super::pm::round::delivered(env.repo_path());
+            }
             match (code, declared_block) {
                 (0, Some(block)) => super::board::auto_file_declared_block(env, &block),
                 (0, None) => {}
@@ -439,6 +442,10 @@ fn note_soft_failure<E: CliEnv>(env: &E, input: &str, operation: &str, payload: 
 /// Keep operation-specific codes and refusal/recovery metadata additive.
 fn attach_error_metadata(payload: &mut Value, error: Option<&gwt_github::SpecOpsError>) {
     use gwt_github::{ApiError, SpecOpsError};
+    let error = match error {
+        Some(SpecOpsError::StagedCleanupIncomplete { cause, .. }) => Some(cause.as_ref()),
+        _ => error,
+    };
     let (category, code) = match error {
         Some(SpecOpsError::LocalIo(error)) => match error.kind() {
             std::io::ErrorKind::NotFound => ("not_found", "NOT_FOUND_LOCAL_RESOURCE"),
@@ -1860,6 +1867,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 head: optional_string(params, "head")?,
             })
         }
+        "pr.review_target.record" => {
+            reject_unknown_params(params, &["number"], "pr.review_target.record")?;
+            CliCommand::Pr(PrCommand::ReviewTargetRecord {
+                number: required_u64(params, "number")?,
+            })
+        }
         "pr.list" => CliCommand::Pr(PrCommand::List {
             stale_after_hours: optional_u64(params, "stale_after_hours")?
                 .map(|hours| i64::try_from(hours).unwrap_or(i64::MAX)),
@@ -2457,7 +2470,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             }
         }
         "execution.complete" => {
-            CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Complete)
+            CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Complete {
+                pr: optional_u64(params, "pr")?,
+            })
         }
         "execution.blocked" => {
             stuck_kind_param(params)?;
@@ -3095,6 +3110,24 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     every_project: optional_bool(params, "every_project")?.unwrap_or(false),
                 },
             )))
+        }
+        "pm.turn.record" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            CliCommand::Pm(crate::cli::pm::PmCommand::TurnRecord {
+                record: Box::new(super::pm::turn::parse(params)?),
+            })
+        }
+        "pm.round" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            CliCommand::Pm(crate::cli::pm::PmCommand::Round {
+                round: super::pm::round::parse(params)?,
+            })
+        }
+        "pm.planning_task.create" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            CliCommand::Pm(crate::cli::pm::PmCommand::PlanningTaskCreate {
+                task: Box::new(super::pm::planning_task::parse(params)?),
+            })
         }
         "pm.theme.record" => {
             reject_unknown_params(
@@ -5179,6 +5212,14 @@ mod tests {
                 "CONFLICT_CONCURRENT_WRITE",
             ),
             (
+                SpecOpsError::StagedCleanupIncomplete {
+                    cause: Box::new(SpecOpsError::ConcurrentWrite),
+                    details: "Kept comment:7 because its body changed".into(),
+                },
+                "conflict",
+                "CONFLICT_CONCURRENT_WRITE",
+            ),
+            (
                 SpecOpsError::Api(ApiError::PermissionDenied {
                     message: "policy".into(),
                 }),
@@ -5223,6 +5264,8 @@ mod tests {
     fn issue_7521_stale_queue_order_is_a_conflict_through_the_handler() {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let repo = temp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let path = crate::scheduler_prefs_path_for_repo_path(&repo);
@@ -11375,7 +11418,9 @@ mod tests {
         ));
         assert!(matches!(
             ok("execution.complete", json!({})),
-            CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Complete)
+            CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Complete {
+                pr: None
+            })
         ));
         assert!(matches!(
             ok(
@@ -11910,6 +11955,19 @@ mod tests {
             ),
             CliParseError::InvalidJson(_)
         ));
+    }
+
+    #[test]
+    fn pr_review_target_record_takes_only_a_number() {
+        assert!(matches!(
+            ok("pr.review_target.record", json!({"number": 9})),
+            CliCommand::Pr(PrCommand::ReviewTargetRecord { number: 9 })
+        ));
+        err("pr.review_target.record", json!({}));
+        err(
+            "pr.review_target.record",
+            json!({"number": 9, "issue": 42}),
+        );
     }
 
     #[test]
@@ -12726,6 +12784,18 @@ mod tests {
             ),
             CliCommand::Discuss(_)
         ));
+    }
+
+    #[test]
+    fn execution_complete_pr_selector_is_optional_and_typed() {
+        use crate::cli::execution_state::ExecutionCommand;
+        assert!(matches!(
+            ok("execution.complete", json!({"pr":9001})),
+            CliCommand::Execution(ExecutionCommand::Complete { pr: Some(9001) })
+        ));
+        for params in [json!({"pr":"invalid"}), json!({"spec":5842,"pr":9001})] {
+            assert!(parse(&envelope("execution.complete", params)).is_err());
+        }
     }
 
     #[test]

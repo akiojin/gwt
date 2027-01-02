@@ -57,7 +57,21 @@ const same = (a, b) => Boolean(a && b) && a.cols === b.cols && a.rows === b.rows
 const isBlank = bytes =>
   bytes.length < 256 && !new TextDecoder().decode(bytes).replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|[ -/]*[0-~])/g, "").trim();
 const titleOf = pane => pane.purpose_title || pane.dynamic_title || pane.agent_name || pane.title;
-/// A window whose program ended still has its last screen.
+/// What an earlier gwt calls the window of a PM.
+const PM_BRANCH = "pm/resident";
+/// A list on a phone breaks a long name over many lines, so it is cut to one.
+/// A letter of Japanese is as wide as two of these.
+const NAME_WIDTH = 34;
+function shortly(name) {
+  let width = 0, short = "";
+  for (const letter of name) {
+    width += letter.codePointAt(0) > 0x2E7F ? 2 : 1;
+    if (width > NAME_WIDTH) return `${short.trimEnd()}…`;
+    short += letter;
+  }
+  return name;
+}
+/// Of these the program does not run.
 const ENDED = ["stopped", "error", "interrupted"];
 /// Of these nobody reads what is typed. An interrupted one can go on.
 const GONE = ["stopped", "error"];
@@ -127,8 +141,12 @@ export class TerminalScreen {
     this.line.onfocus = () => this.shown && !this.justCame() && this.keep();
     this.line.oninput = () => {
       this.keep();
+      if (!this.shown) return;
       this.kept.lines.set(this.shown, this.line.value);
+      if (this.pane()) this.kept.names.set(this.shown, this.nameOf(this.pane()));
       this.problem.hidden = true;
+      // Nothing is left to say to one that ended.
+      if (!this.line.value && ENDED.includes(this.pane()?.status)) this.project(this.tab);
     };
     const send = element("button", { className: "primary", type: "submit" }, say`Send`);
     const form = element("form", { className: "typing" }, this.line, send);
@@ -153,7 +171,8 @@ export class TerminalScreen {
     });
     root.replaceChildren(
       this.view,
-      element("footer", { className: "session-foot", hidden: atDesk }, element("div", { className: "keys" }, ...keys), this.problem, form),
+      ...(atDesk ? [this.problem] : []),
+      element("footer", { className: "session-foot", hidden: atDesk }, element("div", { className: "keys" }, ...keys), ...(atDesk ? [] : [this.problem]), form),
     );
     this.latest = element("button", { type: "button", className: "latest", hidden: true }, "↓ Latest");
     this.latest.onclick = () => {
@@ -175,7 +194,7 @@ export class TerminalScreen {
     // What was shown may be old: the first screen of a connection never waits.
     this.anew = true;
     // The computer may have taken a terminal back meanwhile. Its sizes tell.
-    for (const pane of this.content.values()) pane.sized = false;
+    for (const pane of this.content.values()) pane.sized = pane.came = false;
   }
 
   /// Drop the output of every terminal that the computer did not send again.
@@ -206,6 +225,10 @@ export class TerminalScreen {
       this.held.push({ id: this.shown, data, line });
       return true;
     }
+    if (this.isStrange && !line && this.shown && !this.away) {
+      this.say(say`${this.pane() ? this.nameOf(this.pane()) : say`Another terminal`} is shown now. Press it first, then your keys go there.`);
+      return false;
+    }
     if (!this.takesKeys()) {
       if (!this.shown || !this.justCame()) this.refused?.();
       return false;
@@ -216,15 +239,22 @@ export class TerminalScreen {
     return true;
   }
 
-  tellEnded() {
-    this.problem.textContent = say`This program has ended, so your text stays here. You can start it in gwt on ${THERE}.`;
+  say(words) {
+    this.problem.textContent = words;
     this.problem.hidden = false;
+  }
+
+  tellEnded() {
+    this.say(say`This program has ended, so your text stays here. You can start it in gwt on ${THERE}.`);
   }
 
   /// The computer is there, or it is not. Then a line that was held goes back
   /// to its field, as one for a program that ended, and single keys are gone.
   known(isThere) {
-    const isGone = ({ id }) => GONE.includes(this.panes.find(pane => pane.id === id)?.status);
+    const isGone = ({ id }) => {
+      const pane = this.panes.find(pane => pane.id === id);
+      return !pane || GONE.includes(pane.status);
+    };
     const held = this.held.splice(0);
     const back = held.filter(one => !isThere || isGone(one));
     for (const { id, data } of held.filter(one => !back.includes(one))) this.connection.input(id, data);
@@ -345,6 +375,7 @@ export class TerminalScreen {
     } else if (event.kind === "terminal_snapshot") {
       pane.parts = [pane.grid, fromBase64(event.data_base64)];
       pane.seen = !isBlank(pane.parts[1]);
+      pane.came = true;
       pane.size = 0;
       if (event.id === this.shown) this.drawSoon();
       else if (this.shown && !this.picked && this.isEmpty(this.shown)) this.look();
@@ -406,37 +437,70 @@ export class TerminalScreen {
     this.project(this.tab);
   }
 
+  /// The terminals that run now, the PM's first. One that ended is of no use to
+  /// anybody, except for what the person wrote for it and did not send.
   project(tab) {
     if (!tab) return;
     this.tab = tab;
     const pm = this.pmOf?.() ?? { now: null, earlier: [] };
-    const isEnded = ({ status }) => ENDED.includes(status);
-    // The screens of earlier PMs that ended are of no use to anybody, but none
-    // goes away under the person's eyes or with what they wrote for it.
-    const isKept = ({ id }) => id === this.shown || Boolean(this.kept.lines.get(id));
-    this.panes = tab.workspace.windows.filter(pane => TERMINALS.includes(pane.preset) && (!isEnded(pane) || !pm.earlier.includes(pane.id) || isKept(pane)));
+    const all = tab.workspace.windows.filter(({ preset }) => TERMINALS.includes(preset));
+    const live = all.filter(({ status }) => !ENDED.includes(status));
+    // The one before goes once the PM's new terminal is in the list.
+    const isReplaced = live.some(({ id }) => id === pm.now);
+    const running = live.filter(({ id }) => !(isReplaced && pm.earlier.includes(id)));
+    const isRunning = id => running.some(pane => pane.id === id);
+    const isFirst = pane => pane.id === pm.now;
+    const left = [...new Set([...this.kept.lines.keys(), ...this.held.map(({ id }) => id)])]
+      .filter(id => !isRunning(id) && this.hasWords(id))
+      .map(id => all.find(pane => pane.id === id) ?? { preset: "agent", title: this.kept.names.get(id) ?? say`A terminal`, ...this.panes.find(pane => pane.id === id), id, status: "stopped" });
+    const was = this.pane() && { id: this.shown, name: this.nameOf(this.pane()), wasPm: this.shown === this.wasPm };
+    this.panes = [...running.filter(isFirst), ...running.filter(pane => !isFirst(pane)), ...left];
     const known = new Set(this.panes.map(pane => pane.id));
     for (const id of this.content.keys()) {
       if (known.has(id)) continue;
       this.content.delete(id);
       this.kept.lines.delete(id);
     }
-    const option = pane => new Option(this.nameOf(pane), pane.id, false, pane.id === this.shown);
-    const [now, before] = [this.panes.filter(pane => !isEnded(pane)), this.panes.filter(isEnded)];
-    const isFirst = pane => pane.id === pm.now;
-    this.choose.replaceChildren(
-      ...[...now.filter(isFirst), ...now.filter(pane => !isFirst(pane))].map(option),
-      ...(before.length ? [this.element("optgroup", { label: say`Not running` }, ...before.map(option))] : []),
-    );
-    this.choose.hidden = this.panes.length < 2;
-    if (known.has(this.shown)) return;
+    this.choose.replaceChildren(...this.panes.map(pane =>
+      new Option(isRunning(pane.id) ? this.nameOf(pane) : say`${this.nameOf(pane)} (ended)`, pane.id, false, pane.id === this.shown)));
+    // With nothing shown a browser would choose the first by itself.
+    this.choose.value = this.shown ?? "";
+    this.choose.hidden = this.panes.length < 2 && !this.waitsForPm;
+    // The project may tell that the PM is gone before the list of windows does.
+    this.wasPm = pm.now ?? this.wasPm;
+    // Whoever did not choose one here sees the PM's, once it is known.
+    if (isRunning(this.wanted)) return this.pick(this.wanted);
+    if (isRunning(pm.now)) this.waitsForPm = false;
+    else if (this.waitsForPm) return;
+    const isTheirs = this.picked || this.shown === pm.now || !isRunning(pm.now) || this.hasWords(this.shown);
+    if (known.has(this.shown) && isTheirs) return;
     // Nobody chose the one that takes the place of a closed one.
     if (this.shown || !known.has(this.kept.terminal)) this.leave();
     if (this.shown) this.cameAt = performance.now();
-    const latest = [...this.panes].sort((a, b) => b.z_index - a.z_index)[0];
-    this.picked = known.has(this.kept.terminal) && this.kept.picked === this.kept.terminal;
-    this.show(known.has(this.kept.terminal) ? this.kept.terminal : (latest?.id ?? null));
-    if (!latest) this.note(say`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
+    // Nothing that is meant for the PM may go to an agent: until the PM is there
+    // again, only the person chooses another one.
+    const isLost = Boolean(was) && !known.has(was.id) && (was.wasPm || was.name === "PM") && !isRunning(pm.now);
+    if (isLost) {
+      this.waitsForPm = true;
+      this.picked = false;
+      this.show(null);
+      this.choose.hidden = !this.panes.length;
+      return this.note(say`The PM's terminal has ended. It is shown here again once the PM runs.`);
+    }
+    const latest = [...running].sort((a, b) => b.z_index - a.z_index)[0];
+    const chosen = known.has(this.kept.terminal) && this.kept.picked === this.kept.terminal;
+    const before = known.has(this.kept.terminal) ? this.kept.terminal : null;
+    this.picked = chosen;
+    this.show(chosen ? before : isRunning(pm.now) ? pm.now : before ?? latest?.id ?? null);
+    // Keys that were meant for the one before do not reach this one.
+    this.isStrange = Boolean(was) && !known.has(was.id);
+    if (!this.shown) this.note(say`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
+    if (was && !known.has(was.id) && was.name !== "PM" && !was.wasPm) this.say([say`${was.name} has ended.`, this.shown && this.shown === pm.now && say`This is the PM's terminal.`].filter(Boolean).join(" "));
+  }
+
+  /// Whether something the person wrote for it did not go.
+  hasWords(id) {
+    return Boolean(this.kept.lines.get(id)) || this.held.some(one => one.id === id && one.line);
   }
 
   /// The window that is shown, as the computer told of it last.
@@ -444,14 +508,30 @@ export class TerminalScreen {
     return this.panes.find(({ id }) => id === this.shown);
   }
 
+  /// Whether the computer still sends the screen of this one.
+  isAwaited(id) {
+    return this.panes.some(pane => pane.id === id && !ENDED.includes(pane.status));
+  }
+
   nameOf(pane) {
-    return pane.id === this.pmOf?.().now ? "PM" : titleOf(pane);
+    const title = titleOf(pane) ?? "";
+    if (pane.id === this.pmOf?.().now || title === PM_BRANCH) return "PM";
+    const number = pane.linked_issue_number;
+    return shortly(number ? `#${number} ${title.replace(new RegExp(`^#${number}\\b[:\\s]*`), "")}` : title);
   }
 
   /// The person's own choice. It stays, also while it has nothing to show.
+  /// Answers whether that terminal is there.
   pick(id) {
+    if (this.tab && !this.panes.some(pane => pane.id === id)) {
+      this.wanted = id;
+      this.say(say`That terminal does not run now. It opens here if it starts again.`);
+      return false;
+    }
+    this.waitsForPm = false;
     this.show(id);
     this.keep();
+    return true;
   }
 
   justCame() {
@@ -461,6 +541,8 @@ export class TerminalScreen {
   /// The person writes here or chose it: nothing takes its place by itself.
   keep() {
     this.picked = true;
+    this.isStrange = false;
+    this.wanted = null;
     this.kept.picked = this.shown;
   }
 
@@ -477,7 +559,13 @@ export class TerminalScreen {
     this.looking = setTimeout(() => {
       this.looking = null;
       if (!this.shown || !this.isEmpty(this.shown)) return;
-      const other = !this.picked && [...this.panes].sort((a, b) => b.z_index - a.z_index).find(({ id }) => !this.isEmpty(id));
+      // On a slow network its screen may still be on the way.
+      if (!this.paneOf(this.shown).came && (this.waited += 1) < 10) {
+        this.note(say`Loading this terminal…`);
+        return this.look();
+      }
+      const isPm = this.shown === this.pmOf?.().now;
+      const other = !this.picked && !isPm && [...this.panes].sort((a, b) => b.z_index - a.z_index).find(({ id }) => !this.isEmpty(id));
       if (other) {
         this.cameAt = performance.now();
         return this.show(other.id);
@@ -502,9 +590,11 @@ export class TerminalScreen {
     }
     clearTimeout(this.looking);
     this.looking = null;
+    this.waited = 0;
     this.shown = id;
     if (id) this.kept.terminal = id;
     this.choose.value = id ?? "";
+    this.onShow?.();
     const words = this.kept.lines.get(id) ?? "";
     if (words !== this.line.value || !id) {
       endConversion(this.line);

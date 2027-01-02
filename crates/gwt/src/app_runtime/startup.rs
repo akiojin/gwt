@@ -653,6 +653,13 @@ fn startup_auto_resume_window_was_open(session: &gwt_agent::Session) -> bool {
     session.status != gwt_agent::AgentStatus::Stopped && !session.ended_mid_turn()
 }
 
+/// Whether Issues holds a seat for the restore of this Session.
+fn holds_issue_seat(session: &gwt_agent::Session) -> bool {
+    session.linked_issue_number.is_some()
+        && session.launch_route == gwt_agent::LaunchRoute::Autonomous
+        && !session.review_dispatch
+}
+
 /// A durable status is not process evidence. Even Waiting/Unknown holders
 /// must reach the exact stage, which protects live runtimes and in-flight
 /// launches. Missing or unreadable records still fail closed.
@@ -1064,10 +1071,19 @@ impl AppRuntime {
                 .iter()
                 .any(|planned| same_worktree_path(planned, &session.worktree_path));
             let placeholder_tab = self.paused_placeholder_tab_for_session(&session.id);
+            let worktree_exists = session.worktree_path.is_dir();
+            let window_was_open = startup_auto_resume_window_was_open(&session);
+            let fresh = startup_auto_resume_is_fresh(&session, now);
             // Issue #4038 (AC-4): sessions of a project that was open when the
             // update apply began resume regardless of age — the gap was the
             // update, not the operator walking away.
+            // After an update every Session ever saved passes here. Only one
+            // that nothing but its age refuses asks which project it is of.
             let resumes_after_update = !self.update_resume_tab_ids.is_empty()
+                && !intake_pruned
+                && worktree_exists
+                && window_was_open
+                && !fresh
                 && resume_tabs
                     .entry((session.worktree_path.clone(), session.repo_hash.clone()))
                     .or_insert_with(|| self.auto_resume_tab_id_for_session(&session))
@@ -1083,14 +1099,14 @@ impl AppRuntime {
                 // Issue #4305 (AC-1): the worktree must still be a directory on
                 // this machine. A leftover file at that path is not a worktree,
                 // and a Session restored onto one cannot do any work.
-                worktree_exists: session.worktree_path.is_dir(),
+                worktree_exists,
                 has_placeholder: placeholder_tab.is_some(),
-                window_was_open: startup_auto_resume_window_was_open(&session),
+                window_was_open,
                 interrupted_repeatedly: session.interrupted_repeatedly()
                     && !gwt::pm_registry::is_pm_worktree(&session.worktree_path),
                 auto_resume_candidate: session.exact_auto_resume_candidate(),
                 resumes_after_update,
-                fresh: startup_auto_resume_is_fresh(&session, now),
+                fresh,
                 has_resume_session: native_session_id.is_some(),
                 duplicate_resume_session: native_session_id
                     .as_deref()
@@ -1112,7 +1128,7 @@ impl AppRuntime {
             }
             if let Err(refusal) = selection {
                 if refusal != RestoreRefusal::NoResumeSession {
-                    if refusal != RestoreRefusal::AlreadyRunning {
+                    if refusal != RestoreRefusal::AlreadyRunning && holds_issue_seat(&session) {
                         let tab_id = placeholder_tab
                             .or_else(|| self.auto_resume_tab_id_for_session(&session));
                         refused_seats.extend(
@@ -1122,7 +1138,7 @@ impl AppRuntime {
                     admission.refuse(&session.id, refusal);
                     // Every Session this computer ever saved passes here. Only
                     // one whose window was still open is missed by anyone.
-                    if !startup_auto_resume_window_was_open(&session) {
+                    if !window_was_open {
                         admission.told.retain(|view| view.session_id != session.id);
                     }
                     continue;
@@ -1194,9 +1210,7 @@ impl AppRuntime {
         session: &gwt_agent::Session,
         refusal: RestoreRefusal,
     ) -> Option<RefusedIssueSeat> {
-        (session.linked_issue_number.is_some()
-            && session.launch_route == gwt_agent::LaunchRoute::Autonomous
-            && !session.review_dispatch)
+        holds_issue_seat(session)
             .then(|| self.tab(tab_id))
             .flatten()
             .map(|tab| RefusedIssueSeat {
@@ -2729,7 +2743,13 @@ impl AppRuntime {
         // workspace-home project_root and its linked worktrees, so scope-hash
         // equality alone fails to associate worktree-backed agent sessions with
         // the parent tab and they never auto-resume on startup.
-        if let Ok(session_root) = gwt_git::worktree::main_worktree_root(&session.worktree_path) {
+        // Git cannot be asked from a worktree that is gone.
+        let session_root = session
+            .worktree_path
+            .is_dir()
+            .then(|| gwt_git::worktree::main_worktree_root(&session.worktree_path).ok())
+            .flatten();
+        if let Some(session_root) = session_root {
             if let Some(tab) = self.tabs.iter().find(|tab| {
                 tab.kind == gwt::ProjectKind::Git
                     && !tab.migration_pending

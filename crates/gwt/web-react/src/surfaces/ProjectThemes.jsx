@@ -5,7 +5,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
 import { MovingRows } from "../components/MovingRows.jsx";
-import { ProgressRing } from "../components/ProgressRing.jsx";
+import { Cells } from "../components/Pixel.jsx";
 import { ThemeKind } from "../components/ThemeKind.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { dateOf } from "../../../web/time-format.js";
@@ -94,8 +94,10 @@ const formatDate = value => dateOf(value) || value;
 
 function Progress({ theme }) {
   return (
-    <ProgressRing percent={theme.percent} className="project-themes__ring" role="progressbar" aria-label={COPY.progress(theme)}
-      aria-valuemin={0} aria-valuemax={theme.total} aria-valuenow={theme.completed} />
+    <span className="project-themes__gauge" role="progressbar" aria-label={COPY.progress(theme)}
+      aria-valuemin={0} aria-valuemax={theme.total} aria-valuenow={theme.completed}>
+      <Cells full={theme.completed} of={theme.total} />
+    </span>
   );
 }
 
@@ -124,8 +126,8 @@ function EditWords({ view, theme, actions }) {
         <textarea rows={4} value={conditions} onChange={event => setConditions(event.target.value)} /></label>
       {view.changeError ? <p className="project-themes__error" role="alert">{view.changeError}</p> : null}
       <div className="project-themes__actions">
-        <button type="button" disabled={view.changing} onClick={actions.cancelChange}>{COPY.cancel}</button>
-        <button type="submit" className="project-themes__primary" disabled={view.changing || !purpose.trim()}>{view.changing ? COPY.saving : COPY.save}</button>
+        <button type="button" className="wizard-button" disabled={view.changing} onClick={actions.cancelChange}>{COPY.cancel}</button>
+        <button type="submit" className="wizard-button primary" disabled={view.changing || !purpose.trim()}>{view.changing ? COPY.saving : COPY.save}</button>
       </div>
     </form>
   );
@@ -161,9 +163,9 @@ function Ending({ view, theme, actions }) {
             : <><span>{COPY.reopened(state.at)}</span><q>{state.why}</q><span className="project-themes__meta">{COPY.reopenedNext}</span></>}
         {failed ? <span className="project-themes__error" role="alert">{view.changeError}</span> : null}
       </div>
-      {status === "stopped" ? <button type="button" data-theme-restart disabled={view.changing} onClick={() => actions.confirmChange("restart")}>
+      {status === "stopped" ? <button type="button" className="wizard-button" data-theme-restart disabled={view.changing} onClick={() => actions.confirmChange("restart")}>
         {view.changing ? COPY.restarting : COPY.restart}</button> : null}
-      {status === "finished" ? <button type="button" data-theme-unfinished onClick={() => actions.startChange("unfinished")}>{COPY.unfinished}</button> : null}
+      {status === "finished" ? <button type="button" className="wizard-button" data-theme-unfinished onClick={() => actions.startChange("unfinished")}>{COPY.unfinished}</button> : null}
     </div>
   );
 }
@@ -202,7 +204,7 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
           <>
             <p className="project-themes__purpose">{theme.purpose || COPY.noSummary}</p>
             <DoneWhen theme={theme} />
-            {ended ? null : <div className="project-themes__actions"><button type="button" data-theme-edit-open onClick={() => actions.startChange("describe")}>{COPY.edit}</button></div>}
+            {ended ? null : <div className="project-themes__actions"><button type="button" className="wizard-button" data-theme-edit-open onClick={() => actions.startChange("describe")}>{COPY.edit}</button></div>}
           </>
         )}
         <Ending view={view} theme={theme} actions={actions} />
@@ -248,17 +250,17 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
         <h2>{COPY.actions}</h2>
         {actions.askProjectManager ? (
           <Action title={COPY.askTitle} lead={COPY.askLead}>
-            <button type="button" data-theme-ask onClick={() => actions.askProjectManager(theme)}>{COPY.askButton}</button>
+            <button type="button" className="wizard-button" data-theme-ask onClick={() => actions.askProjectManager(theme)}>{COPY.askButton}</button>
           </Action>
         ) : null}
         {ended && !stopHalfDone ? null : (
           <>
             <Action title={COPY.stopTitle} lead={stopHalfDone ? COPY.stopAgainLead : COPY.stopLead}>
-              <button type="button" data-theme-stop disabled={view.changing} onClick={() => actions.startChange("stop")}>{COPY.stopButton}</button>
+              <button type="button" className="wizard-button" data-theme-stop disabled={view.changing} onClick={() => actions.startChange("stop")}>{COPY.stopButton}</button>
             </Action>
             {ended ? null : (
               <Action title={COPY.deleteTitle} lead={COPY.deleteLead}>
-                <button type="button" className="project-themes__danger" data-theme-delete disabled={view.changing} onClick={() => actions.askDelete(theme.number)}>{COPY.deleteButton}</button>
+                <button type="button" className="wizard-button is-compact destructive" data-theme-delete disabled={view.changing} onClick={() => actions.askDelete(theme.number)}>{COPY.deleteButton}</button>
               </Action>
             )}
           </>
@@ -354,7 +356,7 @@ export function ProjectThemes({ store, actions }) {
             <button type="button" className="project-themes__back" data-themes-back onClick={actions.closeTheme}>{`← ${COPY.back}`}</button>
             {view.error ? <p className="project-themes__error" role="alert">{view.error}</p>
               : <p className="project-themes__status" aria-live="polite">{view.loading || !view.loaded ? COPY.loading : COPY.gone}</p>}
-            {view.error ? <div className="project-themes__actions"><button type="button" data-themes-refresh disabled={view.loading} onClick={actions.reload}>{COPY.retry}</button></div> : null}
+            {view.error ? <div className="project-themes__actions"><button type="button" className="wizard-button" data-themes-refresh disabled={view.loading} onClick={actions.reload}>{COPY.retry}</button></div> : null}
           </>
         )}
       {body && dialogTheme ? createPortal(

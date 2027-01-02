@@ -649,7 +649,7 @@ pub(super) fn normalized(text: &str) -> String {
 }
 
 /// `text` with every paste wrapper replaced by what was pasted.
-pub(super) fn unwrapped(text: &str) -> String {
+pub(crate) fn unwrapped(text: &str) -> String {
     let mut plain = String::new();
     let mut rest = text;
     while let Some(at) = rest.find("<pasted_content id=\"") {
@@ -1281,25 +1281,64 @@ pub fn read_project_page(
     before: Option<&str>,
     limit: usize,
 ) -> io::Result<ProjectPage> {
+    use gwt_core::user_instruction::redact;
+
     let conversation = record::conversation()?;
-    let answers: Vec<Outcome> = conversation
+    let visible_message = |id: &String| {
+        conversation.message(id).filter(|message| {
+            message.author == Author::Owner
+                && !message.cancelled
+                && message.sent_to.iter().any(|sent| sent.project == project)
+        })
+    };
+    let answers: Vec<&Outcome> = conversation
         .outcomes
         .iter()
         .filter(|outcome| outcome.project == project)
-        .cloned()
         .collect();
+    // Keep the cursor in the project's outcome sequence. A page can have an
+    // earlier cursor even when every answer on it has been withheld.
     let (answers, earlier) = newest(&answers, before, limit, |outcome| &outcome.id)?;
-    let mut messages: Vec<Message> = answers
+    let project_key = project.to_owned();
+    let mut messages: Vec<&Message> = answers
         .iter()
         .flat_map(|outcome| &outcome.answers)
-        .filter_map(|id| conversation.message(id).cloned())
+        .filter_map(&visible_message)
         .collect();
     if before.is_none() {
-        let open: Vec<_> = unanswered(&conversation, Some(&project.to_owned()))
-            .cloned()
-            .collect();
+        let open: Vec<_> = unanswered(&conversation, Some(&project_key)).collect();
         messages.extend(open.into_iter().rev());
     }
+    // A reply may repeat the words it answered. Keep it out of the evidence
+    // if any of those words were withdrawn, moved or cannot be checked.
+    let answers = answers
+        .into_iter()
+        .filter(|outcome| outcome.answers.iter().all(|id| visible_message(id).is_some()))
+        .cloned()
+        .map(|mut outcome| {
+            outcome.asked = outcome.asked.as_deref().map(redact);
+            outcome.text = redact(&outcome.text);
+            outcome
+        })
+        .collect();
+    // pm-agent FR-3431-R2: only the current project's evidence reaches its PM.
+    let messages = messages
+        .into_iter()
+        .cloned()
+        .map(|mut message| {
+            message.text = redact(&message.text);
+            message.attachments = message.attachments.as_deref().map(redact);
+            for file in &mut message.files {
+                *file = redact(file);
+            }
+            message.sent_to.retain(|sent| sent.project == project);
+            for sent in &mut message.sent_to {
+                sent.part = sent.part.as_deref().map(redact);
+            }
+            message.candidates.clear();
+            message
+        })
+        .collect();
     Ok(ProjectPage {
         answers,
         messages,

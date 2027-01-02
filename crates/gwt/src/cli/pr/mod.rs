@@ -16,6 +16,7 @@ pub(crate) mod ci_delivery;
 mod gh;
 pub(crate) mod head_check;
 pub(crate) mod hidden_characters;
+mod review_target;
 pub(crate) mod types;
 
 #[allow(unused_imports)]
@@ -28,7 +29,8 @@ pub(super) use gh::{
     mark_pr_ready_via_gh, number_is_issue_via_gh, parse_available_fields,
     parse_github_remote_url as parse_pr_remote_url, parse_pr_checks_items_json,
     parse_pr_checks_items_response, parse_pr_number_from_url, probe_github_rate_limit_via_gh,
-    reply_and_resolve_pr_review_threads_via_gh, resolve_pr_fork_url_via_gh,
+    reply_and_resolve_pr_review_threads_via_gh, require_complete_candidate_page,
+    resolve_pr_fork_url_via_gh,
     review_thread_has_comment_body, should_reply_to_review_thread, should_resolve_review_thread,
     update_branch_failure_is_conflict, update_pr_branch_via_gh,
 };
@@ -371,11 +373,12 @@ fn pr_mutation_body<E: CliEnv>(env: &mut E, cmd: &PrCommand) -> std::io::Result<
     if let Some(body) = body.as_deref() {
         if let PrCommand::Edit { number, .. } | PrCommand::EditBody { number, .. } = cmd {
             let previous = env.fetch_pr_quarantine_context(*number)?;
-            let preserved = crate::session_launch::preserve_named_pr_author(body, &previous.body);
-            return Ok(Some(crate::session_launch::stamp_github_body(
-                &preserved,
+            return crate::session_launch::stamp_edited_github_body(
+                body,
+                &previous.body,
                 env.github_writer().as_ref(),
-            )));
+            )
+            .map(Some);
         }
     }
     Ok(body)
@@ -438,14 +441,14 @@ fn delegate_ci_headed<E: CliEnv>(
             String::from_utf8_lossy(&contents).contains("id: headed-webview-evidence")
         })
     {
-        return Err("CI headed delivery requires the published gwt WebView workflow on develop. Use explicit local headed verification when the workflow is unavailable or changed.".into());
+        return Err("CI evidence delivery requires the published gwt WebView workflow on develop. Use local measured verification (verify.run with headed_e2e_commands) when the workflow is unavailable or changed.".into());
     }
     let policy = env.required_status_checks(base).map_err(|error| {
-        format!("Cannot read develop protection for CI headed delivery: {error}")
+        format!("Cannot read develop protection for CI evidence delivery: {error}")
     })?;
     if !protected_webview_check(&policy) {
         return Err(format!(
-            "CI headed delivery requires the GitHub Actions check `{WEBVIEW_CHECK}` on develop."
+            "CI evidence delivery requires the GitHub Actions check `{WEBVIEW_CHECK}` on develop."
         ));
     }
     Ok(())
@@ -508,13 +511,13 @@ fn ready_verification_with_ci(
         return Ok(None);
     }
     let recovery = if ui_surface {
-        "PR handoff refused: UI changes require `Agent Visual Check: pass` and fresh measured headed Chromium E2E in dark and light themes. Register the complete matrix with verify.plan, then run verify.run with headed_e2e_commands naming the exact Playwright command in commands. Missing, skipped, headless or failing execution cannot authorize Ready."
+        "PR handoff refused: UI changes require `Agent Visual Check: pass` and fresh measured Chromium E2E in dark and light themes. Register the complete matrix with verify.plan, then run verify.run with headed_e2e_commands naming the exact Playwright command in commands. Missing, skipped, unmeasured or failing execution cannot authorize Ready; in the gwt repository a browser that opened a window fails it too."
     } else {
         "PR handoff refused: autonomous Ready requires fresh passing verification. Register the complete matrix with verify.plan, then execute it with verify.run."
     };
     let visual_required_locally = ui_surface && !ci_headed_delegated;
     if ci_headed_delegated && visual_result.as_deref() != Some(CI_HEADED_REVIEW_PENDING) {
-        return Err("CI headed delivery requires `Agent Visual Check: pending (CI headed)` before the PR's evidence is generated.".into());
+        return Err("CI evidence delivery requires `Agent Visual Check: pending (CI headed)` before the PR's evidence is generated.".into());
     }
     if visual_required_locally && visual_result.as_deref() != Some("pass") {
         return Err(recovery.to_string());
@@ -748,7 +751,7 @@ pub(super) fn run_with_data<E: CliEnv>(
                     PrCommand::Create { base, .. } | PrCommand::CreateBody { base, .. } => {
                         delegate_ci_headed(env, &worktree, base)
                     }
-                    _ => Err("CI headed delegation applies to new Ready PRs. Existing Drafts require explicit local headed verification.".into()),
+                    _ => Err("CI evidence delegation applies to new Ready PRs. Existing Drafts require local measured verification (verify.run with headed_e2e_commands).".into()),
                 };
                 if let Err(refusal) = policy {
                     out.push_str(&format!("PR handoff refused: {refusal}\n"));
@@ -938,6 +941,7 @@ pub(super) fn run_with_data<E: CliEnv>(
     let code = match cmd {
         PrCommand::CreateFromCi(_) => unreachable!("CI creation dispatched separately"),
         PrCommand::HeadCheck { base, head } => head_check::read(env, &base, head.as_deref(), out)?,
+        PrCommand::ReviewTargetRecord { number } => review_target::record(env, number, out)?,
         PrCommand::Current => {
             match env.fetch_current_pr().map_err(super::io_as_api_error)? {
                 Some(pr) => {
@@ -975,6 +979,8 @@ pub(super) fn run_with_data<E: CliEnv>(
             if let Ok(prefs) = crate::load_scheduler_prefs(&prefs) {
                 name_reviewed_merges(&mut read.items, &prefs);
             }
+            let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
+            ci_delivery::withhold_unproven_ready(&worktree, &mut read.items);
             render_pr_inventory(out, &read);
             0
         }
@@ -995,6 +1001,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             ..
         } => {
             let body = mutation_body.as_deref().expect("PR creation body");
+            let title = crate::process::public_text(&title).map_err(super::io_as_api_error)?;
             let pr = dispatch_pr_mutation(
                 mutation_binding.as_ref(),
                 verification_guard.as_ref().map(|guard| {
@@ -1018,11 +1025,11 @@ pub(super) fn run_with_data<E: CliEnv>(
                         mutation_binding.as_ref().map(|binding| binding.owner_number),
                         body,
                     );
-                    let mut checked_body = crate::session_launch::with_named_pr_author(&body, author_session.as_ref());
+                    let mut checked_body = crate::session_launch::with_named_pr_author(&body, author_session.as_ref())?;
                     checked_body = crate::session_launch::stamp_github_body(
                         &checked_body,
                         env.github_writer().as_ref(),
-                    );
+                    )?;
                     let mut checked_head = head.clone();
                     if !draft {
                         let worktree = mutation_worktree.as_deref().expect("mutation worktree");
@@ -1132,6 +1139,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             add_labels,
             ..
         } => {
+            let title = title.as_deref().map(crate::process::public_text).transpose().map_err(super::io_as_api_error)?;
             let pr = dispatch_pr_mutation(
                 mutation_binding.as_ref(),
                 verification_guard.as_ref().map(|guard| {
@@ -1168,9 +1176,11 @@ pub(super) fn run_with_data<E: CliEnv>(
             .map_err(super::io_as_api_error)?;
             out.push_str("updated pull request\n");
             render_pr(out, &pr);
+            review_target::hint(env.repo_path(), &pr, mutation_binding.as_ref(), out);
             0
         }
         PrCommand::Close { number, comment } => {
+            let comment = comment.as_deref().map(crate::process::public_text).transpose().map_err(super::io_as_api_error)?;
             let pr = env
                 .close_pr(number, comment.as_deref())
                 .map_err(super::io_as_api_error)?;
@@ -1317,6 +1327,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             .map_err(super::io_as_api_error)?;
             out.push_str(&format!("marked pull request #{number} ready for review\n"));
             render_pr(out, &pr);
+            review_target::hint(env.repo_path(), &pr, mutation_binding.as_ref(), out);
             0
         }
         // SPEC #3835 AC-15: the way out of `BEHIND`. Deliberately not a
@@ -1350,7 +1361,8 @@ pub(super) fn run_with_data<E: CliEnv>(
         PrCommand::Comment { number, file } => {
             let body = env.read_file(&file).map_err(super::io_as_api_error)?;
             let body =
-                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
+                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref())
+                    .map_err(super::io_as_api_error)?;
             env.comment_on_pr(number, &body)
                 .map_err(super::io_as_api_error)?;
             out.push_str(&format!("created comment on PR #{number}\n"));
@@ -1358,7 +1370,8 @@ pub(super) fn run_with_data<E: CliEnv>(
         }
         PrCommand::CommentBody { number, body } => {
             let body =
-                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
+                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref())
+                    .map_err(super::io_as_api_error)?;
             env.comment_on_pr(number, &body)
                 .map_err(super::io_as_api_error)?;
             out.push_str(&format!("created comment on PR #{number}\n"));
@@ -1380,6 +1393,7 @@ pub(super) fn run_with_data<E: CliEnv>(
         }
         PrCommand::ReviewThreadsReplyAndResolve { number, file } => {
             let body = env.read_file(&file).map_err(super::io_as_api_error)?;
+            let body = crate::process::public_text(&body).map_err(super::io_as_api_error)?;
             let resolved = env
                 .reply_and_resolve_pr_review_threads(number, &body, None)
                 .map_err(super::io_as_api_error)?;
@@ -1393,6 +1407,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             body,
             thread_id,
         } => {
+            let body = crate::process::public_text(&body).map_err(super::io_as_api_error)?;
             let resolved = env
                 .reply_and_resolve_pr_review_threads(number, &body, thread_id.as_deref())
                 .map_err(super::io_as_api_error)?;
@@ -2327,7 +2342,7 @@ pub(super) fn render_pr_review_threads(out: &mut String, threads: &[PrReviewThre
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn s(value: &str) -> String {
@@ -2482,6 +2497,46 @@ mod tests {
                 inventory,
             },
         );
+    }
+
+    /// `pr.review_target.record` as the Session `session_id` runs it.
+    pub(crate) fn record_review_target(
+        env: &mut crate::cli::TestEnv,
+        session_id: &str,
+        number: u64,
+    ) -> (i32, String) {
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
+        let mut out = String::new();
+        let code = run(env, PrCommand::ReviewTargetRecord { number }, &mut out)
+            .expect("the operation answers");
+        (code, out)
+    }
+
+    /// An open pull request from `head_ref` of this repository into develop.
+    pub(crate) fn seed_alias_pr(
+        env: &mut crate::cli::TestEnv,
+        number: u64,
+        head_ref: &str,
+        head_sha: &str,
+    ) {
+        let mut pr = seeded_pr();
+        pr.number = number;
+        pr.head_ref_name = head_ref.to_string();
+        env.seed_pr(number, pr);
+        let mut inventory = seeded_inventory_item();
+        inventory.number = number;
+        env.completion_prs.insert(
+            number,
+            gwt_git::pr_status::PrCompletionSnapshot {
+                state: gwt_git::pr_status::PrState::Open,
+                head_sha: head_sha.to_string(),
+                inventory,
+            },
+        );
+        env.open_head_repositories.insert(number, s("owner/repo"));
     }
 
     #[test]
@@ -2652,7 +2707,7 @@ mod tests {
         );
     }
 
-    fn persist_pr_generation_session(
+    pub(crate) fn persist_pr_generation_session(
         worktree: &std::path::Path,
         session_id: &str,
         identity: gwt_agent::ExecutionBindingIdentity,
@@ -2731,7 +2786,7 @@ mod tests {
             .success());
     }
 
-    fn initialize_pr_generation_authority(
+    pub(crate) fn initialize_pr_generation_authority(
         worktree: &std::path::Path,
         session_id: &str,
     ) -> gwt_agent::ExecutionBindingIdentity {
@@ -3170,7 +3225,8 @@ mod tests {
         assert!(!env.pr_create_call_log[0].draft);
         assert!(env.pr_create_call_log[0]
             .body
-            .contains("— Codex · session "));
+            .lines()
+            .any(|line| line.trim() == "— Codex"));
         assert!(env
             .client
             .comments(gwt_github::IssueNumber(42))
@@ -4171,7 +4227,8 @@ mod tests {
             .last()
             .unwrap()
             .body
-            .contains("— Codex · session "));
+            .lines()
+            .any(|line| line.trim() == "— Codex"));
         // pr-management FR-007: the section is there, the words are not.
         let created = &env.pr_create_call_log.last().unwrap().body;
         assert!(
@@ -4292,7 +4349,7 @@ mod tests {
         assert_eq!(
             crate::cli::execution_state::run(
                 &mut env,
-                crate::cli::execution_state::ExecutionCommand::Complete,
+                crate::cli::execution_state::ExecutionCommand::Complete { pr: None },
                 &mut out
             )
             .unwrap(),
@@ -4315,7 +4372,7 @@ mod tests {
         assert_eq!(
             crate::cli::execution_state::run(
                 &mut env,
-                crate::cli::execution_state::ExecutionCommand::Complete,
+                crate::cli::execution_state::ExecutionCommand::Complete { pr: None },
                 &mut out
             )
             .unwrap(),
@@ -4541,7 +4598,7 @@ mod tests {
         assert_eq!(
             crate::cli::execution_state::run(
                 &mut env,
-                crate::cli::execution_state::ExecutionCommand::Complete,
+                crate::cli::execution_state::ExecutionCommand::Complete { pr: None },
                 &mut completion_out,
             )
             .expect("complete generation through the canonical command"),
@@ -5958,13 +6015,14 @@ fn main() -> ExitCode {
     #[test]
     fn pr_edit_body_retains_the_original_named_producer() {
         let repo = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path());
         let mut producer =
             gwt_agent::Session::new(repo.path(), "work/issue-42", gwt_agent::AgentId::Codex);
         producer.id = "producer".into();
         let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
         seed_readable_pr_body(&mut env);
         env.pr_quarantine_contexts.get_mut(&7).unwrap().body =
-            crate::session_launch::with_named_pr_author("Original description", Some(&producer));
+            crate::session_launch::with_named_pr_author("Original description", Some(&producer)).unwrap();
         let body = pr_mutation_body(
             &mut env,
             &PrCommand::EditBody {
@@ -5978,11 +6036,12 @@ fn main() -> ExitCode {
         .unwrap()
         .unwrap();
         assert!(body.starts_with("Rewritten description"));
-        assert!(body.contains("— Codex · session producer"), "{body}");
+        assert!(!body.contains("producer"));
+        assert!(body.contains("— Codex"), "{body}");
         assert!(body.contains("\"phase\":\"pr_author\""), "{body}");
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— Codex · session producer")
+                .filter(|line| line.trim() == "— Codex")
                 .count(),
             1,
             "{body}"
@@ -5990,15 +6049,38 @@ fn main() -> ExitCode {
     }
 
     #[test]
+    fn pr_edit_refuses_a_malformed_private_writer_marker() {
+        let repo = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path());
+        let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
+        seed_readable_pr_body(&mut env);
+        let body = "Rewritten\n\n<!-- gwt-agent-work {\"session_id\":\"8f7e6d5c-fixture\",} -->";
+        assert!(pr_mutation_body(
+            &mut env,
+            &PrCommand::EditBody {
+                number: 7,
+                base: None,
+                title: None,
+                body: Some(body.into()),
+                add_labels: vec![],
+            },
+        ).is_err());
+    }
+
+    #[test]
     fn pr_edit_and_comment_stamp_a_different_editor_once() {
         let repo = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path());
         let mut producer =
             gwt_agent::Session::new(repo.path(), "work/issue-42", gwt_agent::AgentId::Codex);
         producer.id = "producer".into();
         let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
         seed_readable_pr_body(&mut env);
         env.pr_quarantine_contexts.get_mut(&7).unwrap().body =
-            crate::session_launch::with_named_pr_author("Original description", Some(&producer));
+            crate::session_launch::stamp_github_body(
+                "Original description",
+                Some(&crate::session_launch::github_writer_for_session(repo.path(), &producer)),
+            ).unwrap();
         env.github_writer = Some(crate::session_launch::GithubWriter {
             name: String::new(),
             detail: "Grok Build".to_string(),
@@ -6022,14 +6104,14 @@ fn main() -> ExitCode {
         .unwrap();
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— Codex · session producer")
+                .filter(|line| line.trim() == "— Codex · Writer 1")
                 .count(),
             1,
             "{body}"
         );
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— Grok Build · session editor")
+                .filter(|line| line.trim() == "— Grok Build · Writer 2")
                 .count(),
             1,
             "{body}"
@@ -6041,7 +6123,7 @@ fn main() -> ExitCode {
                 number: 7,
                 base: None,
                 title: None,
-                body: Some(body.clone()),
+                body: Some("Rewritten description".into()),
                 add_labels: vec![],
             },
         )
@@ -6063,11 +6145,12 @@ fn main() -> ExitCode {
         let comment = env.pr_comments.last().expect("stored comment");
         assert_eq!(comment.0, 7);
         assert!(comment.1.contains("レビューメモ"));
+        assert!(!comment.1.contains("editor"));
         assert_eq!(
             comment
                 .1
                 .lines()
-                .filter(|line| line.trim() == "— Grok Build · session editor")
+                .filter(|line| line.trim() == "— Grok Build")
                 .count(),
             1
         );
@@ -6409,9 +6492,9 @@ fn main() -> ExitCode {
         let code = run(&mut env, PrCommand::Ready { number: 7 }, &mut out).unwrap();
         assert_eq!(
             code, 2,
-            "a prose pass cannot stand in for a headed run: {out}"
+            "a prose pass cannot stand in for a measured run: {out}"
         );
-        assert!(out.contains("headed"), "{out}");
+        assert!(out.contains("measured Chromium E2E"), "{out}");
         assert!(
             out.contains("verify.run"),
             "the refusal must name recovery: {out}"
@@ -6463,6 +6546,7 @@ fn main() -> ExitCode {
                 chromium_light_passed: light,
                 failed,
                 status: "passed".to_string(),
+                headed_launches: 0,
                 artifacts: Vec::new(),
             });
             verification::save(repo.path(), &record).unwrap();
@@ -6541,7 +6625,7 @@ fn main() -> ExitCode {
     }
 
     /// Test-only diffs need no browser evidence; actual UI changes require
-    /// measured headed evidence regardless of whether a human launched them.
+    /// measured browser evidence regardless of whether a human launched them.
     #[test]
     fn a_monitor_launched_test_only_change_reaches_ready_while_manual_ui_still_waits() {
         let _lock = crate::env_test_lock()
@@ -6654,9 +6738,9 @@ fn main() -> ExitCode {
         let code = run(&mut manual_env, PrCommand::Ready { number: 7 }, &mut out).unwrap();
         assert_eq!(
             code, 2,
-            "a real UI change still needs headed evidence: {out}"
+            "a real UI change still needs measured evidence: {out}"
         );
-        assert!(out.contains("headed"), "{out}");
+        assert!(out.contains("measured Chromium E2E"), "{out}");
         assert!(manual_env.pr_ready_call_log.is_empty());
     }
 
@@ -6741,17 +6825,31 @@ fn main() -> ExitCode {
         )
         .unwrap();
         assert_eq!(code, 0, "a script-only change has no UI surface: {out}");
-        assert!(!out.contains("headed Chromium E2E"), "{out}");
+        assert!(!out.contains("measured Chromium E2E"), "{out}");
     }
 
-    #[test]
-    fn registered_pm_readies_a_draft_using_the_producing_sessions_evidence() {
+    /// A Draft of `work/issue-42` whose producer verified its pushed head, seen
+    /// by the registered PM. The guards drop in reverse order of their making.
+    struct PmReadyFixture {
+        env: crate::cli::TestEnv,
+        pm_path: std::path::PathBuf,
+        record: crate::cli::verification_record::VerificationRunRecord,
+        producer: &'static str,
+        _pm: gwt_core::test_support::ScopedEnvOverride,
+        _producer: gwt_core::test_support::ScopedEnvOverride,
+        fixture: crate::cli::verification_record::tests::WorkEventGitFixture,
+        _home_guard: gwt_core::test_support::ScopedGwtHome,
+        _home: tempfile::TempDir,
+        _lock: gwt_core::test_support::EnvLockGuard,
+    }
+
+    fn pm_ready_fixture() -> PmReadyFixture {
         use crate::cli::verification_record as verification;
-        let _lock = crate::env_test_lock()
+        let lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = verification::tests::WorkEventGitFixture::tracked();
         let git = |args: &[&str]| {
             let output = gwt_core::process::hidden_command("git")
@@ -6777,7 +6875,7 @@ fn main() -> ExitCode {
         let identity = initialize_pr_generation_authority(&fixture.repo, producer);
         persist_pr_generation_session(&fixture.repo, producer, identity.clone());
         enable_autonomous_pr_session(&fixture.repo, producer);
-        let _producer =
+        let producer_guard =
             gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, producer);
         verification::save_plan(
             &fixture.repo,
@@ -6827,7 +6925,7 @@ fn main() -> ExitCode {
             },
         )
         .unwrap();
-        let _pm =
+        let pm_guard =
             gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, pm_id);
         let mut env = crate::cli::TestEnv::new(pm_path.clone());
         seed_prepared_completion_pr(
@@ -6847,6 +6945,159 @@ fn main() -> ExitCode {
                 comments: vec![],
             },
         );
+        PmReadyFixture {
+            env,
+            pm_path,
+            record,
+            producer,
+            _pm: pm_guard,
+            _producer: producer_guard,
+            fixture,
+            _home_guard: home_guard,
+            _home: home,
+            _lock: lock,
+        }
+    }
+
+    /// Issue #9983 (pr-lifecycle-monitoring AC-019): `pr.list` offers
+    /// `pr.ready` exactly when `pr.ready` accepts the same Draft. A Draft whose
+    /// producer is not proven is refused with the reason and the way back, and
+    /// nothing on GitHub changes.
+    #[test]
+    fn the_listed_promotion_and_the_pm_ready_gate_agree_on_the_producer() {
+        let ready = pm_ready_fixture();
+        let PmReadyFixture {
+            mut env,
+            record,
+            fixture,
+            ..
+        } = ready;
+        let verified = record.verified_head.clone().unwrap();
+        let verification_path = crate::cli::verification_record::state_path(&fixture.repo);
+        let listed = |env: &mut crate::cli::TestEnv, head_known: bool| {
+            let snapshot = &env.completion_prs[&7];
+            let mut item = seeded_inventory_item();
+            item.is_draft = true;
+            item.lifecycle = "READY_TO_PROMOTE".into();
+            item.default_action = "mark ready".into();
+            item.default_action_executable = true;
+            item.default_action_operation = Some("pr.ready".into());
+            item.blocker = None;
+            item.fallback = None;
+            item.body = snapshot.inventory.body.clone();
+            item.head_ref_name = snapshot.inventory.head_ref_name.clone();
+            item.head_sha = head_known.then(|| snapshot.head_sha.clone());
+            env.seed_pr_inventory(vec![item]);
+            let mut out = String::new();
+            let list = PrCommand::List {
+                stale_after_hours: None,
+                escalate_after_cycles: None,
+                refresh: false,
+                include: None,
+                force_reason: None,
+            };
+            assert_eq!(run(env, list, &mut out).unwrap(), 0, "{out}");
+            let payload: serde_json::Value = serde_json::from_str(&out).unwrap();
+            payload["pull_requests"][0].clone()
+        };
+
+        for (head, sha, blocker, told) in [
+            // The commit is the verified one: an equal tip proves no producer.
+            (
+                "claude/review-slice-scope",
+                verified.clone(),
+                "producer_unmanaged_head",
+                "managed Issue head",
+            ),
+            (
+                "work/issue-9999",
+                verified.clone(),
+                "producer_unknown",
+                "producing holder",
+            ),
+            (
+                "work/issue-42",
+                "a".repeat(40),
+                "producer_head_mismatch",
+                "complete pushed head",
+            ),
+        ] {
+            let snapshot = env.completion_prs.get_mut(&7).unwrap();
+            snapshot.inventory.head_ref_name = head.into();
+            snapshot.head_sha = sha;
+            let row = listed(&mut env, true);
+            assert_eq!(row["lifecycle"], "READY_TO_PROMOTE", "{row}");
+            assert_eq!(row["default_action_executable"], false, "{row}");
+            assert!(row["default_action_operation"].is_null(), "{row}");
+            assert_eq!(row["blocker"], blocker, "{row}");
+            let fallback = row["fallback"].as_str().unwrap();
+            assert!(fallback.contains(told), "{row}");
+            assert!(fallback.contains("owning Session"), "{row}");
+
+            let mut out = String::new();
+            assert_eq!(
+                run(&mut env, PrCommand::Ready { number: 7 }, &mut out).unwrap(),
+                2,
+                "{out}"
+            );
+            assert!(out.contains(fallback), "the same answer: {out}\n{row}");
+        }
+
+        let snapshot = env.completion_prs.get_mut(&7).unwrap();
+        snapshot.inventory.head_ref_name = "work/issue-42".into();
+        snapshot.head_sha = verified;
+        assert_eq!(
+            listed(&mut env, false)["blocker"],
+            "producer_unknown",
+            "a head the read did not return is unknown, not different"
+        );
+
+        let evidence = std::fs::read(&verification_path).unwrap();
+        let stored = crate::cli::verification_record::load(&fixture.repo)
+            .unwrap()
+            .unwrap();
+        let mut foreign = stored.clone();
+        foreign.verified_head = Some("b".repeat(40));
+        crate::cli::verification_record::save(&fixture.repo, &foreign).unwrap();
+        let row = listed(&mut env, true);
+        assert_eq!(row["blocker"], "producer_evidence_refused", "{row}");
+        let mut out = String::new();
+        assert_eq!(
+            run(&mut env, PrCommand::Ready { number: 7 }, &mut out).unwrap(),
+            2,
+            "{out}"
+        );
+        assert!(out.contains(row["fallback"].as_str().unwrap()), "{out}");
+        assert!(env.pr_ready_call_log.is_empty(), "no refusal reached GitHub");
+        assert!(env.pr_comments.is_empty(), "no refusal reached GitHub");
+
+        crate::cli::verification_record::save(&fixture.repo, &stored).unwrap();
+        assert_eq!(std::fs::read(&verification_path).unwrap(), evidence);
+        let row = listed(&mut env, true);
+        assert_eq!(row["default_action_executable"], true, "{row}");
+        assert_eq!(row["default_action_operation"], "pr.ready", "{row}");
+        assert!(row["blocker"].is_null(), "{row}");
+        let mut out = String::new();
+        assert_eq!(
+            run(&mut env, PrCommand::Ready { number: 7 }, &mut out).unwrap(),
+            0,
+            "{out}"
+        );
+        assert_eq!(env.pr_ready_call_log, vec![7]);
+    }
+
+    #[test]
+    fn registered_pm_readies_a_draft_using_the_producing_sessions_evidence() {
+        use crate::cli::verification_record as verification;
+        let ready = pm_ready_fixture();
+        let PmReadyFixture {
+            mut env,
+            pm_path,
+            record,
+            producer,
+            fixture,
+            ..
+        } = ready;
         let protected = [
             crate::cli::execution_state::state_path(&fixture.repo),
             verification::state_path(&fixture.repo),
@@ -6997,6 +7248,7 @@ fn main() -> ExitCode {
             chromium_light_passed: 1,
             failed: 0,
             status: "passed".into(),
+            headed_launches: 0,
             artifacts: Vec::new(),
         });
         verification::save(repo.path(), &record).unwrap();
@@ -7043,7 +7295,7 @@ fn main() -> ExitCode {
             "{out}"
         );
         assert!(
-            out.contains("headed"),
+            out.contains("measured Chromium E2E"),
             "human confirmation cannot replace measured evidence: {out}"
         );
         assert_eq!(env.pr_ready_call_log, vec![7; 4]);

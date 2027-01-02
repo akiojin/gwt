@@ -228,7 +228,9 @@ impl<R: Remote> Engine<'_, R> {
             .map(|(id, _)| id.clone())
             .collect();
         for item in self.outbox.load() {
-            if item.state == OutboxState::Unconfirmed {
+            // A held post is still reconciled by normal topic reads. Do not
+            // let it consume one of the limited forced reads every round.
+            if item.state == OutboxState::Unconfirmed && !item.awaiting_receipt() {
                 if let Some(id) = self.destination(state, ledger, &item).topic {
                     // Marked, not only listed: the post may not be sent again
                     // before this read finished, in this round or a later one.
@@ -270,7 +272,7 @@ impl<R: Remote> Engine<'_, R> {
         let topic = state.topics.get_mut(id).expect("a listed topic");
         // Cleared only by reaching the end below, so a failure keeps it set.
         topic.unread = true;
-        let (key, number) = (topic.key, topic.number);
+        let number = topic.number;
         let repository = state.repository_id.clone().unwrap_or_default();
         let mut position = self.store.position(number);
         if position.older.is_none() {
@@ -358,7 +360,7 @@ impl<R: Remote> Engine<'_, R> {
         }
         // The position is saved last: a crash in between reads these again,
         // and both the Board and the ledger ignore what they already hold.
-        round.received += self.accept(key, id, &repository, arrivals, ledger, now)?;
+        round.received += self.accept(state, id, &repository, arrivals, ledger, now)?;
         self.store.save_position(number, &position)?;
         let topic = state.topics.get_mut(id).expect("a listed topic");
         topic.unread = !finished || topic.seen != position.checking;
@@ -369,19 +371,22 @@ impl<R: Remote> Engine<'_, R> {
     /// were found among them.
     fn accept(
         &self,
-        key: TopicKey,
+        state: &SyncState,
         topic: &str,
         repository: &str,
         arrivals: Vec<Arrival>,
         ledger: &mut Ledger,
         now: UtcTimestamp,
     ) -> Result<usize, Failure> {
+        let key = state.topics[topic].key;
+        let waiting = self.outbox.load();
         let mut entries: Vec<BoardEntry> = Vec::new();
         let mut shared: Vec<Shared> = Vec::new();
         for Arrival { comment, thread } in arrivals {
             let known = ledger
                 .entry_of(&comment.id)
-                .and_then(|entry| ledger.get(entry));
+                .and_then(|entry| ledger.get(entry))
+                .filter(|post| post.topic == topic && post.thread == thread);
             if known.is_some_and(|known| known.account.is_none()) {
                 continue;
             }
@@ -399,6 +404,15 @@ impl<R: Remote> Engine<'_, R> {
             let Some(entry) = wire::decode(&comment, key, parent.as_deref(), now) else {
                 continue;
             };
+            // The public marker may have been copied to another discussion
+            // or thread. Never learn a local post's route from that copy.
+            let pending = waiting.iter().find(|item| item.entry.id == entry.id);
+            let reply_to = (comment.id != thread).then_some(thread.as_str());
+            if pending.is_some_and(|item| {
+                !self.destination(state, ledger, item).matches(topic, reply_to)
+            }) {
+                continue;
+            }
             let introduces = entry.person_question.as_ref();
             if let Some(it) = introduces.and_then(|part| part.introduces.as_ref()) {
                 // Before the ledger has it, so that a round that ends early
@@ -411,7 +425,7 @@ impl<R: Remote> Engine<'_, R> {
                 // A round that ended early may not have put it on the Board,
                 // which takes a post only once. Edited since, it can name
                 // another post, whose author nobody has on record.
-                if entry.id == recorded {
+                if pending.is_none() && entry.id == recorded {
                     entries.push(entry);
                 }
                 continue;
@@ -423,30 +437,23 @@ impl<R: Remote> Engine<'_, R> {
                 comment: comment.id,
                 // GitHub names nobody for a deleted account. Without a name
                 // the post would pass for one of this machine.
-                account: Some(comment.author)
-                    .filter(|account| !account.is_empty())
-                    .or_else(|| Some(DELETED_ACCOUNT.to_string())),
+                account: pending.is_none().then(|| {
+                    if comment.author.is_empty() {
+                        DELETED_ACCOUNT.to_string()
+                    } else {
+                        comment.author
+                    }
+                }),
             });
-            if ledger.get(&entry.id).is_none() {
+            if pending.is_none() && ledger.get(&entry.id).is_none() {
                 entries.push(entry);
             }
         }
-        let waiting: Vec<_> = self
-            .outbox
-            .load()
-            .into_iter()
-            .map(|item| item.entry.id)
-            .collect();
-        entries.retain(|entry| !waiting.contains(&entry.id));
         let settled: Vec<_> = shared
             .iter()
+            .filter(|item| item.account.is_none())
             .map(|item| item.entry.clone())
-            .filter(|id| waiting.contains(id))
             .collect();
-        // One that waited here is ours, whatever account GitHub names.
-        for item in shared.iter_mut().filter(|it| waiting.contains(&it.entry)) {
-            item.account = None;
-        }
         // Who wrote a post is known before anybody can read it.
         ledger.record(shared)?;
         let received = coordination::import_remote_entries(self.root, entries)
@@ -519,24 +526,55 @@ impl<R: Remote> Engine<'_, R> {
             .filter(|item| item.is_sendable())
             .map(|item| item.entry.id.clone())
             .collect();
+        let mut paused = std::collections::HashSet::new();
         let mut writes = 0;
         for mut item in items {
             if !item.is_sendable() {
                 continue;
             }
+            // board-remote-discussion-sync FR-012. A crash can leave our
+            // receipt on disk before the outbox removal. A read skips known
+            // comments, so finish that removal here without another write.
+            let entry = &item.entry;
+            let mut destination = self.destination(state, ledger, &item);
+            if item.state == OutboxState::Unconfirmed
+                && ledger.get(&entry.id).is_some_and(|post| {
+                    post.account.is_none()
+                        && destination.matches(&post.topic, post.reply_to())
+                })
+            {
+                self.outbox.remove(&entry.id)?;
+                waiting.retain(|id| id != &entry.id);
+                continue;
+            }
+            // A request prepared by an old writer can arrive after our
+            // lookup. Absence alone cannot clear that uncertainty (FR-012).
+            if item.awaiting_receipt()
+                || (item.state == OutboxState::Unconfirmed
+                    && !item.retry_after_lookup
+                    && wire::may_have_legacy_stamp(entry))
+            {
+                paused.insert(entry.id.clone());
+                if !item.awaiting_receipt() {
+                    item.hold_for_receipt();
+                    self.outbox.update(&item)?;
+                }
+                continue;
+            }
             // An answer follows its question even when the question needs
             // another round.
-            let entry = &item.entry;
-            if entry
+            let mut parents = entry
                 .parent_id
                 .iter()
-                .chain(item.question.iter().filter(|id| *id != &entry.id))
-                .any(|id| waiting.contains(id))
-            {
+                .chain(item.question.iter().filter(|id| *id != &entry.id));
+            if parents.clone().any(|id| paused.contains(id)) {
+                paused.insert(entry.id.clone());
+                continue;
+            }
+            if parents.any(|id| waiting.contains(id)) {
                 round.more = true;
                 continue;
             }
-            let mut destination = self.destination(state, ledger, &item);
             if item.state == OutboxState::Unconfirmed
                 && destination
                     .topic
@@ -569,6 +607,7 @@ impl<R: Remote> Engine<'_, R> {
             // Written down before the request: a crash from here on leaves a
             // post that is searched for, never one that is silently repeated.
             item.state = OutboxState::Unconfirmed;
+            item.retry_after_lookup = true;
             item.attempts += 1;
             self.outbox.update(&item)?;
             writes += 1;
@@ -679,4 +718,10 @@ struct Destination {
     /// Top-level comment to answer; `None` opens a thread.
     thread: Option<String>,
     key: TopicKey,
+}
+
+impl Destination {
+    fn matches(&self, topic: &str, reply_to: Option<&str>) -> bool {
+        self.topic.as_deref() == Some(topic) && self.thread.as_deref() == reply_to
+    }
 }

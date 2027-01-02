@@ -54,7 +54,7 @@ function Heading({ screen, project, phone, actions }) {
   return <header className="settings-toolbar">
     <h2 className="settings-heading">{screen === "project" ? say`Project settings` : say`gwt settings`}</h2>
     {screen === "project"
-      ? <p className="settings-scope">{say`These apply only to ${<b key="name">{project.name}</b>}.`} {phone ? say`The rest is set on the computer.` : other(say`gwt settings`)}</p>
+      ? <p className="settings-scope">{phone ? say`The settings of ${<b key="name">{project.name}</b>}. The rest is set on the computer.` : <>{say`These apply only to ${<b key="name">{project.name}</b>}.`} {other(say`gwt settings`)}</>}</p>
       : <p className="settings-scope">{say`These apply to every project on this computer.`} {project.root ? other(say`Project settings`) : null}</p>}
   </header>;
 }

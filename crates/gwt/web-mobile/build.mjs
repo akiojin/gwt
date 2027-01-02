@@ -12,20 +12,25 @@ const root = path.resolve(here, "../../..");
 // At the address that never changes; `index.html` names the folder of the rest.
 const FIXED = { "manifest.webmanifest": path.join(here, "manifest.webmanifest") };
 for (const name of ["icon.png", "icon-maskable.png", "apple-touch-icon.png"]) FIXED[name] = path.join(root, "assets/icons", name);
-const OWN = ["page.css", "words.js", "page.js", "link.js", "store.js", "together.js", "camera.js", "device.js", "conversion.js", "terminal.js", "touch-scroll.js", "project.js", "project.css", "screen-frame.js", "uploads.js"];
+const OWN = ["page.css", "words.js", "page.js", "link.js", "store.js", "together.js", "camera.js", "device.js", "conversion.js", "terminal.js", "touch-scroll.js", "project.js", "plain-words.js", "pictures.js", "project.css", "screen-frame.js", "uploads.js"];
 const SHARED = {
   "say.js": path.join(here, "../web/say.js"),
   "words-ja.js": path.join(here, "../web/words/ja.js"),
   "vendor/jsQR.js": path.join(here, "vendor/jsQR.js"),
   "vendor/jsQR-LICENSE.txt": path.join(here, "vendor/jsQR-LICENSE.txt"),
   "vendor/xterm.mjs": path.join(here, "../web/vendor/xterm/xterm.mjs"),
+  "outbox.js": path.join(here, "../web/outbox.js"),
   "composer-files.js": path.join(here, "../web/composer-files.js"),
+  "markdown-tree.js": path.join(here, "../web-react/src/hosts/markdown-tree.js"),
   "terminal-output-buffer.js": path.join(here, "../web/terminal-output-buffer.js"),
   "terminal-copy-shortcut.js": path.join(here, "../web/terminal-copy-shortcut.js"),
   "terminal-input-commit.js": path.join(here, "../web/terminal-input-commit.js"),
   "terminal-wheel-scroll.js": path.join(here, "../web/terminal-wheel-scroll.js"),
   "vendor/xterm.css": path.join(here, "../web/vendor/xterm/xterm.css"),
   "vendor/tokens.css": path.join(here, "../web/styles/tokens.css"),
+  "vendor/site-motions.css": path.join(here, "../web/styles/site-motions.css"),
+  "vendor/site.css": path.join(here, "../web/styles/site.css"),
+  "vendor/people.png": path.join(here, "../web/site/people.png"),
 };
 
 /// The frame has no origin, so no file is its `'self'`: its one script stands in
@@ -53,6 +58,10 @@ export async function build(target) {
   const moved = xterm.replace('"../../terminal-output-buffer.js"', '"../terminal-output-buffer.js"');
   if (moved === xterm) throw new Error("xterm.mjs no longer asks for terminal-output-buffer.js");
   files.set("vendor/xterm.mjs", moved);
+  // The PM's face: its picture lies beside the style sheet that shows it.
+  const site = files.get("vendor/site.css").toString("utf8"), beside = site.replaceAll('"/site/people.png"', '"people.png"');
+  if (beside === site) throw new Error("site.css no longer asks for people.png");
+  files.set("vendor/site.css", beside);
   files.set("screen.html", await screenPage());
   const html = await readFile(path.join(here, "index.html"), "utf8");
   const hash = createHash("sha256").update(html);

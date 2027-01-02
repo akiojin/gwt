@@ -51,6 +51,7 @@ use gwt_github::{client::ApiError, SpecOpsError};
 use serde::{Deserialize, Serialize};
 
 use crate::scheduler::{SchedulerRuntimeStopRequest, SchedulerWaitSubject};
+use crate::worktree_inventory::WorktreeEntry;
 
 use super::CliEnv;
 
@@ -1391,9 +1392,10 @@ fn classify_bound_pty_runtime(
         identity.session_id == session_id
             && identity.execution_binding.owner_kind == ledger.owner.kind.as_str()
             && identity.execution_binding.owner_number == ledger.owner.number
-            && dunce::canonicalize(&identity.worktree_path).is_ok_and(|path| {
-                worktree_binding_hash(&path) == generation.identity.worktree_binding_hash
-            })
+            && dunce::canonicalize(&identity.worktree_path).map_or_else(
+                |_| folder_is_gone(&identity.worktree_path),
+                |path| worktree_binding_hash(&path) == generation.identity.worktree_binding_hash,
+            )
             && execution_binding_authorizes_lifecycle_descendant(
                 ledger,
                 generation,
@@ -1401,6 +1403,13 @@ fn classify_bound_pty_runtime(
                 &identity.execution_binding.identity,
             )
     })
+}
+
+/// Nothing is at `path` any more. A folder that merely cannot be looked at is
+/// not gone.
+fn folder_is_gone(path: &Path) -> bool {
+    path.is_absolute()
+        && matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
 }
 
 /// Read a startup candidate's exact durable Session holder without scanning
@@ -1420,32 +1429,42 @@ pub fn startup_candidate_holder_identity(
     let holder_path = sessions_dir.join(format!("{}.toml", candidate.session_id));
     let holder = match gwt_agent::inspect_session_path(&holder_path) {
         gwt_agent::SessionPathState::Present(holder) => holder,
-        gwt_agent::SessionPathState::Missing => return Ok(None),
+        gwt_agent::SessionPathState::Missing => {
+            note_kept_generation(candidate, "its Session record is missing");
+            return Ok(None);
+        }
         gwt_agent::SessionPathState::Error(error) => return Err(error),
     };
     // Lifecycle transitions leave the durable Session bound to an authentic
     // earlier head. Read the owner ledger so missing worktree publications
     // still reach the reaper's leased repair/revalidation below.
-    let Some(ledger) = load_owner_generation_ledger(&candidate.worktree, candidate.owner)? else {
+    let ledger = load_owner_generation_ledger(&candidate.worktree, candidate.owner)?;
+    let Some((ledger, current)) = ledger.as_ref().and_then(|ledger| {
+        let current = ledger.current_generation()?;
+        (execution_binding_for_generation(ledger, current) == candidate.execution_binding)
+            .then_some((ledger, current))
+    }) else {
+        note_kept_generation(candidate, "its record changed meanwhile");
         return Ok(None);
     };
-    let Some(current) = ledger.current_generation() else {
-        return Ok(None);
-    };
-    if execution_binding_for_generation(&ledger, current) != candidate.execution_binding {
-        return Ok(None);
-    }
-    Ok(gwt_agent::SessionExecutionIdentity::from_session(&holder)
+    let identity = gwt_agent::SessionExecutionIdentity::from_session(&holder)
         .ok()
-        .flatten()
-        .filter(|identity| {
-            execution_binding_authorizes_lifecycle_descendant(
-                &ledger,
-                current,
-                &candidate.session_id,
-                &identity.execution_binding.identity,
-            )
-        }))
+        .flatten();
+    if identity.is_none() {
+        note_kept_generation(candidate, "its Session does not say which run it holds");
+    }
+    Ok(identity.filter(|identity| {
+        let holds = execution_binding_authorizes_lifecycle_descendant(
+            ledger,
+            current,
+            &candidate.session_id,
+            &identity.execution_binding.identity,
+        ) || session_was_bound_before_the_rebuild(ledger, current, identity);
+        if !holds {
+            note_kept_generation(candidate, "its Session belongs to another run");
+        }
+        holds
+    }))
 }
 
 /// Issue #3457 / Issue #3472: identify the current generation's holder when no
@@ -2333,7 +2352,90 @@ pub fn reap_startup_defunct_active_generation(
         Some(expected_session),
         protected_exact_sessions,
         None,
+        None,
     )
+}
+
+type KeptGenerations = std::collections::BTreeMap<(PathBuf, u64), (String, &'static str)>;
+
+/// Why the last look at an Active generation left it to its holder.
+static KEPT_GENERATIONS: std::sync::Mutex<KeptGenerations> =
+    std::sync::Mutex::new(KeptGenerations::new());
+
+fn kept_generations() -> std::sync::MutexGuard<'static, KeptGenerations> {
+    KEPT_GENERATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Issue #9883: a generation that stays held says why. The scan looks every
+/// minute, so the log gets a reason once until it changes.
+pub(crate) fn note_kept_generation(
+    candidate: &StartupActiveGenerationCandidate,
+    why: &'static str,
+) {
+    let kept = (candidate.generation_id.clone(), why);
+    let before = kept_generations().insert(
+        (candidate.worktree.clone(), candidate.owner.number),
+        kept.clone(),
+    );
+    if before.as_ref() != Some(&kept) {
+        tracing::info!(
+            owner_kind = candidate.owner.kind.as_str(),
+            owner_number = candidate.owner.number,
+            generation_id = %candidate.generation_id,
+            session_id = %candidate.session_id,
+            why,
+            "an Active generation stays with its holder"
+        );
+    }
+}
+
+pub(crate) fn forget_kept_generation(worktree: &Path, owner_number: u64) {
+    if let Ok(worktree) = dunce::canonicalize(worktree) {
+        kept_generations().remove(&(worktree, owner_number));
+    }
+}
+
+/// What [`note_kept_generation`] was last told about this worktree's owner.
+pub(crate) fn kept_generation_reason(worktree: &Path, owner_number: u64) -> Option<&'static str> {
+    let worktree = dunce::canonicalize(worktree).ok()?;
+    kept_generations()
+        .get(&(worktree, owner_number))
+        .map(|(_, why)| *why)
+}
+
+/// Whether `current` was minted by a rebuild of this owner's ledger, which
+/// imports the flat record of the worktree (Issue #8582).
+fn generation_is_of_a_rebuilt_ledger(current: &ExecutionGeneration) -> bool {
+    current.identity.predecessor_generation_id.is_none()
+        && current
+            .identity
+            .session_binding_id
+            .starts_with("legacy-ecr-")
+}
+
+/// Issue #9883: a project that moved gets its ledgers rebuilt in the new
+/// folder, while the Session that a rebuilt one names as its holder still
+/// carries the binding from before. That binding differs in the generation, or,
+/// when the ledger had been imported before too, only in the head that names
+/// the former folder. It can never match again, so such a holder is judged by
+/// its processes alone.
+fn session_was_bound_before_the_rebuild(
+    ledger: &ExecutionGenerationLedger,
+    current: &ExecutionGeneration,
+    holder: &gwt_agent::SessionExecutionIdentity,
+) -> bool {
+    generation_is_of_a_rebuilt_ledger(current)
+        && holder.session_id == current.identity.initial_session_id
+        && ledger.lifecycle_events.is_empty()
+        && ledger.takeovers.is_empty()
+        && !execution_binding_authorizes_lifecycle_descendant(
+            ledger,
+            current,
+            &holder.session_id,
+            &holder.execution_binding.identity,
+        )
 }
 
 fn reap_active_generation(
@@ -2342,8 +2444,13 @@ fn reap_active_generation(
     expected_session: Option<&gwt_agent::SessionExecutionIdentity>,
     protected_exact_sessions: &[gwt_agent::SessionExecutionIdentity],
     snapshot: Option<&crate::SchedulerWindowSnapshot>,
+    asked_by_pm: Option<&str>,
 ) -> io::Result<StartupActiveGenerationReapOutcome> {
     validate_owner(candidate.owner)?;
+    let kept = |why| {
+        note_kept_generation(candidate, why);
+        StartupActiveGenerationReapOutcome::Unchanged
+    };
     gwt_agent::validate_session_id_path_component(&candidate.session_id)
         .map_err(|error| invalid_generation_data(format!("invalid Session id: {error}")))?;
     if candidate.generation_id != candidate.execution_binding.generation_id
@@ -2353,9 +2460,13 @@ fn reap_active_generation(
                 || expected.execution_binding.owner_number != candidate.owner.number
         })
     {
-        return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+        return Ok(kept("its Session belongs to another task"));
     }
     let operation_id = startup_active_reaper_operation_id(candidate);
+    let protected = |why| {
+        note_kept_generation(candidate, why);
+        StartupActiveGenerationReapOutcome::Protected
+    };
     // Issue #3964: a refused relaunch materializes the worktree again and
     // publishes nothing into it, so the strict read below would fail on a
     // missing pointer for exactly the owners this reaper exists for. The
@@ -2377,13 +2488,13 @@ fn reap_active_generation(
                 )
             })?;
         let Some(owner_current) = owner_ledger.current_generation().cloned() else {
-            return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+            return Ok(kept("its record names no current run"));
         };
         if owner_current.identity.generation_id != candidate.generation_id
             || owner_current.identity.worktree_binding_hash != context.worktree_binding_hash
             || owner_current.identity.session_binding_id != candidate.execution_binding.binding_id
         {
-            return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+            return Ok(kept("its record changed meanwhile"));
         }
 
         let latest_lifecycle = owner_ledger
@@ -2437,7 +2548,14 @@ fn reap_active_generation(
         if owner_ledger.effective_status_for(&owner_current) != ExecutionControlStatus::Active
             || execution_binding_for_generation(&owner_ledger, &owner_current)
                 != candidate.execution_binding
-            || !execution_binding_authorizes_lifecycle_descendant(
+        {
+            return Ok(kept("its record changed meanwhile"));
+        }
+        let before_rebuild = expected_session.is_some_and(|expected| {
+            session_was_bound_before_the_rebuild(&owner_ledger, &owner_current, expected)
+        });
+        if !before_rebuild
+            && !execution_binding_authorizes_lifecycle_descendant(
                 &owner_ledger,
                 &owner_current,
                 &candidate.session_id,
@@ -2445,12 +2563,14 @@ fn reap_active_generation(
                     &expected.execution_binding.identity
                 }),
             )
-            || current_generation_has_prepared_transaction(
-                &owner_ledger,
-                &owner_current.identity.generation_id,
-            )
         {
-            return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+            return Ok(kept("its Session belongs to another run"));
+        }
+        if current_generation_has_prepared_transaction(
+            &owner_ledger,
+            &owner_current.identity.generation_id,
+        ) {
+            return Ok(kept("another start of this task is being prepared"));
         }
         gwt_agent::with_session_path_lease(sessions_dir, &candidate.session_id, |session_state| {
             let reason = if let (gwt_agent::SessionPathState::Missing, Some(snapshot)) =
@@ -2465,12 +2585,12 @@ fn reap_active_generation(
                     },
                 );
                 if !fresh {
-                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                    return Ok(protected("the list of open windows is too old"));
                 }
                 if gwt_agent::active_launch_handshake_path(sessions_dir, &candidate.session_id)
                     .try_exists()?
                 {
-                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                    return Ok(protected("its agent is being started"));
                 }
                 let mut pane = "absent";
                 for window in &snapshot.windows {
@@ -2481,7 +2601,7 @@ fn reap_active_generation(
                             && window.issue_number == Some(candidate.owner.number))
                     {
                         if crate::scheduler::idle_window_is_alive(window.status) {
-                            return Ok(StartupActiveGenerationReapOutcome::Protected);
+                            return Ok(protected("a window of this task is open"));
                         }
                         if names_holder {
                             pane = "terminal";
@@ -2495,7 +2615,7 @@ fn reap_active_generation(
                     .stop_only_reason(candidate.owner.number)
                     .is_some()
                 {
-                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                    return Ok(protected("this task was stopped"));
                 }
                 let runtime = classify_bound_pty_runtime(
                     sessions_dir,
@@ -2504,31 +2624,39 @@ fn reap_active_generation(
                     &owner_current,
                 )?;
                 if runtime != ExactSessionRuntimeDisposition::ChildExited {
-                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                    return Ok(protected("its agent may still be running"));
                 }
                 format!("{MISSING_SESSION_REAPER_REASON}holder pane {pane}; recorded PTY PID/start identity has no surviving process")
             } else {
                 let gwt_agent::SessionPathState::Present(session) = session_state else {
-                    return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                    return Ok(kept("its Session record is missing or unreadable"));
                 };
                 let Some(exact_session) =
                     gwt_agent::SessionExecutionIdentity::from_session(&session)
                         .ok()
                         .flatten()
                 else {
-                    return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                    return Ok(kept("its Session does not say which run it holds"));
                 };
-                if Some(&exact_session) != expected_session
-                    || dunce::canonicalize(&session.worktree_path).ok().as_ref()
-                        != Some(&context.worktree)
+                // Issue #9883: a project that moved and was bound again leaves
+                // its Sessions naming the former folder. The identity above
+                // already ties this one to the generation, and nothing can be
+                // at work in a folder that is not there.
+                if Some(&exact_session) != expected_session {
+                    return Ok(kept("its Session changed meanwhile"));
+                }
+                let left_behind = folder_is_gone(&session.worktree_path);
+                if dunce::canonicalize(&session.worktree_path).ok().as_ref()
+                    != Some(&context.worktree)
+                    && !left_behind
                 {
-                    return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                    return Ok(kept("its Session works in another folder"));
                 }
                 if protected_exact_sessions
                     .iter()
-                    .any(|protected| protected == &exact_session)
+                    .any(|session| session == &exact_session)
                 {
-                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                    return Ok(protected("its agent is being restored"));
                 }
                 // An operator stop revokes its runtime, not the recoverable owner.
                 // Keep that authority while the exact stop's operator hold remains,
@@ -2543,36 +2671,42 @@ fn reap_active_generation(
                     .stop_only_reason(candidate.owner.number)
                     .is_some()
                 {
-                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                    return Ok(protected("this task was stopped"));
                 }
                 match gwt_agent::read_session_active_launch_handshake_under_lease(
                     sessions_dir,
                     &exact_session,
                 ) {
                     Ok(None) => {}
-                    Ok(Some(_)) | Err(_) => {
-                        return Ok(StartupActiveGenerationReapOutcome::Unchanged)
-                    }
+                    Ok(Some(_)) | Err(_) => return Ok(kept("its agent is being started")),
                 }
-                let (reason, exact_terminal) = match classify_exact_session_runtime(
-                    sessions_dir,
-                    &exact_session,
-                )? {
+                // Processes of a Session from before the rebuild are told by its
+                // id alone, whichever run they name.
+                let runtime = if before_rebuild {
+                    classify_unrecorded_session_runtime(sessions_dir, &exact_session.session_id)?
+                } else {
+                    classify_exact_session_runtime(sessions_dir, &exact_session)?
+                };
+                let (reason, exact_terminal) = match runtime {
                     // The first launch of a task is Active before its process is
                     // there, and says so by its receipt until it stands. One that
-                    // gwt itself died in is for the recovery of the next start.
+                    // gwt itself died in is for the recovery of the next start,
+                    // and one into a folder that is gone since never goes on.
                     ExactSessionRuntimeDisposition::Absent
                     | ExactSessionRuntimeDisposition::HostDead
-                        if crate::session_launch::recovery::first_launch_is_under_way(
-                            sessions_dir,
-                            &exact_session,
-                        ) =>
+                        if !(before_rebuild && left_behind)
+                            && crate::session_launch::recovery::first_launch_is_under_way(
+                                sessions_dir,
+                                &exact_session,
+                            ) =>
                     {
-                        return Ok(StartupActiveGenerationReapOutcome::Protected)
+                        return Ok(protected("its agent is being started"))
                     }
                     ExactSessionRuntimeDisposition::Absent => (
                         "startup recovery found no runtime for the exact Active holder",
-                        true,
+                        !before_rebuild
+                            || left_behind
+                            || holder_status_permits_generation_reclaim(session.status),
                     ),
                     ExactSessionRuntimeDisposition::Terminal(_) => (
                         "startup recovery found an exact terminal Active holder",
@@ -2598,10 +2732,13 @@ fn reap_active_generation(
                     | ExactSessionRuntimeDisposition::Unknown => ("", false),
                 };
                 if !exact_terminal {
-                    return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                    return Ok(kept("its agent may still be running"));
                 }
 
-                reason.to_string()
+                match asked_by_pm {
+                    Some(asked) => format!("{reason}; the PM asked for it: {asked}"),
+                    None => reason.to_string(),
+                }
             };
 
             let current = owner_ledger.current_generation().cloned().ok_or_else(|| {
@@ -2623,7 +2760,7 @@ fn reap_active_generation(
                 || record.status != ExecutionControlStatus::Active
                 || record.settled_at.is_some()
             {
-                return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                return Ok(kept("its record failed a check"));
             }
             super::verification_record::archive_untracked_work_events_for_recovery(
                 &context.worktree,
@@ -2660,6 +2797,7 @@ fn reap_active_generation(
                     "startup reaper readback is not Blocked",
                 ));
             }
+            forget_kept_generation(&candidate.worktree, candidate.owner.number);
             Ok(StartupActiveGenerationReapOutcome::Reaped)
         })
     })
@@ -2720,7 +2858,7 @@ pub(crate) fn recover_missing_monitor_holder(
         execution_binding: execution_binding_for_generation(&ledger, current),
         replay_operation_id: None,
     };
-    match reap_active_generation(&candidate, sessions_dir, None, &[], Some(snapshot)) {
+    match reap_active_generation(&candidate, sessions_dir, None, &[], Some(snapshot), None) {
         Ok(
             StartupActiveGenerationReapOutcome::Reaped
             | StartupActiveGenerationReapOutcome::Replayed,
@@ -2940,7 +3078,14 @@ fn revoked_live_holder_refusal(
     if !holder.has_lifecycle_recovery_evidence() && holder.exact_resume_session_id().is_none() {
         return None;
     }
-    live_active_owner_generation(worktree, record.owner_number).map(|_| {
+    // The second look finds a process of a holder whose binding is not the one
+    // of this generation.
+    let runs = live_active_owner_generation(worktree, record.owner_number).is_some()
+        || matches!(
+            classify_unrecorded_session_runtime(&gwt_core::paths::gwt_sessions_dir(), session_id),
+            Ok(ExactSessionRuntimeDisposition::Live)
+        );
+    runs.then_some({
         "the holder agent has started and is still live; revoking the Monitor row does not settle its execution"
     })
 }
@@ -3922,7 +4067,7 @@ fn append_holder_worktree_facts(
 
 /// Issue #3934: diagnose any owner in this repository without owning it.
 pub fn diagnose_owner(worktree: &Path, owner: ExecutionOwnerKey) -> OwnerExecutionDiagnosis {
-    diagnose_owner_with(worktree, owner, true)
+    OwnerDiagnosisPass::new(worktree).diagnose(owner)
 }
 
 /// Issue #7851: the same diagnosis for a fleet-wide read. A persisted
@@ -3932,14 +4077,38 @@ pub fn diagnose_owner_without_settlement_recheck(
     worktree: &Path,
     owner: ExecutionOwnerKey,
 ) -> OwnerExecutionDiagnosis {
-    diagnose_owner_with(worktree, owner, false)
+    diagnose_owner_with(&OwnerDiagnosisPass::new(worktree), owner, false)
+}
+
+/// One read-only execution observation of a project's Issues. Modern ledgers
+/// are read per owner; the legacy fallback can visit the same folders for
+/// every owner without a ledger (issue-auto-improve-monitor AC-8121b).
+pub(crate) struct OwnerDiagnosisPass<'a> {
+    root: &'a Path,
+    legacy_worktrees: OnceCell<Vec<WorktreeEntry>>,
+    legacy_records: RefCell<HashMap<PathBuf, Option<Box<ExecutionControlRecord>>>>,
+}
+
+impl<'a> OwnerDiagnosisPass<'a> {
+    pub(crate) fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            legacy_worktrees: OnceCell::new(),
+            legacy_records: RefCell::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn diagnose(&self, owner: ExecutionOwnerKey) -> OwnerExecutionDiagnosis {
+        diagnose_owner_with(self, owner, true)
+    }
 }
 
 fn diagnose_owner_with(
-    worktree: &Path,
+    pass: &OwnerDiagnosisPass<'_>,
     owner: ExecutionOwnerKey,
     recheck_settlement: bool,
 ) -> OwnerExecutionDiagnosis {
+    let worktree = pass.root;
     let mut diagnosis = OwnerExecutionDiagnosis {
         schema_version: 1,
         owner_kind: owner.kind,
@@ -3979,7 +4148,7 @@ fn diagnose_owner_with(
     let contents = match read_owner_ledger_from_dir(&context.owner_dir) {
         Ok(Some(contents)) => contents,
         Ok(None) => {
-            diagnose_legacy_active_owner(&context.worktree, owner, &mut diagnosis);
+            diagnose_legacy_active_owner(&context.worktree, owner, &mut diagnosis, pass);
             return diagnosis;
         }
         Err(error) => {
@@ -4091,8 +4260,22 @@ fn diagnose_owner_with(
             .ok()
             .flatten()
     });
+    // A holder that the ledger does not know by its binding may have processes
+    // recorded under another one, so they are looked for by its id alone.
+    let holder_is_bound = holder_identity.as_ref().is_some_and(|holder| {
+        execution_binding_authorizes_lifecycle_descendant(
+            &ledger,
+            current,
+            &holder_session_id,
+            &holder.execution_binding.identity,
+        )
+    });
     let runtime = match &holder_identity {
-        Some(identity) => match classify_exact_session_runtime(&sessions_dir, identity) {
+        Some(identity) => match if holder_is_bound {
+            classify_exact_session_runtime(&sessions_dir, identity)
+        } else {
+            classify_unrecorded_session_runtime(&sessions_dir, &identity.session_id)
+        } {
             Ok(runtime) => Some(runtime),
             Err(error) => {
                 diagnosis.warnings.push(error.to_string());
@@ -4166,12 +4349,31 @@ fn diagnose_owner_with(
             ) || (holder_permits
                 && matches!(runtime, Some(ExactSessionRuntimeDisposition::Terminal(_))));
             diagnosis.reclaimable = runtime_releases;
+            let scan_knows_the_holder = holder_is_bound
+                || holder.as_ref().zip(holder_identity.as_ref()).is_some_and(
+                    |(session, identity)| {
+                        let folder = &session.worktree_path;
+                        let same_folder =
+                            worktree_binding_hash(folder) == current.identity.worktree_binding_hash;
+                        let absent =
+                            matches!(runtime, Some(ExactSessionRuntimeDisposition::Absent));
+                        session_was_bound_before_the_rebuild(&ledger, current, identity)
+                            && (folder_is_gone(folder)
+                                || (same_folder && (holder_permits || !absent)))
+                    },
+                );
             let worktree_is_gone =
                 runtime_releases && current_generation_worktree_is_gone(worktree, owner.number);
             if worktree_is_gone {
                 diagnosis.recommended_recovery = "issue.monitor.stop".to_string();
                 diagnosis.recommended_recovery_reason = format!(
                     "The holder and its worktree are gone, and the scan reaper only visits listed worktrees. The PM can release this generation with issue.monitor.stop params {{\"number\":{},\"reason\":\"release a generation whose worktree was deleted\"}}; generation_release in its answer reports the result.",
+                    owner.number,
+                );
+            } else if runtime_releases && !scan_knows_the_holder {
+                diagnosis.recommended_recovery = "issue.monitor.stop".to_string();
+                diagnosis.recommended_recovery_reason = format!(
+                    "The holder is gone, but its Session belongs to another run, so the scan reaper leaves this generation alone. The PM can release it with issue.monitor.stop params {{\"number\":{},\"reason\":\"release stranded execution\"}}.",
                     owner.number,
                 );
             } else if runtime_releases {
@@ -4216,32 +4418,49 @@ fn diagnose_owner_with(
     diagnosis
 }
 
+#[cfg(test)]
+thread_local! {
+    static LEGACY_OWNER_RECORD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn read_legacy_active_record(
+    worktree: &Path,
+) -> Result<Option<Box<ExecutionControlRecord>>, String> {
+    #[cfg(test)]
+    LEGACY_OWNER_RECORD_READS.with(|reads| reads.set(reads.get() + 1));
+    let contents =
+        read_record_contents(worktree).map_err(|error| format!("{}: {error}", worktree.display()))?;
+    Ok(contents
+        .and_then(|contents| serde_json::from_str::<ExecutionControlRecord>(&contents).ok())
+        .filter(|record| record.status == ExecutionControlStatus::Active)
+        .map(hydrate_recovery_envelopes)
+        .map(Box::new))
+}
+
 /// Read-only pre-generation diagnosis, including a PM in another worktree.
 fn diagnose_legacy_active_owner(
     worktree: &Path,
     owner: ExecutionOwnerKey,
     diagnosis: &mut OwnerExecutionDiagnosis,
+    pass: &OwnerDiagnosisPass<'_>,
 ) {
     let inspect = |path: &Path, diagnosis: &mut OwnerExecutionDiagnosis| {
-        let contents = match read_record_contents(path) {
-            Ok(Some(contents)) => contents,
-            Ok(None) => return false,
-            Err(error) => {
-                diagnosis
-                    .warnings
-                    .push(format!("{}: {error}", path.display()));
-                return false;
-            }
+        use std::collections::hash_map::Entry;
+        let mut records = pass.legacy_records.borrow_mut();
+        let record = match records.entry(path.to_path_buf()) {
+            Entry::Occupied(existing) => existing.into_mut(),
+            Entry::Vacant(entry) => match read_legacy_active_record(path) {
+                Ok(record) => entry.insert(record),
+                Err(error) => {
+                    diagnosis.warnings.push(error);
+                    return false;
+                }
+            },
         };
-        let Ok(record) = serde_json::from_str::<ExecutionControlRecord>(&contents)
-            .map(hydrate_recovery_envelopes)
-        else {
+        let Some(record) = record.as_deref() else {
             return false;
         };
-        if record.owner_kind != owner.kind
-            || record.owner_number != owner.number
-            || record.status != ExecutionControlStatus::Active
-        {
+        if record.owner_kind != owner.kind || record.owner_number != owner.number {
             return false;
         }
         // A damaged generation pointer is not a legacy execution.
@@ -4267,7 +4486,7 @@ fn diagnose_legacy_active_owner(
             diagnosis.recommended_recovery_reason =
                 "A generation pointer exists without its owner ledger; this is damaged generation authority, not a legacy execution."
                     .to_string();
-        } else if !integrity_ok(&record) {
+        } else if !integrity_ok(record) {
             diagnosis.recommended_recovery = "unavailable".to_string();
             diagnosis.recommended_recovery_reason =
                 "The legacy Active execution failed integrity validation; it cannot be imported safely."
@@ -4278,15 +4497,20 @@ fn diagnose_legacy_active_owner(
     if inspect(worktree, diagnosis) {
         return;
     }
-    match crate::worktree_inventory::enumerate_worktrees(worktree, None) {
-        Ok(worktrees) => {
-            for entry in worktrees {
-                if entry.path != worktree && inspect(&entry.path, diagnosis) {
-                    break;
-                }
+    let worktrees = match pass.legacy_worktrees.get() {
+        Some(worktrees) => worktrees,
+        None => match crate::worktree_inventory::enumerate_worktrees(worktree, None) {
+            Ok(worktrees) => pass.legacy_worktrees.get_or_init(|| worktrees),
+            Err(error) => {
+                diagnosis.warnings.push(error.to_string());
+                return;
             }
+        },
+    };
+    for entry in worktrees {
+        if entry.path != worktree && inspect(&entry.path, diagnosis) {
+            break;
         }
-        Err(error) => diagnosis.warnings.push(error.to_string()),
     }
 }
 
@@ -5848,11 +6072,7 @@ fn session_binding_authorizes_generation(
     session_id: &str,
     session_state: &gwt_agent::SessionPathState,
 ) -> io::Result<bool> {
-    let legacy_unbound_compatibility = current.identity.predecessor_generation_id.is_none()
-        && current
-            .identity
-            .session_binding_id
-            .starts_with("legacy-ecr-");
+    let legacy_unbound_compatibility = generation_is_of_a_rebuilt_ledger(current);
     gwt_agent::validate_session_id_path_component(session_id)
         .map_err(|error| invalid_generation_data(format!("invalid Session id: {error}")))?;
     let session = match session_state {
@@ -5882,11 +6102,7 @@ fn durable_session_binding_authorizes_generation(
     session_id: &str,
     session: &gwt_agent::Session,
 ) -> io::Result<bool> {
-    let legacy_unbound_compatibility = current.identity.predecessor_generation_id.is_none()
-        && current
-            .identity
-            .session_binding_id
-            .starts_with("legacy-ecr-");
+    let legacy_unbound_compatibility = generation_is_of_a_rebuilt_ledger(current);
     let Some(binding) = session.execution_binding.as_ref() else {
         return Ok(legacy_unbound_compatibility);
     };
@@ -5928,19 +6144,21 @@ fn rebuilt_generation_outlived_foreign_session(
     current: &ExecutionGeneration,
     session: &gwt_agent::Session,
 ) -> io::Result<bool> {
-    let rebuilt = current.identity.predecessor_generation_id.is_none()
-        && current
-            .identity
-            .session_binding_id
-            .starts_with("legacy-ecr-");
+    let rebuilt = generation_is_of_a_rebuilt_ledger(current);
     let Some(binding) = session.execution_binding.as_ref() else {
         return Ok(false);
     };
     if !rebuilt
-        || ledger
-            .generations
-            .iter()
-            .any(|generation| generation.identity.generation_id == binding.identity.generation_id)
+        || execution_binding_authorizes_lifecycle_descendant(
+            ledger,
+            current,
+            &session.id,
+            &binding.identity,
+        )
+        || ledger.generations.iter().any(|generation| {
+            generation.identity.generation_id == binding.identity.generation_id
+                && generation.identity.generation_id != current.identity.generation_id
+        })
     {
         return Ok(false);
     }
@@ -6368,6 +6586,23 @@ pub(crate) fn with_current_pr_mutation_execution_binding_lease<T>(
         CurrentExecutionBindingAuthority::PrMutation,
         operation,
     )
+}
+
+/// Whether `expected` may still deliver its Issue, asked from a scan. An owner
+/// that is busy with its own operation is an error, not a long wait.
+pub(crate) fn pr_mutation_execution_binding_is_current(
+    sessions_dir: &Path,
+    expected: &gwt_agent::SessionExecutionBinding,
+) -> io::Result<bool> {
+    with_current_execution_binding_lease_wait(
+        sessions_dir,
+        expected,
+        Some(ACTIVE_BINDING_LEASE_WAIT),
+        ACTIVE_BINDING_LEASE_WAIT,
+        CurrentExecutionBindingAuthority::PrMutation,
+        || (),
+    )
+    .map(|current| current.is_some())
 }
 
 /// Dedicated Issue #4214 dispatch authority. The caller must independently
@@ -14400,7 +14635,10 @@ pub enum ExecutionCommand {
     OwnerStatus {
         owner: ExecutionOwnerKey,
     },
-    Complete,
+    /// `pr` names the delivery when the branch's PRs cannot settle the choice.
+    Complete {
+        pr: Option<u64>,
+    },
     Blocked {
         reason: String,
         missing_verification: Option<String>,
@@ -15500,7 +15738,7 @@ fn autonomous_verification_block_refusal(
          (launch_route: autonomous), so a missing user or visual verification \
          is not a blocker: nobody is watching by design. Record \
          `{label} n/a (autonomous)` in the PR body. Run the required automated \
-         verification, including headed E2E for UI changes, hand off a Ready PR \
+         verification, including measured browser E2E for UI changes, hand off a Ready PR \
          for CI auto-merge, and settle this execution normally. If \
          something else is genuinely blocking you, describe that blocker and \
          record `{label} n/a (autonomous)` (or `{label} deferred`) as a separate \
@@ -19123,6 +19361,51 @@ fn require_absent_pm_repair_target(session: &gwt_agent::Session) -> io::Result<(
     }
 }
 
+/// Issue #9883: a Session that names the former folder of a moved project has
+/// no worktree there to repair in. What it still holds is released, by the same
+/// proof as the scan uses. `None` when that is not this Session.
+fn release_repair_target_of_a_moved_project(
+    invocation_scope: &Path,
+    session_id: &str,
+    reason: &str,
+) -> Option<io::Result<StartupActiveGenerationReapOutcome>> {
+    gwt_agent::validate_session_id_path_component(session_id).ok()?;
+    let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let gwt_agent::SessionPathState::Present(session) =
+        gwt_agent::inspect_session_path(&sessions_dir.join(format!("{session_id}.toml")))
+    else {
+        return None;
+    };
+    if !folder_is_gone(&session.worktree_path) {
+        return None;
+    }
+    // Only this repository's own ledgers are read, so a Session of another one
+    // is never found here.
+    let worktrees = crate::worktree_inventory::worktree_paths(invocation_scope).ok()?;
+    let scan = inspect_startup_active_generation_ledgers(&worktrees);
+    let candidate = scan.candidates.iter().find(|candidate| {
+        candidate.session_id == session_id && candidate.replay_operation_id.is_none()
+    })?;
+    if crate::persistence::waits_at_a_limit(&candidate.worktree, session_id) {
+        return Some(Ok(StartupActiveGenerationReapOutcome::Protected));
+    }
+    Some(
+        startup_candidate_holder_identity(&sessions_dir, candidate).and_then(|holder| {
+            let Some(holder) = holder else {
+                return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+            };
+            reap_active_generation(
+                candidate,
+                &sessions_dir,
+                Some(&holder),
+                &[],
+                None,
+                Some(reason),
+            )
+        }),
+    )
+}
+
 fn run_pm_session_repair(
     invocation_scope: &Path,
     session_id: &str,
@@ -19133,6 +19416,30 @@ fn run_pm_session_repair(
     if !crate::cli::pm::caller_is_registered_pm(invocation_scope) {
         out.push_str("execution: targeted repair refused — requires this repository's registered PM; inspect pm.status\n");
         return Ok(2);
+    }
+    match release_repair_target_of_a_moved_project(invocation_scope, session_id, reason) {
+        None => {}
+        Some(Ok(
+            StartupActiveGenerationReapOutcome::Reaped
+            | StartupActiveGenerationReapOutcome::Replayed,
+        )) => {
+            out.push_str(&format!(
+                "execution: repaired — the project moved and nothing runs Session {session_id}, so its Active generation was released with an audit entry; the Issue can be launched again\n"
+            ));
+            return Ok(0);
+        }
+        Some(Ok(_)) => {
+            out.push_str(&format!(
+                "execution: targeted repair refused — the project moved, but Session {session_id} may still be running, is waiting at a usage limit (close its window to give it up), or was stopped by a person; inspect execution.status for the owner Issue\n"
+            ));
+            return Ok(2);
+        }
+        Some(Err(error)) => {
+            out.push_str(&format!(
+                "execution: targeted repair refused — {error}; inspect execution.status for the owner Issue\n"
+            ));
+            return Ok(2);
+        }
     }
     let requester = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .expect("registered PM has an ambient Session");
@@ -20043,7 +20350,7 @@ fn run_impl<E: CliEnv>(
     if let ExecutionCommand::SettleDelivered { reason } = &command {
         return run_settle_delivered(env, &worktree, &session_id, reason, out, refusal);
     }
-    if matches!(&command, ExecutionCommand::Complete) {
+    if matches!(&command, ExecutionCommand::Complete { .. }) {
         // Issue #4544 AC-3: a launch that stopped at a provider permission
         // prompt did not run unattended, whatever else it produced. Checked
         // before the Work-event gate because it is about the whole execution
@@ -20084,7 +20391,7 @@ fn run_impl<E: CliEnv>(
         | ExecutionCommand::SettleDelivered { .. } => {
             unreachable!("handled above")
         }
-        ExecutionCommand::Complete => {
+        ExecutionCommand::Complete { pr } => {
             // T-247: completion cannot paper over unhandled prompt
             // obligations — settle or defer them first.
             if let Some(reason) =
@@ -20108,7 +20415,7 @@ fn run_impl<E: CliEnv>(
                 record.as_ref().map(|record| record.owner_number),
             );
             let mut expected_verification_hash =
-                match super::completion_pr::admit(env, &session_id, None, None, out) {
+                match super::completion_pr::admit(env, &session_id, None, pr, out) {
                     Ok(hash) => hash,
                     Err(reason) => {
                         out.push_str(&format!("execution: completion refused — {reason}\n"));
@@ -25092,6 +25399,89 @@ mod tests {
         }
     }
 
+    /// Issue #9883: a project that moved leaves its Sessions naming the former
+    /// folder. The scan, and the PM who asks for one, release a holder that
+    /// ended. Neither releases one that still runs.
+    #[test]
+    fn a_holder_that_names_the_former_folder_is_released_once_it_ended() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session_env = unset_live_session_env();
+        for (by_pm, running) in [(false, false), (false, true), (true, false), (true, true)] {
+            let label = format!("by the PM {by_pm}, running {running}");
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let temp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(temp.path()).unwrap();
+            let (before, after) = (root.join("before"), root.join("after"));
+            fs::create_dir(&before).unwrap();
+            crate::cli::trusted_store::init_git_repo_with_origin(&before);
+            let owner = generation_owner();
+            let session_id = "holder-of-the-former-folder";
+            let (_, identity) = startup_reaper_active_fixture(&before, owner, session_id);
+            let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+            if running {
+                let started = crate::process::host_process_start_time(std::process::id()).unwrap();
+                gwt_agent::SessionRuntimeState::for_execution_process(
+                    gwt_agent::AgentStatus::Running,
+                    &identity,
+                    1,
+                    started,
+                    std::process::id(),
+                    started,
+                )
+                .save(&gwt_agent::runtime_state_path(&sessions_dir, session_id))
+                .unwrap();
+            }
+            let session_path = sessions_dir.join(format!("{session_id}.toml"));
+            let session_bytes = fs::read(&session_path).unwrap();
+            fs::rename(&before, &after).unwrap();
+            relocation::rebind(&after, &before).unwrap();
+
+            let outcome = if by_pm {
+                release_repair_target_of_a_moved_project(&after, session_id, "stranded")
+                    .expect("the ledger still names this Session")
+            } else {
+                let scan = inspect_startup_active_generation_ledgers(std::slice::from_ref(&after));
+                assert_eq!(scan.candidates.len(), 1, "{label}: {:?}", scan.failures);
+                let holder = startup_candidate_holder_identity(&sessions_dir, &scan.candidates[0])
+                    .unwrap()
+                    .expect("the ledger names its holder");
+                reap_startup_defunct_active_generation(
+                    &scan.candidates[0],
+                    &sessions_dir,
+                    &holder,
+                    &[],
+                )
+            }
+            .unwrap();
+
+            let ledger = load_generation_ledger(&after, owner).unwrap().unwrap();
+            assert_eq!(
+                (outcome, ledger.current_effective_status().unwrap()),
+                if running {
+                    (
+                        StartupActiveGenerationReapOutcome::Unchanged,
+                        ExecutionControlStatus::Active,
+                    )
+                } else {
+                    (
+                        StartupActiveGenerationReapOutcome::Reaped,
+                        ExecutionControlStatus::Blocked,
+                    )
+                },
+                "{label}"
+            );
+            let told = ledger
+                .lifecycle_events
+                .iter()
+                .any(|event| event.reason.contains("the PM asked for it: stranded"));
+            assert_eq!(told, by_pm && !running, "{label}");
+            assert_eq!(fs::read(&session_path).unwrap(), session_bytes, "{label}");
+        }
+    }
+
     /// Live and ambiguous exact runtime evidence are both zero-mutation
     /// outcomes, including every Session/runtime/authority byte.
     #[test]
@@ -26112,6 +26502,22 @@ mod tests {
         assert!(!crate::cli::trusted_store::under_trusted_management(
             &legacy_worktree
         ));
+
+        let issues = [6101, 6102, 6103, 6104, owner.number, 6105, 6106, 6107];
+        let before = LEGACY_OWNER_RECORD_READS.with(std::cell::Cell::get);
+        let observed = crate::scheduler_worker::read_execution_observations(&main, &issues);
+        assert_eq!(observed.len(), issues.len());
+        for (number, observation) in observed {
+            assert_eq!(observation.process_held, number == owner.number);
+        }
+        assert_eq!(
+            LEGACY_OWNER_RECORD_READS.with(std::cell::Cell::get) - before,
+            2,
+            "one scheduler observation of eight owners reads each of the two worktrees once"
+        );
+        fs::remove_file(&legacy_path).unwrap();
+        let next = crate::scheduler_worker::read_execution_observations(&main, &issues);
+        assert!(!next[&owner.number].process_held);
     }
 
     #[test]
@@ -37267,7 +37673,7 @@ exit 1
                 None,
                 "the verification record execution.reopen consumed must still hand off a PR"
             );
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 0, "{out}");
             let completed = load(dir.path()).unwrap().unwrap();
             assert_eq!(completed.status, ExecutionControlStatus::Completed);
@@ -37453,7 +37859,7 @@ exit 1
             // record settles so older readers are released (Issue #4590), so
             // `execution.complete` reports the settlement the audit recorded
             // instead of manufacturing a delivery.
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 0, "{out}");
             assert!(
                 out.contains("already settled as No Action") && out.contains("not a completion"),
@@ -38642,7 +39048,7 @@ exit 1
             });
             acquired_rx.recv().unwrap();
 
-            let complete = run_governed_cmd(dir.path(), ExecutionCommand::Complete)
+            let complete = run_governed_cmd(dir.path(), ExecutionCommand::Complete { pr: None })
                 .expect_err("completion must contend on the owner lease");
             assert!(
                 complete.error.to_string().contains("retry"),
@@ -38998,7 +39404,7 @@ exit 1
             )
             .unwrap();
 
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 2, "{out}");
             assert!(out.contains("permission_prompt_regression"), "{out}");
             assert!(out.contains("codex"), "{out}");
@@ -39123,7 +39529,7 @@ exit 1
                 "Issue #1 にコメントを追加して",
             )
             .unwrap();
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 2, "{out}");
             assert!(out.contains("open action obligations"), "{out}");
             assert!(out.contains("issue_update"), "{out}");
@@ -39143,7 +39549,7 @@ exit 1
             )
             .unwrap();
             assert_eq!(code, 0, "{out}");
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(
                 code, 0,
                 "already settled records report idempotently: {out}"
@@ -39265,7 +39671,7 @@ exit 1
             // Unauthorized settle from a non-owner session. The refusal keeps
             // its takeover handoff; the retired self-improvement capture note
             // (T-124) must not appear (AC-R4).
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 2, "{out}");
             assert!(out.contains("execution.adopt"), "{out}");
             assert!(!out.contains("Self-improvement"), "{out}");
@@ -39297,7 +39703,7 @@ exit 1
             settled.status = ExecutionControlStatus::Completed;
             settled.settled_at = Some(UtcTimestamp::now());
             save(dir.path(), &settled).unwrap();
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 2, "{out}");
             assert!(!out.contains("Self-improvement"), "{out}");
         }
@@ -39432,7 +39838,7 @@ exit 1
                 // Starting without a Host/Work is correctly rejected; seed the fixture.
                 save_build_state(dir.path(), "sess-op", Some(3248), true);
 
-                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
                 assert_eq!(code, 2, "{out}");
                 assert!(
                     gwt_core::skill_state::load(dir.path(), "build-spec")
@@ -39456,7 +39862,7 @@ exit 1
                 });
                 env.client.fail_create_comment_after(0);
                 let (code, out) =
-                    run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete))
+                    run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete { pr: None }))
                         .expect("completed execution must survive named history write failure");
                 assert_eq!(code, 0, "{out}");
                 assert!(
@@ -39481,7 +39887,7 @@ exit 1
                     "named history fetch unavailable".into(),
                 ));
                 let (code, out) =
-                    run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete))
+                    run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete { pr: None }))
                         .expect("completed replay must survive named history read failure");
                 assert_eq!(code, 0, "{out}");
                 assert!(
@@ -39494,7 +39900,7 @@ exit 1
                 env.client.fail_create_comment_after(1);
                 for _ in 0..2 {
                     let (code, out) =
-                        run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete))
+                        run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete { pr: None }))
                             .unwrap();
                     assert_eq!(code, 0, "{out}");
                     assert!(!out.contains("warning"), "{out}");
@@ -39550,7 +39956,7 @@ exit 1
             // local build lifecycle open after the execution was settled.
             save_build_state(dir.path(), "sess-op", Some(3248), true);
 
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 0, "{out}");
             assert!(
                 !gwt_core::skill_state::load(dir.path(), "build-spec")
@@ -39561,7 +39967,7 @@ exit 1
             let after = load(dir.path()).unwrap().unwrap();
             assert_eq!(after, completed);
             let state = gwt_core::skill_state::load(dir.path(), "build-spec").unwrap();
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 0, "{out}");
             assert_eq!(
                 gwt_core::skill_state::load(dir.path(), "build-spec").unwrap(),
@@ -39585,7 +39991,7 @@ exit 1
                 save_build_state(dir.path(), build_session, build_owner, true);
                 let before = gwt_core::skill_state::load(dir.path(), "build-spec").unwrap();
                 save_covering_evidence(dir.path(), "sess-op", false);
-                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
                 assert_eq!(code, 0, "{out}");
                 assert_eq!(
                     gwt_core::skill_state::load(dir.path(), "build-spec").unwrap(),
@@ -39638,13 +40044,13 @@ exit 1
                     );
                 }
 
-                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete)
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None })
                     .expect("Completed build bookkeeping failures must only warn");
                 assert_eq!(code, 0, "{out}");
                 let completed = load(dir.path()).unwrap().unwrap();
                 assert_eq!(completed.status, ExecutionControlStatus::Completed);
                 let completed_bytes = record_contents(dir.path()).unwrap();
-                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
                 assert_eq!(code, 0, "{out}");
                 let output = crate::cli::hook::event_dispatcher::handle_with_input(
                     "Stop",
@@ -39730,7 +40136,7 @@ exit 1
                     fs::set_permissions(&path, permissions).unwrap();
                 }
 
-                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
                 assert_eq!(code, 0, "{out}");
                 assert_eq!(load(dir.path()).unwrap().unwrap(), completed);
                 assert!(
@@ -39778,7 +40184,7 @@ exit 1
             save(dir.path(), &active_record("sess-op")).unwrap();
 
             // T-111: completion without tool-generated evidence is refused.
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 2, "{out}");
             assert!(out.contains("verify.run"), "{out}");
             assert_eq!(
@@ -39813,7 +40219,7 @@ exit 1
                 &["git --version".to_string()],
             )
             .unwrap();
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 0, "{out}");
             assert!(out.contains("completed"), "{out}");
             let completed = load(dir.path()).unwrap().unwrap();
@@ -40326,7 +40732,7 @@ exit 1
             fs::write(&receipt_path, "{not json").unwrap();
             let mut completed = None;
             for _ in 0..2 {
-                let (code, out) = run_cmd(&fixture.repo, ExecutionCommand::Complete)
+                let (code, out) = run_cmd(&fixture.repo, ExecutionCommand::Complete { pr: None })
                     .expect("receipt cleanup failure must not refuse completion");
                 assert_eq!(code, 0, "{out}");
                 assert_eq!(
@@ -40600,7 +41006,7 @@ exit 1
             )
             .unwrap();
 
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 2, "{out}");
             assert!(out.contains("failing"), "{out}");
 
@@ -40745,7 +41151,7 @@ exit 1
             save(dir.path(), &active_record("sess-owner")).unwrap();
             save_covering_evidence(dir.path(), "sess-op", false);
 
-            let result = run_governed_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let result = run_governed_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(result.exit_code, 2, "{}", result.output);
             assert!(result.output.contains("refused"), "{}", result.output);
             let refusal = result.refusal.expect("authority typed refusal");
@@ -41946,7 +42352,7 @@ exit 1
                 &["git --version".to_string()],
             )
             .unwrap();
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None }).unwrap();
             assert_eq!(code, 0, "{out}");
         }
 
@@ -41957,7 +42363,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
             let dir = tempfile::tempdir().unwrap();
-            let err = run_cmd(dir.path(), ExecutionCommand::Complete)
+            let err = run_cmd(dir.path(), ExecutionCommand::Complete { pr: None })
                 .expect_err("missing GWT_SESSION_ID must fail");
             assert!(err.to_string().contains("GWT_SESSION_ID"), "{err}");
         }

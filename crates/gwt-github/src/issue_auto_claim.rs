@@ -1,5 +1,8 @@
 //! Machine-readable GitHub Issue comment claims for the auto-improve monitor.
 
+use gwt_core::public_identity::{
+    computer_part, marker_of, same_computer as same_queue_owner, without_former_name,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -10,6 +13,7 @@ use crate::{
 
 const CLAIM_BEGIN: &str = "<!-- gwt-auto-improve-claim v1 -->";
 const CLAIM_END: &str = "<!-- /gwt-auto-improve-claim -->";
+const AUTO_CLAIM_ID_PREFIX: &str = "gwt-auto-improve:";
 pub const QUEUED_LABEL: &str = "gwt-queued";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -365,7 +369,7 @@ pub fn foreign_claim_on<C: IssueClient + ?Sized>(
     now: &str,
 ) -> OwnerMutationResult<Option<ClaimComment>> {
     for &issue in issues {
-        let claims = fetch_claims(client, IssueNumber(issue), None)
+        let claims = fetch_claims(client, IssueNumber(issue), |_| false)
             .map_err(OwnerMutationError::PreSubmit)?;
         if let Some(claim) = select_winning_claim(&claims, now)
             .filter(|claim| !same_queue_owner(&claim.owner, owner))
@@ -505,7 +509,7 @@ pub fn offer_hand_over<C: IssueClient + ?Sized>(
             "the person must be a GitHub account name".into(),
         ));
     }
-    let claims = fetch_claims(client, issue_number, None)?;
+    let claims = fetch_claims(client, issue_number, |_| false)?;
     if let Some(running) = select_winning_claim(&claims, now) {
         return Ok(HandOverOutcome::Refused(format!(
             "{} works on the Issue until {}",
@@ -561,7 +565,7 @@ pub fn withdraw_hand_over<C: IssueClient + ?Sized>(
     owner: &str,
     now: &str,
 ) -> Result<HandOverOutcome, ApiError> {
-    let offers: Vec<_> = fetch_claims(client, issue_number, None)?
+    let offers: Vec<_> = fetch_claims(client, issue_number, |_| false)?
         .into_iter()
         .filter(|claim| {
             claim_is_queued(claim, now)
@@ -585,7 +589,7 @@ pub fn decline_hand_over<C: IssueClient + ?Sized>(
     owner: &str,
     now: &str,
 ) -> Result<HandOverOutcome, ApiError> {
-    let claims = fetch_claims(client, issue_number, None)?;
+    let claims = fetch_claims(client, issue_number, |_| false)?;
     let me = client.authenticated_login()?;
     let Some(offer) = claims.iter().find(|claim| {
         claim_is_queued(claim, now)
@@ -838,7 +842,9 @@ fn fetch_rivals<C: IssueClient + ?Sized>(
     claim: &ClaimComment,
     now: &str,
 ) -> Result<Vec<ClaimComment>, ApiError> {
-    let claims = fetch_claims(client, issue_number, Some((&claim.claim_id, &claim.owner)))?;
+    let claims = fetch_claims(client, issue_number, |candidate| {
+        claim_identity_matches(candidate, claim, issue_number)
+    })?;
     Ok(without_answered_offers(client, claims, now))
 }
 
@@ -896,8 +902,20 @@ pub fn renew_claim_with_work_mutation<C: IssueClient + ?Sized>(
             "renew claim owner identity is missing".to_string(),
         )));
     }
+    let public_owner = without_former_name(owner);
+    let migrating = public_owner != owner;
+    // A legacy identifier can contain the former owner. Only migrate the
+    // automatic launch's opaque proposal ID, which must remain unchanged.
+    if !is_public_claim_owner(&public_owner)
+        || (migrating && !is_public_auto_claim_id(claim_id))
+    {
+        return Ok(ClaimRenewOutcome::NotRenewed {
+            reason: "the claim does not have a recognized public renewal identity".to_string(),
+            conflicting_claims: Vec::new(),
+        });
+    }
     let matches_identity = |claim: &ClaimComment| {
-        claim.issue_number == issue_number.0 && claim.claim_id == claim_id && claim.owner == owner
+        claim_mutation_matches(claim, issue_number, claim_id, owner, &public_owner)
     };
     let conflicts = |claims: &[ClaimComment]| {
         claims
@@ -906,7 +924,7 @@ pub fn renew_claim_with_work_mutation<C: IssueClient + ?Sized>(
             .cloned()
             .collect::<Vec<_>>()
     };
-    let claims = fetch_claims(client, issue_number, Some((claim_id, owner)))
+    let claims = fetch_claims(client, issue_number, matches_identity)
         .map_err(OwnerMutationError::PreSubmit)?;
     let conflicting_claims = conflicts(&claims);
     let Some(existing) = claims
@@ -925,7 +943,19 @@ pub fn renew_claim_with_work_mutation<C: IssueClient + ?Sized>(
             conflicting_claims,
         });
     }
-    if existing.heartbeat_at.as_str() >= now && existing.expires_at.as_str() >= expires_at {
+    // The scheduler retains the original owner even after the remote comment
+    // is public. Its normal Live holder rules apply once migration is done.
+    let rewriting_legacy_owner = migrating && existing.owner == owner;
+    if rewriting_legacy_owner && (existing.expires_at.as_str() <= now || expires_at <= now) {
+        return Ok(ClaimRenewOutcome::NotRenewed {
+            reason: "an expired legacy claim cannot be renewed".to_string(),
+            conflicting_claims,
+        });
+    }
+    if !rewriting_legacy_owner
+        && existing.heartbeat_at.as_str() >= now
+        && existing.expires_at.as_str() >= expires_at
+    {
         return Ok(ClaimRenewOutcome::Renewed {
             claim: existing.clone(),
             conflicting_claims,
@@ -937,6 +967,9 @@ pub fn renew_claim_with_work_mutation<C: IssueClient + ?Sized>(
         ))
     })?;
     let mut renewed = existing.clone();
+    if rewriting_legacy_owner {
+        renewed.owner = public_owner.clone();
+    }
     if renewed.heartbeat_at.as_str() < now {
         renewed.heartbeat_at = now.to_string();
     }
@@ -944,13 +977,14 @@ pub fn renew_claim_with_work_mutation<C: IssueClient + ?Sized>(
         renewed.expires_at = expires_at.to_string();
     }
     client.patch_comment_mutation(comment_id, &render_claim_work_comment(&renewed, work))?;
-    let readback = fetch_claims(client, issue_number, Some((claim_id, owner)))
+    let readback = fetch_claims(client, issue_number, matches_identity)
         .map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
     let observed = readback
         .iter()
         .find(|claim| {
             claim.comment_id == Some(comment_id)
                 && matches_identity(claim)
+                && claim.owner == renewed.owner
                 && claim.status == ClaimStatus::Active
                 && claim.heartbeat_at >= renewed.heartbeat_at
                 && claim.expires_at >= renewed.expires_at
@@ -1014,15 +1048,6 @@ enum ClaimResolution {
     Blocked(ClaimComment),
     Lost(ClaimComment),
     NoWinner,
-}
-
-fn same_queue_owner(left: &str, right: &str) -> bool {
-    fn host_user(owner: &str) -> Option<&str> {
-        let (prefix, pid) = owner.rsplit_once(':')?;
-        (prefix.contains(':') && !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
-            .then_some(prefix)
-    }
-    left == right || matches!((host_user(left), host_user(right)), (Some(a), Some(b)) if a == b)
 }
 
 fn classify_claim_resolution(
@@ -1090,6 +1115,35 @@ fn active_own_claims_except(
         .collect()
 }
 
+fn is_public_auto_claim_id(claim_id: &str) -> bool {
+    claim_id
+        .strip_prefix(AUTO_CLAIM_ID_PREFIX)
+        .is_some_and(|proposal| uuid::Uuid::parse_str(proposal).is_ok())
+}
+
+fn is_public_claim_owner(owner: &str) -> bool {
+    marker_of(owner).is_some_and(|marker| {
+        computer_part(owner).and_then(|computer| computer.strip_suffix(":gwt")) == Some(marker)
+    })
+}
+
+/// The terminal record is public. The old synchronous scheduler put the
+/// owner inside the claim ID as well. Use the existing comment ID for that
+/// terminal record while keeping the original identity in the local result.
+fn render_ended_claim(claim: &ClaimComment, comment_id: CommentId) -> String {
+    let mut ended = claim.clone();
+    ended.owner = without_former_name(&claim.owner);
+    if claim.claim_id.starts_with(AUTO_CLAIM_ID_PREFIX) {
+        if !is_public_auto_claim_id(&claim.claim_id) {
+            ended.claim_id = format!("gwt-terminal:{}", comment_id.0);
+        }
+        if !is_public_claim_owner(&ended.owner) {
+            ended.owner = "gwt:terminal:0".to_string();
+        }
+    }
+    render_claim_comment(&ended)
+}
+
 fn terminalize_claims<C: IssueClient + ?Sized>(
     client: &C,
     claims: Vec<ClaimComment>,
@@ -1101,7 +1155,7 @@ fn terminalize_claims<C: IssueClient + ?Sized>(
             continue;
         };
         claim.status = status.clone();
-        client.patch_comment(comment_id, &render_claim_comment(&claim))?;
+        client.patch_comment(comment_id, &render_ended_claim(&claim, comment_id))?;
         if terminalized.is_none() {
             terminalized = Some(claim);
         }
@@ -1135,8 +1189,7 @@ fn terminalize_claims_mutation<C: IssueClient + ?Sized>(
             continue;
         };
         claim.status = status.clone();
-        if let Err(error) = client.patch_comment_mutation(comment_id, &render_claim_comment(&claim))
-        {
+        if let Err(error) = client.patch_comment_mutation(comment_id, &render_ended_claim(&claim, comment_id)) {
             return Err(promote_mutation_error_after_submission(error, submitted));
         }
         submitted = true;
@@ -1249,13 +1302,13 @@ pub fn release_claim<C: IssueClient + ?Sized>(
             "release claim owner identity is missing".to_string(),
         ));
     }
-    let claims = fetch_claims(client, issue_number, Some((claim_id, owner)))?
+    let public_owner = without_former_name(owner);
+    let matches_identity = |claim: &ClaimComment| {
+        claim_mutation_matches(claim, issue_number, claim_id, owner, &public_owner)
+    };
+    let claims = fetch_claims(client, issue_number, matches_identity)?
         .into_iter()
-        .filter(|claim| {
-            claim.claim_id == claim_id
-                && claim.owner == owner
-                && claim.issue_number == issue_number.0
-        })
+        .filter(matches_identity)
         .collect::<Vec<_>>();
     let observed = claims.first().cloned();
     let released = terminalize_claims(
@@ -1284,14 +1337,14 @@ pub fn release_claim_mutation<C: IssueClient + ?Sized>(
             "release claim owner identity is missing".to_string(),
         )));
     }
-    let claims = fetch_claims(client, issue_number, Some((claim_id, owner)))
+    let public_owner = without_former_name(owner);
+    let matches_identity = |claim: &ClaimComment| {
+        claim_mutation_matches(claim, issue_number, claim_id, owner, &public_owner)
+    };
+    let claims = fetch_claims(client, issue_number, matches_identity)
         .map_err(OwnerMutationError::PreSubmit)?
         .into_iter()
-        .filter(|claim| {
-            claim.claim_id == claim_id
-                && claim.owner == owner
-                && claim.issue_number == issue_number.0
-        })
+        .filter(matches_identity)
         .collect::<Vec<_>>();
     let observed = claims.first().cloned();
     let released = terminalize_claims_mutation(
@@ -1320,21 +1373,37 @@ fn claim_identity_matches(
         && requested.issue_number == issue_number.0
 }
 
-/// `own` is the claim id and owner the caller acts for. A person without write
-/// access who works on their own has a claim nobody else counts, and it is
-/// still theirs to read back, renew and release.
+// A pending operation still carries the original owner after a migration.
+// Its alternate spelling must be one of this computer's public markers with
+// the original PID. A new-format caller does not gain access to an old claim.
+fn claim_mutation_matches(
+    claim: &ClaimComment,
+    issue: IssueNumber,
+    claim_id: &str,
+    owner: &str,
+    public_owner: &str,
+) -> bool {
+    claim.issue_number == issue.0
+        && claim.claim_id == claim_id
+        && (claim.owner == owner
+            || (public_owner != owner
+                && marker_of(&claim.owner).is_some()
+                && same_queue_owner(&claim.owner, public_owner)
+                && claim.owner.rsplit_once(':').map(|(_, pid)| pid)
+                    == public_owner.rsplit_once(':').map(|(_, pid)| pid)))
+}
+
+/// A person without write access who works on their own has a claim nobody
+/// else counts. Still include that claim for its exact owner when applicable.
 fn fetch_claims<C: IssueClient + ?Sized>(
     client: &C,
     issue_number: IssueNumber,
-    own: Option<(&str, &str)>,
+    is_own: impl Fn(&ClaimComment) -> bool,
 ) -> Result<Vec<ClaimComment>, ApiError> {
     match client.fetch(issue_number, None)? {
         FetchResult::Updated(snapshot) => {
-            let is_own = |claim: &ClaimComment| {
-                own.is_some_and(|(id, owner)| claim.claim_id == id && claim.owner == owner)
-            };
             let mut claims = extract_claim_comments(&snapshot.comments);
-            if !claims.iter().any(is_own) {
+            if !claims.iter().any(&is_own) {
                 claims.extend(
                     snapshot
                         .comments

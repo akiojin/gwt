@@ -33,7 +33,7 @@ use gwt::persistence::WindowProcessStatus;
 // `pm_registry::PM_CYCLE_REPORTING_CLAUSE` for why it is shared.
 use gwt::pm_registry::{
     self, PmLaunchProfile, PmRegistration, PM_CYCLE_REPORTING_CLAUSE,
-    PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_REQUEST_TASK_WAKE_CLAUSE, PM_STEERING_WAKE_CLAUSE,
+    PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_ROUND_REQUESTS_CLAUSE, PM_STEERING_WAKE_CLAUSE,
 };
 use gwt::project_runtime::pm_delivery::{
     pm_status_from_launch_prefs, pm_wake_runtime_is_busy, PmPeriodicWakeInput, PmWakeInput,
@@ -61,10 +61,47 @@ pub(crate) struct PmWakeDecision {
     wake_id: Option<String>,
     pub(crate) window_id: String,
     pub(crate) prompt: String,
-    idle_notifications: std::collections::BTreeMap<String, String>,
+    idle_notifications: std::collections::BTreeMap<String, IdleNotice>,
     // Display-only owner outcome. The owner rechecks its exact retained writer.
     unconfirmed: bool,
     periodic_input: Option<PmPeriodicWakeInput>,
+}
+
+/// The name of a task as the PM hears it, with why its turn was cut off.
+fn idle_label(
+    window: &gwt::PersistedWindowState,
+    early_stop: Option<&str>,
+    reminder: Option<&gwt::idle_watch::Reminder>,
+) -> String {
+    let title = window.purpose_title.as_deref().unwrap_or(&window.title);
+    let title: String = title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(96)
+        .collect();
+    let mut label = match window.linked_issue_number {
+        Some(number) => format!("{title} (#{number})"),
+        None => title,
+    };
+    if let Some(reminder) = reminder {
+        label.push_str(&reminder.words());
+    }
+    if let Some(reason) = early_stop {
+        label.push_str(": ");
+        label.push_str(reason);
+    }
+    label
+}
+
+/// What the PM hears of one agent that rests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IdleNotice {
+    label: String,
+    /// It heard of this stop before (FR-224).
+    again: bool,
 }
 
 /// Issue #3932: retain pane-scoped edges independently of the single composer
@@ -72,7 +109,9 @@ pub(crate) struct PmWakeDecision {
 #[derive(Default)]
 pub(crate) struct AgentIdleWakes {
     running: HashSet<String>,
-    pending: std::collections::BTreeMap<String, String>,
+    pending: std::collections::BTreeMap<String, IdleNotice>,
+    /// The agents at rest, also after the PM was told of them (FR-224).
+    watch: gwt::idle_watch::IdleWatch,
     retry_scheduled: bool,
     delivery_in_flight: Option<PmIdleWakeInFlight>,
     failed_delivery: Option<(PmWakeDelivery, u8)>,
@@ -435,22 +474,54 @@ pub(super) fn pm_standing_durable_work(project_root: &Path) -> std::collections:
     waiting.extend(gwt::request_task_sharing::questions::waiting_for_the_pm(
         project_root,
     ));
+    waiting.extend(answers_for_an_ended_agent(project_root));
     waiting
+}
+
+/// pm-agent FR-229: an agent that asked the user and freed its place goes on
+/// only when the Project Manager queues its Issue again, so the answer is news
+/// for the PM.
+fn answers_for_an_ended_agent(project_root: &Path) -> Vec<String> {
+    use gwt_core::decision_queue::{pending_deliveries, Waiter};
+    let deliveries = match pending_deliveries(project_root) {
+        Ok(deliveries) if deliveries.is_empty() => return Vec::new(),
+        Ok(deliveries) => deliveries,
+        Err(error) => {
+            tracing::warn!(%error, "the answers could not be read for the PM's tick");
+            return Vec::new();
+        }
+    };
+    let path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+    let Ok(prefs) = gwt::load_scheduler_prefs(&path) else {
+        return Vec::new();
+    };
+    prefs
+        .autonomous_records
+        .iter()
+        .filter_map(|record| {
+            let ended = record.work_failure.as_ref()?.session_id.as_deref()?;
+            deliveries
+                .iter()
+                .find(|delivery| {
+                    matches!(&delivery.waiter, Waiter::Session { session_id } if session_id == ended)
+                })
+                .map(|delivery| {
+                    format!("answered:{}:{}", record.issue_number, delivery.decision_id)
+                })
+        })
+        .collect()
 }
 
 /// What a round of the Project Manager starts with, beside its first sentence.
 pub(super) fn supervision_prompt(instruction: &str) -> String {
     format!(
-        "{instruction} {PM_REQUEST_TASK_WAKE_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
+        "{instruction} {PM_ROUND_REQUESTS_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
          {PM_CYCLE_REPORTING_CLAUSE}\r",
     )
 }
 
-/// An actively-looping PM picks new events up in its own next cycle, and a PM
-/// a human just prompted is busy with that conversation — the wake is only
-/// for a loop quiet on both clocks (parked on the budget cap, or dead after a
-/// within-floor stop, with no recent user contact). Same interval knob as the
-/// Stop-gate driver.
+/// A PM that took up a prompt or a wake just now is busy with it: the next wake
+/// is only for one that is quiet on both clocks.
 fn pm_wake_loop_is_quiet(state: &pm_registry::PmLoopState, interval_secs: u64, now: &str) -> bool {
     let instant_is_quiet = |instant: Option<&str>| {
         let Some(instant) = instant else {
@@ -467,8 +538,7 @@ fn pm_wake_loop_is_quiet(state: &pm_registry::PmLoopState, interval_secs: u64, n
             _ => true,
         }
     };
-    instant_is_quiet(state.last_continued_at.as_deref())
-        && instant_is_quiet(state.last_user_prompt_at.as_deref())
+    instant_is_quiet(state.last_user_prompt_at.as_deref())
         && instant_is_quiet(state.last_wake_at.as_deref())
 }
 
@@ -2280,19 +2350,19 @@ impl AppRuntime {
         self.project_state_mut(&context)?
             .pm_wake_seen
             .insert(project_root.to_path_buf(), signals);
-        // Re-arm the budget and stamp the wake clock: new actionable work is
-        // exactly what the park was waiting for, and the stamp keeps the
-        // periodic wake from stacking a second prompt in the same window.
+        // The stamp keeps the periodic wake from stacking a second prompt in
+        // the same window.
         let wake_id = Some(uuid::Uuid::new_v4().to_string());
         if let Err(error) = pm_registry::save_pm_loop_state(
             &loop_path,
             &pm_registry::PmLoopState {
                 last_wake_at: Some(now.to_string()),
                 last_wake_id: wake_id.clone(),
+                in_round: true,
                 ..pm_registry::PmLoopState::default()
             },
         ) {
-            tracing::warn!(%error, "PM wake could not re-arm the loop budget");
+            tracing::warn!(%error, "PM wake could not be recorded");
             return None;
         }
         let mut reasons = fresh;
@@ -2305,12 +2375,12 @@ impl AppRuntime {
             unconfirmed: false,
             idle_notifications: Default::default(),
             prompt: format!(
-                "[gwt] Monitor activity while the PM was idle ({}). Reconcile now: fresh \
-                 `issue.monitor.status`, triage new items, inventory PRs with `pr.list` \
-                 (stale/SUPERSEDED/owner-closed rows: digest, never auto-close). \
-                 {PM_REQUEST_TASK_WAKE_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
+                "{}{}{} \
+                 {PM_ROUND_REQUESTS_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
                  {PM_CYCLE_REPORTING_CLAUSE}\r",
+                pm_registry::PM_ACTIVITY_WAKE_PREFIX,
                 reasons.join(", "),
+                pm_registry::PM_ACTIVITY_WAKE_SUFFIX,
             ),
         })
     }
@@ -2383,24 +2453,9 @@ impl AppRuntime {
             && self.window_hook_states.get(window_id) == Some(&WindowProcessStatus::Running);
         let early_stop = self.pm_agent_early_stop(window_id, current);
         let needs_wake = current == WindowProcessStatus::Idle || early_stop.is_some();
-        let label = (window.preset == WindowPreset::Agent && needs_wake).then(|| {
-            let title = window.purpose_title.as_deref().unwrap_or(&window.title);
-            let title: String = title
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .take(96)
-                .collect();
-            let label = match window.linked_issue_number {
-                Some(number) => format!("{title} (#{number})"),
-                None => title,
-            };
-            match early_stop {
-                Some(reason) => format!("{label}: {reason}"),
-                None => label,
-            }
+        let notice = (window.preset == WindowPreset::Agent && needs_wake).then(|| IdleNotice {
+            label: idle_label(window, early_stop, None),
+            again: false,
         });
         let Some(context) = context else { return };
         let wake_tasks = self.blocking_tasks.clone();
@@ -2423,11 +2478,12 @@ impl AppRuntime {
         }
         if !needs_wake {
             state.pm_agent_idle_wakes.pending.remove(window_id);
-        } else if let Some(label) = label.filter(|_| was_running) {
+            state.pm_agent_idle_wakes.watch.forget(window_id);
+        } else if let Some(notice) = notice.filter(|_| was_running) {
             state
                 .pm_agent_idle_wakes
                 .pending
-                .insert(window_id.to_string(), label);
+                .insert(window_id.to_string(), notice);
             state.pm_agent_idle_wakes.reset_retry_delay();
         }
         self.request_pm_agent_idle_wake(&context, false);
@@ -2453,7 +2509,117 @@ impl AppRuntime {
             }
             state.pm_agent_idle_wakes.running.remove(window_id);
             state.pm_agent_idle_wakes.pending.remove(window_id);
+            state.pm_agent_idle_wakes.watch.forget(window_id);
         }
+    }
+
+    /// Name the agents again that ended their turn, that the PM heard of and
+    /// that nobody moved on (FR-224). gwt looks at every scheduled tick; the PM
+    /// is woken only for one that is due.
+    pub(super) fn remind_pm_of_agents_left(
+        &mut self,
+        project_root: &Path,
+        now: &str,
+        tick: &gwt::pm_quiet::Tick,
+    ) {
+        use gwt::idle_watch::Rest;
+        let Some(context) = self.project_context_for_root(project_root) else {
+            return;
+        };
+        let paused =
+            pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(project_root))
+                .map_or(true, |prefs| prefs.settings.paused);
+        if paused {
+            return;
+        }
+        let at_rest = self.agents_at_rest(&context, tick);
+        let Some(state) = self.project_state_mut(&context) else {
+            return;
+        };
+        let wakes = &mut state.pm_agent_idle_wakes;
+        let rests: std::collections::BTreeMap<String, Rest> = (at_rest.keys())
+            .map(|id| {
+                let rest = if wakes.pending.contains_key(id) {
+                    Rest::BeingTold
+                } else {
+                    at_rest[id]
+                };
+                (id.clone(), rest)
+            })
+            .collect();
+        let due = wakes.watch.look(now, &rests);
+        if due.is_empty() {
+            return;
+        }
+        let notices: Vec<_> = (due.into_iter())
+            .filter_map(|(id, reminder)| {
+                let address = self.window_lookup.get(&id)?;
+                let window = (self.tab(&address.tab_id)?.workspace).window(&address.raw_id)?;
+                let early_stop = self
+                    .window_status(&id)
+                    .and_then(|status| self.pm_agent_early_stop(&id, status));
+                let label = idle_label(window, early_stop, Some(&reminder));
+                Some((id, IdleNotice { label, again: true }))
+            })
+            .collect();
+        tracing::info!(
+            agents = notices.len(),
+            "the PM is reminded of agents that nobody moved on"
+        );
+        if let Some(state) = self.project_state_mut(&context) {
+            state.pm_agent_idle_wakes.pending.extend(notices);
+            state.pm_agent_idle_wakes.reset_retry_delay();
+        }
+        self.request_pm_agent_idle_wake(&context, false);
+    }
+
+    /// The agents of this project's Issues that have a process and no turn.
+    /// One without an Issue belongs to the person who started it.
+    fn agents_at_rest(
+        &self,
+        context: &super::ProjectContext,
+        tick: &gwt::pm_quiet::Tick,
+    ) -> std::collections::BTreeMap<String, gwt::idle_watch::Rest> {
+        use gwt::idle_watch::Rest;
+        use gwt::task_state::{TaskPause, TaskState};
+        let Some(tab) = self.tab(&context.tab_id) else {
+            return Default::default();
+        };
+        let mut at_rest = std::collections::BTreeMap::new();
+        for window in &tab.workspace.persisted().windows {
+            let Some(issue) = window.linked_issue_number else {
+                continue;
+            };
+            let id = super::combined_window_id(&tab.id, &window.id);
+            let Some(status) = self.window_status(&id) else {
+                continue;
+            };
+            let early_stop = self.pm_agent_early_stop(&id, status).is_some();
+            if !crate::runtime_support::window_is_agent_pane(window)
+                || !(status == WindowProcessStatus::Idle || early_stop)
+                || !self.window_has_a_process(&id)
+                || self.scheduler_review_dispatch_windows.contains(&id)
+                || self.window_is_pm(&context.project_root, &id, window)
+            {
+                continue;
+            }
+            // The one decision of how a task stands also says whether anybody
+            // has the next move.
+            let nobody_moves =
+                self.task_standing(&context.project_key, issue)
+                    .is_some_and(|standing| match standing.state {
+                        TaskState::Running => standing.pause == Some(TaskPause::Idle),
+                        TaskState::Stuck => early_stop,
+                        _ => false,
+                    });
+            let rest = if nobody_moves && !tick.rests_for_a_reason(issue) {
+                Rest::Left
+            } else {
+                Rest::Explained
+            };
+            at_rest.insert(id, rest);
+        }
+        at_rest
     }
 
     fn request_pm_agent_idle_wake(&mut self, context: &super::ProjectContext, delayed: bool) {
@@ -2580,16 +2746,16 @@ impl AppRuntime {
         }
         let mut prompt = String::new();
         let mut idle_notifications = std::collections::BTreeMap::new();
-        for (id, label) in &self.project_state(&context)?.pm_agent_idle_wakes.pending {
-            let entry = format!("{}{label}", pm_registry::PM_AGENT_IDLE_WAKE_PREFIX);
-            if prompt.len() + entry.len() > 800 {
+        for (id, notice) in &self.project_state(&context)?.pm_agent_idle_wakes.pending {
+            let entry = format!("{}{}", pm_registry::PM_AGENT_IDLE_WAKE_PREFIX, notice.label);
+            if prompt.len() + entry.len() > 640 {
                 break;
             }
             if !prompt.is_empty() {
                 prompt.push_str(" | ");
             }
             prompt.push_str(&entry);
-            idle_notifications.insert(id.clone(), label.clone());
+            idle_notifications.insert(id.clone(), notice.clone());
         }
         if idle_notifications.is_empty() {
             return None;
@@ -2617,7 +2783,12 @@ impl AppRuntime {
                 .pending
                 .remove(id);
         }
-        prompt.push_str(". Reconcile pane.list and issue.monitor.status; steer the idle agents.\r");
+        prompt.push_str(if idle_notifications.values().any(|notice| notice.again) {
+            pm_registry::PM_AGENT_LEFT_WAKE_SUFFIX
+        } else {
+            pm_registry::PM_AGENT_IDLE_WAKE_SUFFIX
+        });
+        prompt.push('\r');
         Some(PmWakeDecision {
             periodic_input: None,
             project_root: project_root.to_path_buf(),
@@ -2681,12 +2852,12 @@ impl AppRuntime {
         decision: &PmWakeDecision,
     ) {
         if let Some(state) = self.project_state_mut(context) {
-            for (id, label) in &decision.idle_notifications {
+            for (id, notice) in &decision.idle_notifications {
                 state
                     .pm_agent_idle_wakes
                     .pending
                     .entry(id.clone())
-                    .or_insert_with(|| label.clone());
+                    .or_insert_with(|| notice.clone());
             }
         }
     }
@@ -2814,11 +2985,11 @@ impl AppRuntime {
             &pm_registry::PmLoopState {
                 last_wake_at: Some(now.to_string()),
                 last_wake_id: wake_id.clone(),
-                is_one_round: reason == gwt::pm_quiet::Reason::Again,
+                in_round: !matches!(reason, gwt::pm_quiet::Reason::Due(_)),
                 ..pm_registry::PmLoopState::default()
             },
         ) {
-            tracing::warn!(%error, "PM periodic wake could not re-arm the loop budget");
+            tracing::warn!(%error, "PM periodic wake could not be recorded");
             return Err(Skip::LoopStateUnwritable);
         }
         Ok(PmWakeDecision {
@@ -2878,6 +3049,7 @@ impl AppRuntime {
         {
             return events;
         }
+        self.remind_pm_of_agents_left(project_root, now, tick);
         let decision = self.pm_periodic_wake_decision_for_monitor_with_tick_at(
             project_root,
             monitor,
@@ -4448,6 +4620,7 @@ impl AppRuntime {
             copy.clone(),
         );
         config.execution_account_id = place.account;
+        gwt::pm_skills::leave_out_other_skills(&mut config);
         // Whatever is not opened again is handed over, also when it was meant
         // to be opened and cannot.
         let left_behind = source
@@ -4625,6 +4798,7 @@ impl AppRuntime {
         };
         let mut config = builder.build();
         config.suppress_execution_control = true;
+        config.keep_waits_short();
         if let Some(scratch) = pm_registry::pm_scratch_dir_for_pm_worktree(worktree) {
             config.env_vars.insert(
                 pm_registry::GWT_PM_SCRATCH_DIR_ENV.to_string(),
@@ -4713,6 +4887,13 @@ mod delivery_tests {
         }
     }
 
+    fn worker_idle() -> super::IdleNotice {
+        super::IdleNotice {
+            label: "worker".into(),
+            again: false,
+        }
+    }
+
     #[test]
     fn pm_wake_idle_delivery_preserves_the_existing_composer_slot() {
         let _env_lock = env_lock()
@@ -4739,7 +4920,7 @@ mod delivery_tests {
         let idle = PmWakeDecision {
             periodic_input: None,
             prompt: "[gwt] Agent idle: worker\r".into(),
-            idle_notifications: [("worker".into(), "worker".into())].into(),
+            idle_notifications: [("worker".into(), worker_idle())].into(),
             ..held.clone()
         };
         pm_registry::set_pm_paused(&repo, true).unwrap();
@@ -4821,7 +5002,7 @@ mod delivery_tests {
                 prompt: "[gwt] Agent idle: worker\r".into(),
                 wake_id: state.last_wake_id,
                 unconfirmed: false,
-                idle_notifications: [("worker".into(), "worker".into())].into(),
+                idle_notifications: [("worker".into(), worker_idle())].into(),
             };
             pm_registry::set_pm_paused(&repo, true).unwrap();
             if resume {

@@ -543,6 +543,8 @@ impl BoardProvider for SlackProvider {
         // refreshed when the Workspace changes. `entry.parent_id` (a reply to a
         // specific Board entry) collapses into the single Workspace thread since
         // Slack threads are one level deep.
+        let title = entry.title.as_deref().map(crate::process::public_text).transpose()?;
+        let body = crate::process::public_text(&entry.body)?;
         let root_ts = self.ensure_thread_root(worktree_root, &channel, &entry)?;
         // The reply carries a "who · kind · origin" meta line so a Slack reader
         // can tell who posted and the entry type (SPEC-2963).
@@ -550,8 +552,8 @@ impl BoardProvider for SlackProvider {
         let entry_id = self.post_message(
             &channel,
             Some(&meta),
-            entry.title.as_deref(),
-            &entry.body,
+            title.as_deref(),
+            &body,
             Some(&root_ts),
         )?;
         // The post invalidates the read cache so the next load reflects it.

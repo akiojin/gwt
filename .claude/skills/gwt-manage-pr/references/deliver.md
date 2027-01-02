@@ -33,10 +33,11 @@ Do **not** hand the PR to merge automation until the Ready PR Gate passes:
   establish such a request. An actual `rejected(<reason>)` records a known
   blocker that must be repaired. Keep autonomous `n/a (autonomous)` and legacy
   `deferred (autonomous execution)` compatibility without rewriting the body.
-- UI work requires agent review and headed Chromium evidence in both themes.
+- UI work requires agent review and measured Chromium evidence in both themes
+  (headless in the gwt repository).
   Follow the [CI evidence path](../../gwt-verify/references/agent-visual.md)
   for protected gwt PRs that select it. Otherwise provide explicit local
-  headed evidence in the same fresh record.
+  measured evidence in the same fresh record.
 - The PR is a releaseable slice with no known blockers.
 
 If automated verification fails or an explicitly requested check is pending,
@@ -46,9 +47,12 @@ Never turn an agent check into human `confirmed` or invent a skip result.
 ### Preserve the repository's delivery policy
 
 Keep auto-merge enabled across routine pushes and base synchronization. Run
-fresh `gwt-verify --mode pre-pr` before every code-changing push. Use JSON
-operation `pr.update_branch` for a BEHIND PR; when the PM owns synchronization,
-hand it off on the Board instead of updating the branch concurrently.
+fresh `gwt-verify --mode pre-pr` before every code-changing push. Leave
+a BEHIND PR as it is when its `pr.list` row has
+`required_status_checks_strict: false` or a `default_action` that starts with
+`leave:`. Otherwise use JSON operation `pr.update_branch`; when the PM owns
+synchronization, hand it off on the Board instead of updating the branch
+concurrently.
 
 Do not require an unavailable merge operation or a Draft/Ready cycle for each
 push. Repair any failed gate before the next code-changing push.
@@ -66,8 +70,8 @@ push. Repair any failed gate before the next code-changing push.
 4. Hand over **only a verified snapshot**. For an inherited Draft, check for
    a hold first. Wait for explicit release of any hold, then recheck the
    gate before calling `pr.ready`. Preserve enabled auto-merge.
-5. Poll `pr.view` ~30s. Resolve any **new** blocker (BEHIND, new failing check,
-   new thread/CHANGES_REQUESTED) through Fix while preserving auto-merge.
+5. Poll `pr.view` ~30s. Resolve any **new** blocker (a conflict, `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`,
+   new failing check, new thread/CHANGES_REQUESTED) through Fix while preserving auto-merge.
    Re-run only **infrastructure-transient** CI failures with
    JSON operation `actions.rerun` for the failed jobs (max 3); a test/build timeout or compile/
    test failure is code, not transient — fix it. The poll is bounded (~20 polls

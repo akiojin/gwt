@@ -14,11 +14,47 @@
 .talk { position: relative; display: flex; flex: 1; flex-direction: column; gap: var(--space-3); overflow-y: auto; padding: var(--space-4); outline: none; }
 .said { display: flex; flex-direction: column; align-items: flex-start; align-self: flex-start; max-width: 86%; }
 .said.mine { align-items: flex-end; align-self: flex-end; }
-.words { padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm) var(--radius-lg) var(--radius-lg); background: var(--color-surface); color: var(--color-text); overflow-wrap: anywhere; white-space: pre-wrap; }
+:is(.words, .thinks) { padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm) var(--radius-lg) var(--radius-lg); background: var(--color-surface); color: var(--color-text); overflow-wrap: anywhere; white-space: pre-wrap; }
 .mine .words { border-color: var(--color-focus-ring); border-radius: var(--radius-lg) var(--radius-sm) var(--radius-lg) var(--radius-lg); background: var(--color-accent-soft); color: var(--color-text-strong); }
 :is(.words, .card) code { padding: 1px 4px; border-radius: var(--radius-sm); background: var(--color-surface-elevated); color: var(--color-text-strong); font: 0.92em/1.4 var(--font-mono), monospace; }
 .about { padding: 0 var(--space-1); color: var(--color-text-muted); font-size: 14px; overflow-wrap: anywhere; }
-.said time { padding: 0 var(--space-1); font-size: 12px; }
+.lines { display: contents; }
+.when { display: flex; gap: var(--space-1); align-items: center; padding: 0 var(--space-1); font-size: 12px; }
+.sign { display: inline-flex; align-items: center; }
+.sign svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.6; }
+.trouble { display: flex; flex-wrap: wrap; justify-content: flex-end; text-align: right; }
+.trouble .note { flex-basis: 100%; padding: 0 var(--space-1); }
+.trouble button { min-height: 44px; padding: 0 var(--space-3); font-size: 14px; }
+/* While the PM is in the middle of a turn. The dots only fade for who asked for less movement. */
+.thinks { display: flex; gap: var(--space-3); align-items: center; min-height: 42px; white-space: normal; }
+.thinks small { color: var(--color-text-muted); font-size: 14px; }
+.dots { display: flex; flex: none; gap: 5px; }
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--color-text-muted); animation: dots 1.2s infinite; }
+.dots i:nth-child(2) { animation-delay: 0.16s; }
+.dots i:nth-child(3) { animation-delay: 0.32s; }
+@media (prefers-reduced-motion: reduce) { .dots i { animation: glow 2.4s ease-in-out infinite; } .dots i:nth-child(2) { animation-delay: 0.3s; } .dots i:nth-child(3) { animation-delay: 0.6s; } }
+/* The PM's words with lists, links and tables. */
+.words.drawn { max-width: 100%; white-space: normal; }
+.drawn > * + * { margin-top: var(--space-2); }
+.drawn > .who + * { margin-top: 0; }
+.drawn :is(p, li, h1, h2, h3, h4, h5, h6, td, th) { white-space: pre-line; }
+.drawn :is(h1, h2, h3, h4, h5, h6) { margin-bottom: 0; color: var(--color-text-strong); font-size: 16px; line-height: 1.45; letter-spacing: 0; }
+.drawn :is(ul, ol) { padding-left: 1.4em; }
+.drawn li + li, .drawn li > :is(ul, ol) { margin-top: var(--space-1); }
+.drawn strong { color: var(--color-text-strong); }
+:is(.words, .card) a { color: var(--color-link); text-decoration: underline; text-underline-offset: 2px; }
+.drawn blockquote { margin: 0; padding-left: var(--space-3); border-left: 3px solid var(--color-border-strong); }
+.drawn pre { overflow-x: auto; margin-bottom: 0; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
+.drawn pre code { padding: 0; background: none; white-space: pre; overflow-wrap: normal; }
+.drawn table { display: block; overflow-x: auto; border-collapse: collapse; }
+/* Its columns stay wide enough to read, and it scrolls sideways instead. */
+.drawn :is(th, td) { min-width: 5.5em; padding: var(--space-1) var(--space-2); border: 1px solid var(--color-border-strong); overflow-wrap: break-word; text-align: left; vertical-align: top; }
+.drawn th { background: var(--color-surface-elevated); color: var(--color-text-strong); }
+.drawn input { width: 16px; height: 16px; margin: 0 var(--space-1) 0 0; vertical-align: -2px; }
+.drawn hr { border: 0; border-top: 1px solid var(--color-border); }
+/* As the text around it, and still wide enough for a finger. */
+.number-link { position: relative; display: inline; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--color-link); font-weight: 600; }
+.number-link::after { position: absolute; inset: -11px -8px; content: ""; }
 .who { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
 .note { font-size: 14px; }
 .note.bad { color: var(--color-warning); }
@@ -28,13 +64,14 @@
 .typing .attach { width: 48px; padding: 0; font-size: 24px; font-weight: 400; line-height: 1; }
 /* The files of a message, above the field, and under its words once it is sent. */
 .files { display: flex; flex-direction: column; overflow-y: auto; max-height: 30dvh; margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); list-style: none; }
-.files li { display: flex; align-items: center; min-height: 48px; padding-left: var(--space-3); }
+.files li { display: flex; flex: none; align-items: center; min-height: 48px; padding-left: var(--space-3); }
 .files li + li { border-top: 1px solid var(--color-border); }
 .files span { flex: 1; min-width: 0; }
 .files :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files b { color: var(--color-text); font-size: 15px; font-weight: 600; }
-.files small { color: var(--color-text-muted); font-size: 13px; }
+.files small { color: var(--color-text-muted); font-size: 13px; white-space: normal; }
 .files button { flex: none; min-width: 48px; min-height: 48px; padding: 0 var(--space-2); }
+.words canvas { display: block; max-width: 100%; max-height: 240px; width: auto; height: auto; margin-top: var(--space-2); border-radius: var(--radius-sm); }
 .words .file { display: block; margin-top: var(--space-1); color: var(--color-text-muted); font-size: 14px; overflow-wrap: anywhere; }
 
 .list { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); }
@@ -47,6 +84,14 @@
 .choice small { flex-basis: 100%; color: var(--color-text-muted); }
 .pill { padding: 0 var(--space-2); border-radius: 10px; background: var(--color-accent-soft); color: var(--color-state-active); font-size: 12px; line-height: 20px; }
 .others { display: flex; flex-wrap: wrap; }
+.more summary { display: flex; align-items: center; min-height: 44px; color: var(--color-link); font-size: 14px; cursor: pointer; }
+.more dl { margin: 0; }
+.more dt { color: var(--color-text-muted); font-size: 13px; }
+.more dd { margin: 0 0 var(--space-3); font-size: 14px; white-space: pre-wrap; }
+/* What nobody can take back is asked once more, in the place of the options. */
+.twice { display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--color-border); }
+.twice h3 { margin: 0; color: var(--color-text-strong); font-size: 15px; }
+.twice .danger { border-color: var(--color-state-blocked); color: var(--color-state-blocked); }
 .others button { min-height: 44px; padding: 0 var(--space-3) 0 0; font-size: 14px; }
 
 .tasks { padding: 0; list-style: none; }
@@ -72,3 +117,42 @@
 .screen-note { position: absolute; z-index: 1; inset: auto var(--space-3) var(--space-3); display: flex; gap: var(--space-2); align-items: center; justify-content: space-between; margin: 0; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-2, 0 4px 16px rgb(0 0 0 / 20%)); }
 .own > .screens[aria-busy]::before { content: "Loading from the computer…"; margin: auto; color: var(--color-text-muted); }
 .screen { width: 100%; min-height: 56px; padding: var(--space-3) var(--space-4); border: 0; border-radius: 0; background: none; color: var(--color-text); font-weight: 600; text-align: left; }
+
+/* The building site of the computer's screens, on the phone's own page
+   (operator-design-system FR-097, FR-098). */
+.said.by-pm { position: relative; padding-left: 50px; }
+.pm-face { position: absolute; left: 0; top: 0; }
+.pm-name { padding: 0; color: var(--color-text-strong); font-weight: 600; line-height: 1.3; }
+.asked { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+.asked .pm-face { position: relative; }
+.dots i { border-radius: 0; }
+
+/* No round corner, and a dot gone from each corner of a box of its own. */
+:root:root :is(button, textarea, input, .words, .thinks, .card, .pm-asks, .files, .screen-note, .checks, .steps, .computers ul, .mark, .count, .pill, code, .camera video) { border-radius: 0; box-shadow: none; }
+:root:root :is(.words, .thinks, .card, .pm-asks, .files, .screen-note, .checks, .steps, .computers ul, textarea, input, button:not(.quiet, .tabs button, .task, .screen, .back, .open, .from, .number-link)) {
+  border: 2px solid var(--px-line);
+  clip-path: polygon(2px 0, calc(100% - 2px) 0, calc(100% - 2px) 2px, 100% 2px, 100% calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), calc(100% - 2px) 100%, 2px 100%, 2px calc(100% - 2px), 0 calc(100% - 2px), 0 2px, 2px 2px);
+}
+:root:root .mine .words { border-color: var(--px-mine-line); background: var(--px-mine); }
+
+/* A button is a plank, and goes one dot down under the finger. */
+:root:root button:enabled:not(.quiet, .tabs button, .task, .screen, .back, .open, .from, .number-link) { border-color: var(--px-line-strong); background: linear-gradient(var(--px-lift-light) 0 0) 0 0 / 100% 2px no-repeat, linear-gradient(var(--px-step) 0 0) 0 100% / 100% 2px no-repeat, var(--px-lift); color: var(--color-text-strong); }
+:root:root:root button.primary:enabled { border-color: var(--px-teal-dark); background: linear-gradient(var(--px-teal-light) 0 0) 0 0 / 100% 2px no-repeat, var(--color-button-bg); color: var(--color-button-fg); }
+:root:root:root button.danger:enabled { border-color: var(--color-state-blocked); color: var(--color-state-blocked); }
+:root:root button:enabled:active:not(.quiet, .tabs button, .task, .screen, .back, .open, .from, .number-link) { transform: translateY(2px); }
+/* A clipped box would lose a ring around it. */
+:root:root :is(button:not(.quiet, .tabs button, .task, .screen, .back, .open, .from, .number-link), textarea, input):focus-visible { outline-offset: -4px; }
+
+/* The tape says that it is the person's turn, and nothing else. */
+:root:root :is(.card, .pm-asks) {
+  padding-top: calc(var(--space-4) + 12px);
+  background:
+    var(--px-tape-row) 2px 2px / 16px 2px repeat-x, var(--px-tape-row) 0 4px / 16px 2px repeat-x,
+    var(--px-tape-row) -2px 6px / 16px 2px repeat-x, var(--px-tape-row) -4px 8px / 16px 2px repeat-x,
+    linear-gradient(var(--px-tape-dark) 0 0) 0 0 / 100% 12px no-repeat, var(--px-card);
+}
+.count { background: var(--px-tape); color: var(--px-tape-dark); }
+
+/* A beam above the names of the screens, and the flag's colour where the person is. */
+.tabs { border-top: 4px solid var(--px-timber); background: var(--color-rail); }
+.tabs [aria-current] { border-top-color: var(--px-flag); }

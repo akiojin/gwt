@@ -15,7 +15,7 @@ use crate::timestamp::UtcTimestamp;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::incremental::{sort_newest_first, ListedFile};
+use super::incremental::{sort_newest_first, ListedFile, Listing};
 use super::model_context;
 use super::types::{ExtraUsage, SessionUsage, UsageProvider, UsageState, UsageWindow, WindowKind};
 
@@ -483,32 +483,18 @@ pub fn transcripts_modified_since(
 
 /// Every transcript under `~/.claude/projects/*`, newest first.
 pub(super) fn listed_transcripts(home: &Path) -> Vec<ListedFile> {
-    transcripts_listed_by(home, &mut ListedFile::of)
+    Listing::afresh(|list| transcripts_listed_by(home, list))
 }
 
 /// Every transcript as `list` answers for it, newest first.
-pub(super) fn transcripts_listed_by(
-    home: &Path,
-    list: &mut impl FnMut(PathBuf, &fs::DirEntry) -> Option<ListedFile>,
-) -> Vec<ListedFile> {
-    let projects = home.join("projects");
+pub(super) fn transcripts_listed_by(home: &Path, list: &mut Listing) -> Vec<ListedFile> {
     let mut all = Vec::new();
-    if let Ok(dirs) = fs::read_dir(&projects) {
-        for dir in dirs.flatten() {
-            if !dir.path().is_dir() {
-                continue;
-            }
-            let Ok(files) = fs::read_dir(dir.path()) else {
-                continue;
-            };
-            for file in files.flatten() {
-                let path = file.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                    continue;
-                }
-                all.extend(list(path, &file));
-            }
-        }
+    for folder in fs::read_dir(home.join("projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        list.transcripts_in(folder.path(), &mut all);
     }
     sort_newest_first(&mut all);
     all

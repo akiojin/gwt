@@ -723,6 +723,44 @@ impl LaunchConfig {
             .or_insert_with(|| value.to_string());
     }
 
+    /// Codex gives words that come in the middle of a turn to its model after
+    /// the running tool call. A look at a command that still runs takes up to
+    /// five minutes by itself, and nobody is heard for that long. Whoever talks
+    /// with a person looks again after half a minute; the command runs on.
+    pub fn keep_waits_short(&mut self) {
+        const KEY: &str = "background_terminal_max_timeout";
+        if self.agent_id != AgentId::Codex || self.args.iter().any(|arg| arg.starts_with(KEY)) {
+            return;
+        }
+        if let Some(at) = codex_runner_prefix_len(&self.command, &self.args) {
+            self.args
+                .splice(at..at, ["-c".into(), format!("{KEY}=30000")]);
+        }
+    }
+
+    /// Start Codex without these skills. Only this start is told so, and each
+    /// is named: the switch for the ones that come with Codex would also take
+    /// their files away from every other Codex that runs.
+    pub fn disable_codex_skills(&mut self, names: &std::collections::BTreeSet<String>) {
+        const KEY: &str = "skills.config=";
+        if names.is_empty()
+            || self.agent_id != AgentId::Codex
+            || self.args.iter().any(|arg| arg.starts_with(KEY))
+        {
+            return;
+        }
+        let Some(at) = codex_runner_prefix_len(&self.command, &self.args) else {
+            return;
+        };
+        // A JSON string is a TOML string too.
+        let off: Vec<_> = names
+            .iter()
+            .map(|name| format!("{{name={},enabled=false}}", serde_json::json!(name)))
+            .collect();
+        self.args
+            .splice(at..at, ["-c".into(), format!("{KEY}[{}]", off.join(","))]);
+    }
+
     /// Append an initial task using the provider's interactive CLI syntax.
     /// File-backed tasks use this same path for their short reading instruction.
     pub fn append_initial_prompt(&mut self, prompt: String) {
@@ -1957,6 +1995,51 @@ mod tests {
             let (before, config) = start(agent, LaunchRoute::Manual, &[]);
             assert_eq!((config.args, config.env_vars), before);
         }
+    }
+
+    /// pm-agent FR-225: words that come while Codex looks at a running command.
+    #[test]
+    fn a_codex_that_talks_with_a_person_never_waits_five_minutes() {
+        for (command, prefix) in [("codex", vec![]), ("bunx", vec!["@openai/codex@latest"])] {
+            let mut config = AgentLaunchBuilder::new(AgentId::Codex).build();
+            config.command = command.into();
+            config.args = prefix.iter().map(|arg| arg.to_string()).collect();
+            config.args.extend(["resume".into(), "conversation".into()]);
+            config.keep_waits_short();
+            config.keep_waits_short();
+            let short = ["-c", "background_terminal_max_timeout=30000", "resume"];
+            assert_eq!(config.args[prefix.len()..][..3], short);
+            assert_eq!(config.args.len(), prefix.len() + 4, "said once");
+        }
+        let mut config = AgentLaunchBuilder::new(AgentId::ClaudeCode).build();
+        let before = config.args.clone();
+        config.keep_waits_short();
+        assert_eq!(config.args, before);
+    }
+
+    /// pm-agent FR-228: the ones named are left out of this start alone.
+    #[test]
+    fn a_codex_start_can_leave_skills_out_by_name() {
+        let names = ["imagegen", "my \"own\""].map(String::from).into();
+        let mut config = AgentLaunchBuilder::new(AgentId::Codex).build();
+        config.command = "codex".into();
+        config.args = vec!["resume".into(), "conversation".into()];
+        config.disable_codex_skills(&Default::default());
+        config.disable_codex_skills(&names);
+        config.disable_codex_skills(&names);
+        assert_eq!(
+            config.args,
+            [
+                "-c",
+                r#"skills.config=[{name="imagegen",enabled=false},{name="my \"own\"",enabled=false}]"#,
+                "resume",
+                "conversation"
+            ]
+        );
+        let mut config = AgentLaunchBuilder::new(AgentId::ClaudeCode).build();
+        let before = config.args.clone();
+        config.disable_codex_skills(&names);
+        assert_eq!(config.args, before);
     }
 
     #[test]

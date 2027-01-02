@@ -7,12 +7,23 @@
 //! the project page uses. The Hub client names a project, never a session or
 //! a window: the host resolves the rest from the project.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use super::{overall_pm::read_held, *};
-use gwt::{pm_current::WaitingQueue, pm_registry, protocol::HomePmView};
+use gwt::{
+    pm_conversation::PmConversationReader,
+    pm_current::WaitingQueue,
+    pm_registry,
+    pm_words::{Begun, PmWords},
+    protocol::HomePmView,
+};
+use gwt_core::repo_hash::ProjectKey;
 
 const NO_PM: &str =
     "No Project Manager is running for this project. Open the project, then try again.";
 const NOT_OPEN: &str = "This project is not open. Open it from Projects, then try again.";
+const UNSURE: &str = "gwt could not tell whether the PM got this. Look in the PM's terminal before you send it again.";
+const PM_CHANGED: &str = "Project Manager changed while preparing attachments.";
 const QUEUE_UNREADABLE: &str = "The decision queue could not be read.";
 
 fn home_pm(
@@ -104,12 +115,21 @@ impl AppRuntime {
                 let reader = self
                     .project_state_for_root(&tab.project_root)
                     .map(|state| std::sync::Arc::clone(&state.pm_conversation_reader));
+                let words = self
+                    .project_state_for_root(&tab.project_root)
+                    .map(|state| std::sync::Arc::clone(&state.pm_words));
+                let working = pm_limit.is_none()
+                    && pm_window.as_deref().is_some_and(|window| {
+                        self.window_status(window) == Some(WindowProcessStatus::Running)
+                    });
+                let session = pm_session.cloned();
                 Some((
                     self.project_key_for_tab(&tab.id)?.to_string(),
                     tab.title.clone(),
                     tab.project_root.clone(),
                     pm_available,
                     (pm_window, pm_limit, pm_hold),
+                    (words, working, session),
                     (
                         reader,
                         self.own_checks_of(&tab.project_root),
@@ -129,6 +149,7 @@ impl AppRuntime {
                         root,
                         pm_available,
                         (pm_window, pm_limit, pm_hold),
+                        (words, working, pm_session),
                         (reader, checks, asking),
                     )| {
                         let mut project = gwt::HomeProjectConversationView::from_queue(
@@ -138,6 +159,7 @@ impl AppRuntime {
                             gwt::pm_current::load_decisions_with(&root, &answers)
                                 .ok_or_else(|| QUEUE_UNREADABLE.to_string()),
                         );
+                        gwt::pm_pictures::note(&project.project_key, &root);
                         if !in_project {
                             project.trim_for_home();
                         } else {
@@ -169,6 +191,7 @@ impl AppRuntime {
                             project.new_conversations = prefs.conversation_breaks();
                             registration
                         });
+                        let mut goes_on_from = None;
                         let conversation = reader.and_then(|reader| {
                             let registration = registration??;
                             let id = registration.session_id;
@@ -183,17 +206,58 @@ impl AppRuntime {
                                 gwt_agent::AgentStatus::Stopped
                                     | gwt_agent::AgentStatus::Interrupted
                             );
-                            Some(
-                                reader
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .read_home_page(
-                                        &session,
-                                        history.get(&project.project_key).map(String::as_str),
-                                    ),
-                            )
+                            let mut reader = reader.lock().unwrap_or_else(PoisonError::into_inner);
+                            // The page comes last, so that no message is
+                            // taken as read before it is on it.
+                            if let Some(words) = &words {
+                                if lock(words).has_unread() {
+                                    let said = reader.read_for_session(&session).messages;
+                                    lock(words).read_in(&session.id, &said);
+                                }
+                            }
+                            let page = reader.read_chat_page(
+                                &session,
+                                history.get(&project.project_key).map(String::as_str),
+                            );
+                            // A person who breaks a turn off leaves the window
+                            // as it was.
+                            project.pm_working = working && !reader.was_broken_off(&session);
+                            if let Some(words) = &words {
+                                lock(words).read_in(&session.id, &page.latest.messages);
+                                goes_on_from = session
+                                    .carries_on()
+                                    .map(|from| (from, session.account_switches.len()));
+                            }
+                            Some(page)
                         });
                         project.conversation = conversation;
+                        if let Some(words) = words {
+                            let session = pm_session.as_deref();
+                            let ended = lock(&words).ended_sessions(session);
+                            for id in ended {
+                                // What that session read before it ended counts.
+                                let path = sessions_dir.join(format!("{id}.toml"));
+                                if let Ok(ended) = gwt_agent::Session::load(&path) {
+                                    let said = PmConversationReader::default()
+                                        .read_for_session(&ended)
+                                        .messages;
+                                    let mut words = lock(&words);
+                                    words.read_in(&id, &said);
+                                    // At a limit gwt asks the next account
+                                    // for what this one left open.
+                                    let is_next = |(from, switches): &(String, usize)| {
+                                        *from == id && *switches > ended.account_switches.len()
+                                    };
+                                    let next = goes_on_from.as_ref().is_some_and(is_next);
+                                    if let Some(to) = session.filter(|_| next) {
+                                        words.carry_over(&id, to);
+                                    }
+                                }
+                            }
+                            let words = lock(&words);
+                            project.sent = words.unread(session);
+                            project.names = words.names();
+                        }
                         project
                     },
                 )
@@ -249,26 +313,8 @@ impl AppRuntime {
         self.asked_of_the_person(id).is_some()
     }
 
-    /// What a window that waits needs from the person: an answer, its tool
-    /// signed in to again, or an account that can take the work on.
-    /// `Some(None)` is a question its tool does not name.
-    /// With a usage limit, on the way to another account, or after an error
-    /// that passes, gwt goes on by itself.
     fn asked_of_the_person(&self, id: &str) -> Option<Option<String>> {
-        use gwt::pm_hold::{of_waiting_window, PmHold};
-        let detail = self.window_details.get(id).map(String::as_str);
-        if detail.is_some_and(|detail| {
-            gwt::pm_limit::from_status_detail(detail).is_some()
-                || detail.ends_with(gwt::pm_hold::GOES_ON_BY_ITSELF)
-        }) {
-            return None;
-        }
-        match of_waiting_window(detail) {
-            PmHold::Asking { detail } => Some(detail),
-            PmHold::SignedOut { tool } => Some(Some(format!("Sign in to {tool} again"))),
-            PmHold::NoAccount { detail } => Some(Some(format!("It cannot go on: {detail}"))),
-            _ => None,
-        }
+        gwt::pm_hold::asked_of_the_person(self.window_details.get(id).map(String::as_str))
     }
 
     /// The agents of a project that wait in their terminal for the person's
@@ -450,6 +496,7 @@ impl AppRuntime {
                     action: request.action().to_owned(),
                     ok: false,
                     error: Some(NOT_OPEN.to_owned()),
+                    sure: None,
                     decisions: None,
                 },
             )];
@@ -490,7 +537,7 @@ impl AppRuntime {
         text: &str,
         request_id: u64,
         attachments: Vec<gwt::FileAttachment>,
-        from: Option<gwt::overall_pm::delivery::FromPhone>,
+        (name, from): (Option<String>, Option<gwt::overall_pm::delivery::FromPhone>),
     ) -> Vec<OutboundEvent> {
         if project_key.is_empty() {
             return self.home_overall_send_events(client_id, text, request_id, attachments);
@@ -502,15 +549,92 @@ impl AppRuntime {
             (self.project_key_for_tab(&tab.id) == Some(&key)).then_some(&tab.project_root)
         });
         let start_waits = root.is_some_and(|root| self.pm_start_waits(root).is_some());
-        if session_id.is_none() && !start_waits {
-            return home_send_refusal(&client_id, request_id, NO_PM);
-        }
         // On the way to another account the window has its next session already,
         // and the agent of that session is not known yet.
         let window = session_id.as_deref().and_then(|session_id| {
             self.live_pm_window_id(session_id)
                 .or_else(|| self.project_window_of_session(&key, session_id))
         });
+        let state = root.and_then(|root| self.project_state_for_root(root));
+        let words = state.map(|state| std::sync::Arc::clone(&state.pm_words));
+        if let Some(words) = &words {
+            let begun = lock(words).begin(
+                name.as_deref(),
+                (client_id.clone(), request_id),
+                session_id.as_deref(),
+                text,
+                gwt_core::timestamp::UtcTimestamp::now(),
+            );
+            match begun {
+                Begun::New => {}
+                Begun::There => {
+                    self.discard_uploads(&attachments);
+                    return vec![home_send_done(&client_id, request_id)];
+                }
+                Begun::Unsure => {
+                    self.discard_uploads(&attachments);
+                    return home_send_refusal(&client_id, request_id, UNSURE);
+                }
+            }
+        }
+        let events = if session_id.is_none() && !start_waits {
+            home_send_refusal(&client_id, request_id, NO_PM)
+        } else {
+            self.pass_to_pm(
+                client_id.clone(),
+                (key, session_id, window),
+                start_waits,
+                text,
+                request_id,
+                attachments,
+                from,
+            )
+        };
+        if let (Some(words), Some(why)) = (words, events.iter().find_map(refusal)) {
+            lock(&words).refused(&client_id, request_id, why);
+        }
+        events
+    }
+
+    /// Files that a phone sent for words that do not go to the PM now.
+    fn discard_uploads(&self, attachments: &[gwt::FileAttachment]) {
+        for attachment in attachments {
+            if let gwt::FileAttachment::Uploaded { upload_id, .. } = attachment {
+                if let Ok(Some(file)) = self.attachment_uploads.take(upload_id) {
+                    let _ = std::fs::remove_file(file.path);
+                }
+            }
+        }
+    }
+
+    /// The words of every project's PM, for an outcome that names only who
+    /// sent them.
+    pub(super) fn with_pm_words(&self, mut act: impl FnMut(&mut PmWords)) {
+        for state in self.project_states.values() {
+            act(&mut lock(&state.pm_words));
+        }
+    }
+
+    pub(super) fn pm_words_for_key(&self, key: &str) -> Option<Arc<Mutex<PmWords>>> {
+        let tab = self.tabs.iter().find(|tab| {
+            self.project_key_for_tab(&tab.id)
+                .is_some_and(|project| project.as_str() == key)
+        })?;
+        let state = self.project_state_for_root(&tab.project_root)?;
+        Some(Arc::clone(&state.pm_words))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pass_to_pm(
+        &mut self,
+        client_id: ClientId,
+        (key, session_id, window): (ProjectKey, Option<String>, Option<String>),
+        start_waits: bool,
+        text: &str,
+        request_id: u64,
+        attachments: Vec<gwt::FileAttachment>,
+        from: Option<gwt::overall_pm::delivery::FromPhone>,
+    ) -> Vec<OutboundEvent> {
         // What waits already goes first, so that it all comes in its order.
         if self.keeps_words_for(key.as_str())
             || start_waits
@@ -519,11 +643,14 @@ impl AppRuntime {
                     || self.pm_waits_to_resume(&window)
             })
         {
+            let root = self.tabs.iter().find_map(|tab| {
+                (self.project_key_for_tab(&tab.id) == Some(&key)).then(|| tab.project_root.clone())
+            });
             if let Some(root) = root {
                 return self.hold_channel_message(
                     client_id,
                     key.to_string(),
-                    pm_registry::pm_worktree_path_for_repo_path(root),
+                    pm_registry::pm_worktree_path_for_repo_path(&root),
                     request_id,
                     super::overall_pm::Said {
                         text: text.to_owned(),
@@ -556,7 +683,7 @@ impl AppRuntime {
             return home_send_refusal(&client_id, request_id, NO_PM);
         };
         let target = gwt::protocol::AttachmentExpectedTarget {
-            project_key: project_key.to_owned(),
+            project_key: key.to_string(),
             session_id,
             host_id: format!(
                 "{}:{}",
@@ -578,6 +705,7 @@ impl AppRuntime {
         let uploads = self.attachment_uploads.clone();
         let proxy = self.proxy.clone();
         let text = text.to_owned();
+        let words = self.pm_words_for_key(key.as_str());
         match self.blocking_tasks.try_spawn(move || {
             let staged = stage_home_attachments(&worktree, &uploads, &text, &attachments);
             match staged.and_then(|staged| still_from(from.as_ref(), staged)) {
@@ -586,11 +714,16 @@ impl AppRuntime {
                     request_id,
                     prompt,
                 }),
-                Err(error) => proxy.send(UserEvent::Dispatch(home_send_refusal(
-                    &operation.client_id,
-                    request_id,
-                    &error,
-                ))),
+                Err(error) => {
+                    if let Some(words) = words {
+                        lock(&words).refused(&operation.client_id, request_id, &error);
+                    }
+                    proxy.send(UserEvent::Dispatch(home_send_refusal(
+                        &operation.client_id,
+                        request_id,
+                        &error,
+                    )));
+                }
             };
         }) {
             Ok(()) => Vec::new(),
@@ -610,12 +743,14 @@ impl AppRuntime {
                 .home_pm_target(&target.project_key)
                 .is_some_and(|(_, current)| current.as_deref() == Some(target.session_id.as_str()))
         {
-            return home_send_refusal(
-                &operation.client_id,
-                request_id,
-                "Project Manager changed while preparing attachments.",
-            );
+            self.with_pm_words(|words| {
+                words.refused(&operation.client_id, request_id, PM_CHANGED);
+            });
+            return home_send_refusal(&operation.client_id, request_id, PM_CHANGED);
         }
+        self.with_pm_words(|words| {
+            words.written_as(&operation.client_id, request_id, prompt);
+        });
         self.pane_send_input_to_window_events(
             operation.client_id,
             &operation.id,
@@ -623,6 +758,33 @@ impl AppRuntime {
             Some(request_id),
         )
     }
+}
+
+fn lock(words: &Mutex<PmWords>) -> std::sync::MutexGuard<'_, PmWords> {
+    words.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn refusal(event: &OutboundEvent) -> Option<&str> {
+    match &event.event {
+        BackendEvent::PaneSendResult {
+            ok: false, error, ..
+        } => Some(error.as_deref().unwrap_or_default()),
+        _ => None,
+    }
+}
+
+/// The PM has these words already.
+pub(super) fn home_send_done(client_id: &ClientId, request_id: u64) -> OutboundEvent {
+    OutboundEvent::reply(
+        client_id,
+        BackendEvent::PaneSendResult {
+            ok: true,
+            window_id: None,
+            error: None,
+            request_id: Some(request_id),
+            message_id: None,
+        },
+    )
 }
 
 pub(super) fn home_send_refusal(

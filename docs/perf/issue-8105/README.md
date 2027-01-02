@@ -98,12 +98,13 @@ perf_regression_test.rs の方針（#3699）に合わせ、CI では実時間を
 ```text
 cargo build --release -p gwt --bin gwt
 cargo build -p gwt --bin gwtd
-GWT_PLAYWRIGHT_NODE_MODULES="${TMPDIR:-/tmp}/gwt-playwright-1.65.1/node_modules" P01_HEADED=1 \
+GWT_PLAYWRIGHT_NODE_MODULES="${TMPDIR:-/tmp}/gwt-playwright-1.65.1/node_modules" \
   node docs/perf/issue-8105/p01-startup.mjs "$PWD/target/debug/gwtd" out.jsonl 20 0 \
   "control=<control の gwt>" "treatment=$PWD/target/release/gwt"
 ```
 
 4 番目の引数が、URL の公開からページを開くまでの待ち時間（ms）である。
+ブラウザは headless で起動する。§3 の測定で使った `P01_HEADED=1` は、今は起動前に断られる（#9937）。
 Playwright は `scripts/run-visual-tests.sh` が導入する `gwt-playwright-<version>` を使う。
 
 ## 6. SPEC #3820 inventory（AC-4）
