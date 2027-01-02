@@ -1925,6 +1925,50 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
     }
 }
 
+/// pm-agent FR-229: an agent that freed its place while it waited goes on when
+/// the Project Manager queues its Issue again, so the answer wakes the PM.
+#[test]
+fn an_answer_for_an_agent_that_ended_is_work_for_the_pm() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let waits = || {
+        crate::app_runtime::pm::pm_standing_durable_work(&repo)
+            .into_iter()
+            .filter(|work| work.starts_with("answered:"))
+            .collect::<Vec<_>>()
+    };
+    let ask = |session: &str, target: &str| {
+        queue::register(&repo, &decision_registration(session, target)).unwrap();
+        let open = queue::list(&repo, None, true).unwrap();
+        open.into_iter()
+            .find(|item| item.target == target)
+            .unwrap()
+            .id
+    };
+    let ended = ask("planner", "storage");
+    let running = ask("builder", "colour");
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::mutate_scheduler_prefs(&path, |prefs| {
+        prefs.autonomous_records.push(
+            serde_json::from_value(serde_json::json!({"issue_number": 7742, "work_failure": {
+                "failed_at": "2027-01-02T00:00:00Z", "message": "blocked", "session_id": "planner",
+            }}))
+            .unwrap(),
+        );
+    })
+    .unwrap();
+    assert!(waits().is_empty(), "the question is still open");
+
+    for id in [&ended, &running] {
+        queue::answer(&repo, id, "Keep JSON", queue::AnsweredBy::User).unwrap();
+    }
+    assert_eq!(waits(), [format!("answered:7742:{ended}")]);
+}
+
 /// first-run-setup FR-051, AC-039: the yes to the first order starts the
 /// project, and nothing else does.
 #[test]

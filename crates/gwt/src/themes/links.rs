@@ -86,6 +86,11 @@ pub fn check_theme(client: &dyn IssueClient, theme: u64) -> Result<(), ThemeRefu
     Ok(())
 }
 
+/// The theme an Issue sits under, if any.
+pub fn theme_of(client: &dyn IssueClient, issue: u64) -> Result<Option<u64>, ThemeRefusal> {
+    parent_theme(&placement(client, issue)?)
+}
+
 /// Put an existing Issue under a theme. An Issue under another theme moves
 /// only when `from` names that theme, so a stale view never moves it.
 pub fn link_issue(
