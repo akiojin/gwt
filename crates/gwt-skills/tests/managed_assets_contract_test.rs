@@ -1846,3 +1846,92 @@ fn create_flow_keeps_verified_head_when_only_behind_base() {
         "SKILL.md decision rule 6 must merge only on conflict: {rule}"
     );
 }
+
+/// Issue #9971 (pr-lifecycle-monitoring FR-009): on a base that does not
+/// require up-to-date branches a `BEHIND` PR merges as it is. A base merge
+/// moves its HEAD and starts every required check again. When the base does
+/// require it, or nobody knows, `BEHIND` still blocks. Every place that judges
+/// `BEHIND` states the same condition, so the outcome is checked with it.
+#[test]
+fn a_behind_pr_is_synchronized_only_when_the_base_requires_it() {
+    const ROW: &str = "its `pr.list` row has `required_status_checks_strict: false` \
+                       or a `default_action` that starts with `leave:`";
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let blocks = format!("`BEHIND` unless {ROW}");
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for host in [".claude", ".codex"] {
+        let references = workspace_root
+            .join(host)
+            .join("skills/gwt-manage-pr/references");
+        let read = |file: &str| one_line(&fs::read_to_string(references.join(file)).unwrap());
+        for (file, places) in [
+            ("routing-preflight.md", 2),
+            ("check-flow.md", 1),
+            ("check.md", 1),
+            ("create-flow.md", 2),
+            ("create.md", 1),
+            ("fix-flow.md", 1),
+            ("fix.md", 1),
+            ("deliver-flow.md", 1),
+            ("deliver.md", 1),
+        ] {
+            let text = read(file);
+            assert_eq!(text.matches(&blocks).count(), places, "{host}: {file}");
+            let rest = text.replace(&blocks, "");
+            for listed in [
+                "DIRTY|BEHIND",
+                "DIRTY/BEHIND",
+                "`DIRTY` / `BEHIND`",
+                "`DIRTY`, and `BEHIND`",
+                "`DIRTY`, or `BEHIND`",
+                "git merge origin/<base> && git push",
+            ] {
+                assert!(
+                    !rest.contains(listed),
+                    "{host}: {file} synchronizes without the condition: {listed}"
+                );
+            }
+        }
+        for file in ["check-flow.md", "create-flow.md"] {
+            let text = read(file);
+            for step in [
+                "[ \"$merge_state\" = BEHIND ] && ! behind_may_stay; then",
+                ".required_status_checks_strict == false or ((.default_action // \"\") | startswith(\"leave:\"))",
+            ] {
+                assert!(text.contains(step), "{host}: {file} must run {step}");
+            }
+        }
+        let fix_flow = read("fix-flow.md");
+        let strategy = markdown_block(&fix_flow, "#### BRANCH-BEHIND", Some("#### CONFLICT"));
+        for outcome in [
+            "When the row has `required_status_checks_strict: false` or a `default_action` \
+             that starts with `leave:`, leave the PR `BEHIND`.",
+            "Otherwise (strict, or strict is unknown because the field or the row is missing), \
+             run JSON operation `pr.update_branch`",
+        ] {
+            assert!(strategy.contains(outcome), "{host}: {strategy}");
+        }
+        assert!(read("fix.md").contains(&format!(
+            "change nothing when {ROW}; otherwise run `pr.update_branch`"
+        )));
+        for file in ["deliver.md", "deliver-flow.md"] {
+            assert!(
+                read(file).contains(&format!(
+                    "a BEHIND PR as it is when {ROW}. Otherwise use JSON operation `pr.update_branch`"
+                )),
+                "{host}: {file}"
+            );
+        }
+    }
+    let delivery = one_line(markdown_block(
+        gwt_skills::coordination_guidance::SKILL_BODY_EN,
+        "gwtd has no merge operation.",
+        Some("## Canonical verification admission"),
+    ));
+    assert!(
+        delivery.contains(&format!(
+            "Leave a BEHIND PR as it is when {ROW}; otherwise use `pr.update_branch`"
+        )),
+        "{delivery}"
+    );
+}

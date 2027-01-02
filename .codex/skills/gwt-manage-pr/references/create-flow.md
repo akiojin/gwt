@@ -32,11 +32,10 @@
   `git merge-tree --write-tree HEAD "origin/$base"`.
   - Exit status `0` (no conflict): keep the verified HEAD and create the PR
     behind the base. `pr.create` gates on the HEAD + diff fingerprint, not on
-    the base, so the existing record stays fresh. Synchronize after creation:
-    when the base's branch protection is strict (or strict is unknown), run
-    JSON operation `pr.update_branch`; required CI then validates the merged
-    head. When strict is `false`, leave the PR `BEHIND`; post-merge CI on the
-    base covers it.
+    the base, so the existing record stays fresh. After creation follow
+    BRANCH-BEHIND in [fix-flow.md](fix-flow.md): it says when the PR stays
+    `BEHIND` and when to run JSON operation `pr.update_branch`, after which
+    required CI validates the merged head.
   - Exit status `1` (conflict): merge with `git merge "origin/$base"` (never
     rebase), resolve only when coherent, push, then re-run the canonical
     matrix (`verify.plan` → `verify.run`) before PR creation. If you cannot
@@ -54,15 +53,15 @@
 - Treat the literal line `no current pull request` as the canonical no-PR sentinel.
 - Treat `merged_at` as the source of truth for "merged".
 - Treat `state == open && merged_at == null` as the source of truth for "existing active PR".
-- Treat open PR `mergeable: CONFLICTING`, `DIRTY`, and `BEHIND` as blocking states that must enter fix flow before any push-only path.
+- Treat open PR `mergeable: CONFLICTING` / `DIRTY`, and `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`, as blocking states that must enter fix flow before any push-only path.
 
 ### Decision rules
 
 1. **Do not create or switch branches.** Always use the current branch as head.
 2. **In a repository with `develop`, `main` accepts `develop` or validated `release/vX.Y.Z` snapshots.** A same-repository snapshot must match its merge base's source tree on `develop`, as proven by required `check-source-branch`. Refuse other sources. Prepare Release owns snapshot creation; never create or advance release branches locally.
 3. **No PR exists** --> create a new PR.
-4. **Open unmerged PR exists and merge state is clean** --> push only (do not create a new PR). Only update title/body/labels if explicitly requested.
-5. **Open unmerged PR exists and mergeable is `CONFLICTING` / `DIRTY` / `BEHIND`** --> switch to fix mode before push-only.
+4. **Open unmerged PR exists and its merge state is not blocking** --> push only (do not create a new PR). Only update title/body/labels if explicitly requested.
+5. **Open unmerged PR exists and its merge state is blocking** (`CONFLICTING` / `DIRTY`, or `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`) --> switch to fix mode before push-only.
 6. **No open unmerged PR; at least one merged** --> treat `git rev-list --count "origin/$base..HEAD"` as the source of truth for new work.
 7. **Only closed unmerged PRs** --> create a new PR.
 
@@ -214,9 +213,20 @@ JSON
 fi
 merge_state="$(printf '%s\n' "$pr_summary" | sed -n 's/^mergeable: //p' | head -n1)"
 
+# A failed read or a missing row leaves strict unknown, which synchronizes.
+behind_may_stay() {
+  printf '%s' '{"schema_version":1,"operation":"pr.list","params":{}}' | "$GWT_BIN" |
+    jq -e --arg head "$head" '.data.pull_requests[]
+      | select(.head_ref_name == $head and (.is_cross_repository | not))
+      | .required_status_checks_strict == false
+        or ((.default_action // "") | startswith("leave:"))' >/dev/null
+}
+
 if printf '%s\n' "$pr_summary" | grep -qx 'no current pull request'; then
   action=create
-elif printf '%s\n' "$merge_state" | grep -Eq '^(CONFLICTING|DIRTY|BEHIND)$'; then
+elif printf '%s\n' "$merge_state" | grep -Eq '^(CONFLICTING|DIRTY)$'; then
+  action=fix
+elif [ "$merge_state" = BEHIND ] && ! behind_may_stay; then
   action=fix
 elif printf '%s\n' "$pr_summary" | grep -q '\[OPEN\]'; then
   action=push_only
