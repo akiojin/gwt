@@ -5249,6 +5249,8 @@ mod tests {
     fn issue_7521_stale_queue_order_is_a_conflict_through_the_handler() {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let repo = temp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let path = crate::scheduler_prefs_path_for_repo_path(&repo);
