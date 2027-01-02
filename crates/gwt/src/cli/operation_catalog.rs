@@ -298,6 +298,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("pm.theme.delete", &[], Delete, Project, &["number"]),
     op("pm.rule.propose", &[], Change, Project, &["original", "kind|remove"]),
     op("pm.turn.record", &[], Change, Project, &["kind|messages|status"]),
+    op("pm.planning_task.create", &[], Change, Project, &["title", "purpose", "theme_check"]),
     op("pm.theme.record", &[], Change, Project, &["original", "decision"]),
     op("pm.theme.list", &[], Read, Project, &[]),
     op("pm.theme.link", &[], Change, Project, &["issue", "theme"]),

@@ -1180,10 +1180,13 @@ fn issue_launch_prompt(
         tracing::warn!(issue_number, %error, "the launch prompt carries no design rules");
         None
     });
-    let mut prompt = gwt::design_catalog::append_to_launch_prompt(
-        gwt::scheduler_launch_prompt_for_base(kind, issue_number, base, delivery),
-        brief.as_ref(),
-    );
+    let launch = if gwt::cli::hook::design_source_guard::is_design_work(project_root, issue_number)
+    {
+        gwt::scheduler_planning_prompt(issue_number, base)
+    } else {
+        gwt::scheduler_launch_prompt_for_base(kind, issue_number, base, delivery)
+    };
+    let mut prompt = gwt::design_catalog::append_to_launch_prompt(launch, brief.as_ref());
     prompt.push_str(&gwt::start_note::prompt_section(project_root, &numbers));
     prompt
 }

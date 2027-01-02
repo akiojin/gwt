@@ -3108,6 +3108,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 record: Box::new(super::pm::turn::parse(params)?),
             })
         }
+        "pm.planning_task.create" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            CliCommand::Pm(crate::cli::pm::PmCommand::PlanningTaskCreate {
+                task: Box::new(super::pm::planning_task::parse(params)?),
+            })
+        }
         "pm.theme.record" => {
             reject_unknown_params(
                 params,
