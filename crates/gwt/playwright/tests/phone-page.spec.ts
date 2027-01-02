@@ -182,14 +182,59 @@ async function serveKnown(page: Page, atDesk = false) {
         if (phone.connect === "wait") return new Promise(() => {});
         if (["ended", "computer"].includes(phone.connect)) throw new LinkFailure(phone.connect);
         // \`answersIn\`: a gwt that answers after so long. \`silent\`: over this connection it does not any more.
+        // \`up\`, \`down\`: how much a second each way takes; the rest waits in line, as on a real network.
         if (phone.answersIn) frames.unshift({ kind: "computer", name: "computer", os: "macos", quiet: true, answers: true });
         const over = phone.connects;
-        const channel = { readyState: "open", close() {}, send: text => {
-          const frame = JSON.parse(text);
-          phone.sent.push(frame);
-          if (frame.type === "terminal_input") (phone.typed ??= []).push([frame.data, over]);
-          if (frame.type === "are_you_there" && phone.silent !== over) setTimeout(phone.receive, phone.answersIn, { type: "here" });
-        } };
+        // One way of the network. Without a speed all of it is there at once.
+        const way = (speed, moved) => {
+          const line = [];
+          const pass = () => {
+            for (let room = phone[speed] / 10; room > 0 && line.length; ) {
+              const step = Math.min(room, line[0].left);
+              room -= step;
+              line[0].left -= step;
+              moved(step);
+              if (!line[0].left) line.shift().act();
+            }
+          };
+          setInterval(() => phone.connects === over && pass(), 100);
+          return { line, put: (size, act) => (speed in phone ? line.push({ left: size, act }) : act()), size: () => line.reduce((sum, { left }) => sum + left, 0) };
+        };
+        // What gwt does: it says when it sent what follows, and how much it got.
+        const began = Date.now();
+        let asked = false, got = 0, told = 0, toldAt = -Infinity;
+        // A network carries packets, not single bytes.
+        let came = 0;
+        const down = way("down", step => (phone.came = Math.floor((came += step) / 1_200) * 1_200));
+        phone.came = 0;
+        const say = frame => down.put(JSON.stringify(frame).length, () => phone.connects === over && phone.receive(frame));
+        const mark = () => {
+          if (!asked || Date.now() - toldAt < 1_000) return;
+          toldAt = Date.now();
+          say({ type: "sent", at: toldAt - began, got: (told = got) });
+        };
+        setInterval(() => got > told && mark(), 100);
+        phone.put = data => {
+          // gwt holds only so much for a phone.
+          if (down.size() > 128_000) return;
+          mark();
+          say({ kind: "terminal_output", id: "w1", data_base64: btoa(data) });
+        };
+        const up = way("up", step => (got += step));
+        const channel = { readyState: "open", close() {},
+          // What is on its way already does not count as waiting.
+          get bufferedAmount() { return Math.max(0, up.size() - 30_000); },
+          send: text => {
+            const frame = JSON.parse(text);
+            phone.sent.push(frame);
+            up.put(text.length, () => {
+              if (frame.type === "terminal_input") (phone.typed ??= []).push([frame.data, over]);
+              if (frame.type !== "are_you_there" || phone.silent === over) return;
+              asked = true;
+              setTimeout(() => say({ type: "here", at: Date.now() - began }), phone.answersIn);
+            });
+          },
+        };
         phone.channel = channel;
         const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() {} });
         phone.peer = peer;
@@ -456,11 +501,11 @@ async function serveAnswering(page: Page) {
     return took;
   };
   /// Another program goes on writing over this connection, whatever else ends.
-  const write = () => page.evaluate(() => {
+  const write = (data = ".") => page.evaluate(data => {
     const { phone } = window as any;
-    const { connects, receive } = phone;
-    setInterval(() => phone.connects === connects && receive({ kind: "terminal_output", id: "w1", data_base64: btoa(".") }), 500);
-  });
+    const { connects } = phone;
+    setInterval(() => phone.connects === connects && phone.put(data), 500);
+  }, data);
   const send = async (words: string) => {
     await line.fill(words);
     await page.getByRole("button", { name: "Send" }).click();
@@ -472,14 +517,13 @@ async function serveAnswering(page: Page) {
 for (const stats of ["are missing", "never come", "count what nobody asked for"]) {
   test(`an open page connects anew when its computer no longer answers and the browser's numbers ${stats}`, async ({ page }, info) => {
     const { change, connects, typed, problems, notice, line, until, write, send } = await serveAnswering(page);
-    const isBusy = stats.startsWith("count");
     await page.evaluate(stats => {
       const { peer } = (window as any).phone;
       let bytesReceived = 0;
       if (stats === "never come") peer.getStats = () => new Promise(() => {});
       if (stats.startsWith("count")) peer.getStats = async () => new Map([["pair", { id: "pair", type: "candidate-pair", bytesReceived: (bytesReceived += 40) }]]);
     }, stats);
-    if (isBusy) await write();
+    if (stats.startsWith("count")) await write();
     await page.clock.runFor(10_000);
     expect(await connects(), "it answers").toBe(1);
 
@@ -490,7 +534,7 @@ for (const stats of ["are missing", "never come", "count what nobody asked for"]
     const shot = info.outputPath("phone-silent-390.png");
     await page.screenshot({ path: shot });
     await info.attach("phone-silent-390", { path: shot, contentType: "image/png" });
-    expect(await until(async () => (await connects()) > 1, 25_000), "nobody left the page or pressed anything").toBeLessThanOrEqual(isBusy ? 22_000 : 4_000);
+    expect(await until(async () => (await connects()) > 1, 25_000), "nobody left the page or pressed anything").toBeLessThanOrEqual(4_000);
 
     await expect(notice).toBeHidden();
     await expect(line).toHaveValue("half written");
@@ -504,7 +548,7 @@ for (const stats of ["are missing", "never come", "count what nobody asked for"]
 
 // mobile-remote-access FR-062, AC-091
 test("a computer that is only slow, or that nobody uses, stays connected", async ({ page }) => {
-  const { change, connects, problems, notice, until, write, send } = await serveAnswering(page);
+  const { change, connects, problems, notice, send } = await serveAnswering(page);
   for (let times = 0; times < 60; times++) {
     await page.clock.runFor(1_000);
     await expect(notice).toBeHidden();
@@ -514,44 +558,64 @@ test("a computer that is only slow, or that nobody uses, stays connected", async
   await page.clock.runFor(30_000);
   expect(await connects(), "a late answer is one").toBe(1);
 
-  // The answer stands behind a long screen that is still on its way.
-  await write();
-  await change({ answersIn: 12_000 });
-  await send("behind");
-  await page.clock.runFor(40_000);
-  expect(await connects()).toBe(1);
-  await change({ answersIn: 50 });
-  expect(await until(() => notice.isHidden(), 13_000)).toBeLessThanOrEqual(13_000);
   expect(problems).toEqual([]);
 });
 
 // mobile-remote-access FR-062, AC-091
-test("a long paste over a slow network gets through, and one that stands still does not hold the page", async ({ page }) => {
-  const { change, connects, problems, notice, send } = await serveAnswering(page);
-  // What was sent leaves slowly, and the question stands behind it.
-  await page.evaluate(() => {
-    const { phone } = window as any;
-    phone.answersIn = 12_000;
-    phone.channel.bufferedAmount = 120_000;
-    const leaving = setInterval(() => {
-      if (phone.stuck) return;
-      phone.channel.bufferedAmount = Math.max(0, phone.channel.bufferedAmount - 1_000);
-      if (!phone.channel.bufferedAmount) clearInterval(leaving);
-    }, 100);
-  });
-  await send("long");
-  await page.clock.runFor(19_000);
-  await change({ answersIn: 50 });
-  await page.clock.runFor(8_000);
+test("a long paste over a slow network arrives whole, and one that stands still does not hold the page", async ({ page }) => {
+  const { change, connects, typed, problems, notice, send } = await serveAnswering(page);
+  const text = Array.from({ length: 15_000 }, (_, at) => String(at).padStart(9, "0")).join(" ");
+  await change({ up: 5_000 });
+  await send(text);
+  for (let times = 0; times < 45; times++) {
+    await page.clock.runFor(1_000);
+    await expect(notice).toBeHidden();
+  }
   expect(await connects()).toBe(1);
-  await expect(notice).toBeHidden();
+  const pieces = await typed();
+  expect(pieces.map(([data]: [string]) => data).join("") === `${text}\r`, "nothing is missing, and nothing came twice").toBe(true);
 
-  await page.evaluate(() => { const { phone } = window as any; phone.stuck = true; phone.silent = 1; phone.channel.bufferedAmount = 120_000; });
-  await send("lost");
+  await send(text);
+  await page.clock.runFor(10_000);
+  await change({ up: 0, silent: 1 });
   await page.clock.runFor(14_000);
+  expect(await connects()).toBe(2);
+  const before = (await typed()).length;
+  await change({ up: 50_000 });
+  await page.clock.runFor(20_000);
+  expect((await typed()).length, "it is not sent again by itself").toBe(before);
   expect(await connects()).toBe(2);
   expect(problems).toEqual([]);
 });
+
+// mobile-remote-access FR-062, AC-091
+for (const [down, size] of [[5_000, 1_500], [1_000, 9_000]]) {
+  test(`a computer whose long screen comes at ${down} bytes a second stays connected, and keys still work`, async ({ page }) => {
+    const { change, connects, typed, problems, notice, write, send } = await serveAnswering(page);
+    await page.evaluate(() => {
+      const { phone } = window as any;
+      phone.peer.getStats = async () => new Map([["pair", { id: "pair", type: "candidate-pair", bytesReceived: phone.came }]]);
+    });
+    await change({ down });
+    await write("x".repeat(size));
+    await page.evaluate(size => { for (let all = 0; all < 128_000; all += size) (window as any).phone.put("x".repeat(size)); }, size);
+    for (let times = 0; times < 8; times++) {
+      await send(`key ${times}`);
+      await page.clock.runFor(5_000);
+      await expect(notice).toBeHidden();
+    }
+    await page.clock.runFor(60_000);
+    await expect(notice).toBeHidden();
+    expect(await connects()).toBe(1);
+    expect((await typed()).length).toBe(8);
+
+    // Then the same way ends in the middle of it.
+    await change({ down: 0 });
+    await page.clock.runFor(14_000);
+    expect(await connects()).toBe(2);
+    expect(problems).toEqual([]);
+  });
+}
 
 // mobile-remote-access FR-062, AC-091
 test("a connection that is replaced while it is asked leaves the new one alone", async ({ page }) => {

@@ -19,6 +19,12 @@ const SILENCE_MS = 5_000;
 /// How long a computer has to answer a phone that is looked at again.
 const THERE_MS = 1_500;
 const LEFT_MS = 100;
+/// What a computer sends is marked at least this often, so what comes longer
+/// after its mark stood in line on the way.
+const LINE_MS = 2_000;
+/// A piece of something long. Less is the browser's own small talk, or a short
+/// word that leaves the page though nobody takes it.
+const PIECE_BYTES = 600;
 /// How long the PC lets a phone in; it ends the access itself.
 const DEVICE_MS = 90 * 24 * 60 * 60 * 1_000;
 const MAX_FRAME = 16 * 1024;
@@ -609,8 +615,20 @@ export class Connection {
     this.partial = null;
     /// When anything came last.
     this.heardAt = performance.now();
-    /// When more of what stands here to be sent had last left.
-    this.leftAt = -Infinity;
+    /// When something that holds up an answer had last moved on, either way.
+    this.movedAt = -Infinity;
+    /// What stood here to be sent, and what the browser had received, when last
+    /// looked at; and when a piece of something that is not whole yet came.
+    this.waiting = 0;
+    this.received = null;
+    this.pieceAt = -Infinity;
+    /// How much the computer got from this page.
+    this.got = 0;
+    /// Until when, in this page's time, all that the computer sent is here; what
+    /// its time is less than this page's; and the first question without answer.
+    this.sentTo = -Infinity;
+    this.behind = Infinity;
+    this.askedAt = null;
     /// Whether this computer answers `are_you_there`. An earlier gwt does not.
     this.answers = false;
     /// How often it answered this page.
@@ -642,10 +660,43 @@ export class Connection {
     return now - this.heardAt >= ms || (this.answers && this.sentAt !== null && now - this.sentAt >= ms);
   }
 
-  /// Whether anything went either way within this time. Both ways keep their
-  /// order, so a question or its answer may stand behind it.
+  /// Whether something that a question or its answer may stand behind moved on
+  /// within this time. Both ways keep their order, so a slow one is no dead one
+  /// however long it takes. What others write just now is no such thing: it came
+  /// past any answer.
   isMoving(ms) {
-    return performance.now() - Math.max(this.heardAt, this.leftAt) < ms;
+    return performance.now() - this.movedAt < ms;
+  }
+
+  /// See whether more of what stands here left, or came of what is not whole.
+  look(received) {
+    const now = performance.now();
+    const { bufferedAmount = 0 } = this.channel;
+    if (this.waiting - bufferedAmount >= PIECE_BYTES) this.movedAt = now;
+    this.waiting = bufferedAmount;
+    if (received === null) return;
+    if (this.received !== null && received - this.received >= PIECE_BYTES) {
+      // One alone may be something whole that the page is about to get.
+      if (now - this.pieceAt < 2 * LINE_MS) this.movedAt = now;
+      this.pieceAt = now;
+    }
+    this.received = received;
+  }
+
+  /// The computer said when it sent this, in its own time. The least that ever
+  /// lay between is the difference of the clocks; an answer corrects it, as
+  /// the clock of a page may stand still while nobody looks at it.
+  sentAtTheirs(at, isAnswer) {
+    if (!Number.isFinite(at)) return;
+    const now = performance.now();
+    this.behind = Math.min(this.behind, now - at);
+    if (isAnswer && this.askedAt !== null) this.behind = Math.max(this.behind, this.askedAt - at);
+    this.sentTo = at + this.behind;
+  }
+
+  ask(type) {
+    if (type === "are_you_there") this.askedAt ??= performance.now();
+    this.pass({ type });
   }
 
   /// Whether the computer still answers. A phone stops a page that nobody looks
@@ -655,8 +706,9 @@ export class Connection {
   /// that has an answer of its own is there only by that.
   async isThere(ms = THERE_MS, onlyByWord = false) {
     const { answers } = this;
-    const counts = Boolean(this.peer.getStats) && !(answers && onlyByWord);
+    let counts = Boolean(this.peer.getStats);
     if (!answers && !counts) return true;
+    const byCount = !(answers && onlyByWord);
     // Of each pair of addresses, as the browser forgets those it gave up.
     const received = async longest => {
       if (!counts) return null;
@@ -672,9 +724,11 @@ export class Connection {
     });
     // A browser that does not even tell this says nothing about the computer.
     if (!answers && !before?.size) return true;
+    // Nor does it get better at it, and each time takes a while.
+    if (!before?.size) counts = false;
     const { words, sentAt } = this;
     try {
-      this.pass({ type: answers ? "are_you_there" : "project_open" });
+      this.ask(answers ? "are_you_there" : "project_open");
     } catch {
       // What cannot leave gets no answer, and that is seen below.
     }
@@ -686,19 +740,15 @@ export class Connection {
     };
     const asked = performance.now();
     let last = asked;
-    let waiting = null;
     for (let waited = 0; waited < ms && !this.ended; ) {
       await pause(LEFT_MS);
       if (this.words > words) return true;
       if (!onlyByWord && this.heardAt > asked) return wordless(true);
-      // Not from the start: a short question leaves the page at once, and then
-      // nobody may take it.
-      const { bufferedAmount = 0 } = this.channel;
-      if (waiting !== null && bufferedAmount < waiting) this.leftAt = performance.now();
-      waiting = bufferedAmount;
-      if (before?.size) {
-        for (const [id, bytes] of (await received(3 * LEFT_MS)) ?? []) if (bytes > (before.get(id) ?? 0)) return wordless(true);
-      }
+      const pairs = (await received(3 * LEFT_MS).catch(error => {
+        if (!answers) throw error;
+      })) ?? new Map();
+      this.look(pairs.size ? [...pairs.values()].reduce((sum, bytes) => sum + bytes) : null);
+      if (byCount) for (const [id, bytes] of pairs) if (bytes > (before.get(id) ?? 0)) return wordless(true);
       // A page that is stopped once more has not waited all that time.
       const now = performance.now();
       waited += Math.min(now - last, 4 * LEFT_MS);
@@ -720,11 +770,32 @@ export class Connection {
     } catch {
       return this.close();
     }
+    if (this.answers) this.place(event);
     if (!event) return;
     if (isWord(event)) this.words += 1;
-    if (event.kind === "computer") this.answers = event.answers === true;
+    if (event.kind === "computer" && event.answers === true) {
+      this.answers = true;
+      // Its time starts here, and it marks what it sends once it was asked.
+      this.sentAtTheirs(0);
+      this.ask("are_you_there");
+    }
     if (event.type === "auth_challenge") this.prove(event).catch(() => this.close());
-    else if (event.type !== "here") this.onEvent(event);
+    else if (event.type !== "here" && event.type !== "sent") this.onEvent(event);
+  }
+
+  /// See what this tells of both ways. `event` is null for a part of one.
+  place(event) {
+    const isAnswer = event?.type === "here";
+    if (isAnswer || event?.type === "sent") this.sentAtTheirs(event.at, isAnswer);
+    if (isAnswer) this.askedAt = null;
+    const now = performance.now();
+    this.pieceAt = -Infinity;
+    this.received = null;
+    if (now - this.sentTo >= LINE_MS) this.movedAt = now;
+    if (event?.type === "sent" && event.got > this.got) {
+      this.got = event.got;
+      this.movedAt = now;
+    }
   }
 
   /// Chunks of one snapshot arrive in order and are never mixed.

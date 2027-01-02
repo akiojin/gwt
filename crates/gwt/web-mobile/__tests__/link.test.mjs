@@ -391,7 +391,7 @@ test("a computer that can answer is judged by its answer, whatever the browser c
     assert.equal(await connection.isThere(300, true), false, `${what}: no answer came`);
     assert.deepEqual(sent, [{ type: "are_you_there" }]);
     channel.sends = () => setTimeout(hear, 150, { type: "here" });
-    assert.equal(await connection.isThere(600, true), true, `${what}: it answered`);
+    assert.equal(await connection.isThere(3_000, true), true, `${what}: it answered`);
     assert.ok(!heard.some(({ type }) => type === "here"), "the page has no use for it");
     // A full buffer is no answer either, and no reason to stop looking.
     channel.sends = () => { throw new Error("full"); };
@@ -405,7 +405,7 @@ test("a computer that can answer is judged by its answer, whatever the browser c
 
   const behind = open(undefined);
   behind.channel.sends = () => setTimeout(behind.hear, 150, { kind: "terminal_output", id: "w1", data_base64: "" });
-  assert.equal(await behind.connection.isThere(400), true, "the rest of a long screen comes first");
+  assert.equal(await behind.connection.isThere(3_000), true, "the rest of a long screen comes first");
 
   const counting = open(counted).connection;
   counting.input("w1", "ls");
@@ -427,19 +427,66 @@ test("a computer that can answer is judged by its answer, whatever the browser c
   assert.equal(await connection.isThere(200, true), true);
   assert.equal(connection.isInDoubt(200), false);
 
-  // The question stands behind what the phone itself has still to send.
-  const slow = open(undefined);
-  await new Promise(resolve => setTimeout(resolve, 250));
-  slow.channel.sends = () => (slow.channel.bufferedAmount = 25);
-  setTimeout(() => (slow.channel.bufferedAmount = 0), 20);
-  assert.equal(await slow.connection.isThere(300, true), false);
-  assert.equal(slow.connection.isMoving(300), false, "one short question that left is no sign");
-  let left = 90_000;
-  const leaving = setInterval(() => (slow.channel.bufferedAmount = left -= 1_000), 50);
-  slow.channel.sends = () => {};
-  assert.equal(await slow.connection.isThere(300, true), false);
-  assert.equal(slow.connection.isMoving(300), true, "the other side takes it");
-  clearInterval(leaving);
-  assert.equal(await slow.connection.isThere(500, true), false);
-  assert.equal(slow.connection.isMoving(300), false, "it stands still");
+});
+
+// mobile-remote-access FR-062, AC-091
+test("a slow way is told from a dead one by what still gets through", async context => {
+  const timers = [];
+  context.after(() => timers.forEach(clearInterval));
+  const every = (ms, act) => timers.push(setInterval(act, ms));
+  const open = getStats => {
+    const channel = { readyState: "open", bufferedAmount: 0, send() {} };
+    const connection = new Connection({ getStats, addEventListener() {}, close() {} }, channel, { follow() {} }, async () => {});
+    const events = [];
+    connection.onEvent = event => events.push(event);
+    const hear = frame => connection.receive(JSON.stringify(frame));
+    hear({ kind: "computer", answers: true });
+    const began = performance.now();
+    /// What the computer sent `late` ms ago, with all it had got until then.
+    const sent = (late, got = 0) => hear({ type: "sent", at: Math.round(performance.now() - began - late), got });
+    const write = () => hear({ kind: "terminal_output", id: "w2", data_base64: "" });
+    return { connection, channel, hear, sent, write, events };
+  };
+  const moves = async ({ connection }, ms = 500) => {
+    assert.equal(await connection.isThere(ms, true), false, "no answer came");
+    return connection.isMoving(300);
+  };
+
+  // From the phone: what stands here leaves, and then the computer gets it.
+  const up = open();
+  up.channel.bufferedAmount = 25;
+  timers.push(setTimeout(() => (up.channel.bufferedAmount = 0), 250));
+  assert.equal(await moves(up), false, "one short question that left is no sign");
+  up.channel.bufferedAmount = 90_000;
+  every(100, () => { if (!up.stuck) up.channel.bufferedAmount -= 1_200; });
+  assert.equal(await moves(up), true, "the other side takes it");
+  up.stuck = true;
+  assert.equal(await moves(up), false, "it stands still");
+  let got = 0;
+  every(100, () => up.sent(0, up.isLost ? got : (got += 1_200)));
+  assert.equal(await moves(up), true, "the computer gets what left");
+  up.isLost = true;
+  assert.equal(await moves(up), false, "it gets nothing any more");
+  assert.ok(!up.events.some(({ type }) => type === "sent"), "the page has no use for it");
+
+  // To the phone: what was sent long ago comes, so the answer is behind it.
+  const down = open();
+  every(100, () => (down.sent(down.isFresh ? 0 : 20_000), down.write()));
+  assert.equal(await moves(down), true, "a long screen is on its way");
+  down.isFresh = true;
+  assert.equal(await moves(down), false, "it is through, and no answer was behind it");
+
+  // What was sent just now came past every answer: there is none.
+  const dead = open();
+  every(100, () => (dead.sent(0), dead.write()));
+  assert.equal(await moves(dead), false, "others go on writing");
+
+  // One long frame that comes in small parts shows only in the browser's count.
+  let bytes = 0;
+  const pairs = async () => new Map([["now", { id: "now", type: "candidate-pair", bytesReceived: bytes }]]);
+  const part = open(pairs);
+  every(200, () => (bytes += part.isDone ? 40 : 1_200));
+  assert.equal(await moves(part, 900), true, "it is on its way");
+  part.isDone = true;
+  assert.equal(await moves(part, 900), false, "the browser's own small talk is none");
 });
