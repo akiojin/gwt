@@ -1029,7 +1029,7 @@ struct AskResult<'a> {
 pub enum MobileCommand {
     SnapshotResync,
     /// The page wants to know whether this connection still carries its words.
-    /// The answer repeats `at`, the page's own time.
+    /// The answer repeats `at`, the time of day there.
     AreYouThere {
         at: u64,
     },

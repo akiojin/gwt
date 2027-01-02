@@ -627,8 +627,8 @@ export class Connection {
     this.pieceAt = -Infinity;
     /// How much the computer got from this page.
     this.got = 0;
-    /// Until when, in this page's time, all that the computer sent is here, and
-    /// what its time is less than this page's.
+    /// Until when, in the time of day here, all that the computer sent is here, and
+    /// what its time is less than that.
     this.sentTo = -Infinity;
     this.behind = -Infinity;
     /// Whether this computer answers `are_you_there`. An earlier gwt does not.
@@ -684,17 +684,18 @@ export class Connection {
   /// The computer said when it sent this, in its own time. That was before it
   /// came here, and an answer was sent after the question that it names. What
   /// lies between tells how far the clocks are apart, which changes, as they do
-  /// not go alike. Until the first answer anything may have stood in line.
+  /// not go alike. Until the first answer anything may have stood in line. The
+  /// time of day goes on while nobody looks at the page; its own may not.
   sentAtTheirs(at, asked) {
     if (!Number.isFinite(at)) return;
     if (Number.isFinite(asked)) this.behind = Math.max(this.behind, asked - at);
-    this.behind = Math.min(this.behind, performance.now() - at);
+    this.behind = Math.min(this.behind, Date.now() - at);
     this.sentTo = at + this.behind;
   }
 
   ask(type) {
-    // The answer brings this page's time back: older ones may still be on their way.
-    this.pass(type === "are_you_there" ? { type, at: Math.floor(performance.now()) } : { type });
+    // The answer brings this time back: older ones may still be on their way.
+    this.pass(type === "are_you_there" ? { type, at: Date.now() } : { type });
   }
 
   /// Whether the computer still answers. A phone stops a page that nobody looks
@@ -706,8 +707,6 @@ export class Connection {
     const { answers } = this;
     let counts = Boolean(this.peer.getStats);
     const byCount = !(answers && onlyByWord);
-    // The clock of a page may have stood still while nobody looked at it.
-    if (byCount) this.behind = -Infinity;
     // Who came back is not cut off for what this browser cannot tell.
     if (byCount && !counts) return true;
     // Of each pair of addresses, as the browser forgets those it gave up.
@@ -791,7 +790,7 @@ export class Connection {
     // What came is whole now, and its own time says more than its pieces did.
     this.pieceAt = -Infinity;
     this.received = null;
-    if (now - this.sentTo >= LINE_MS) this.movedAt = now;
+    if (Date.now() - this.sentTo >= LINE_MS) this.movedAt = now;
     if (event?.type === "sent" && event.got > this.got) {
       this.got = event.got;
       this.movedAt = now;

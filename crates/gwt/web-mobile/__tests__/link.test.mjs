@@ -442,10 +442,10 @@ test("a slow way is told from a dead one by what still gets through", async cont
     const hear = frame => connection.receive(JSON.stringify(frame));
     hear({ kind: "computer", answers: true });
     // The first word of the computer may have stood in line itself.
-    const began = performance.now() - stood;
-    if (isAnswered) hear({ type: "here", at: 0, asked: Math.floor(began) });
+    const began = Date.now() - stood;
+    if (isAnswered) hear({ type: "here", at: 0, asked: began });
     /// What the computer sent `late` ms ago, with all it had got until then.
-    const sent = (late, got = 0) => hear({ type: "sent", at: Math.round(performance.now() - began - late), got });
+    const sent = (late, got = 0) => hear({ type: "sent", at: Date.now() - began - late, got });
     const write = () => hear({ kind: "terminal_output", id: "w2", data_base64: "" });
     return { connection, channel, hear, sent, write, events, began };
   };
@@ -486,17 +486,18 @@ test("a slow way is told from a dead one by what still gets through", async cont
   // An answer that stood in line tells nothing of a question after it.
   const late = open();
   assert.equal(await late.connection.isThere(300, true), false);
-  const ago = performance.now() - 20_000;
-  late.hear({ type: "here", at: Math.round(ago - late.began), asked: Math.floor(ago) });
+  const ago = Date.now() - 20_000;
+  late.hear({ type: "here", at: ago - late.began, asked: ago });
   every(100, () => (late.sent(20_000), late.write()));
   assert.equal(await moves(late), true, "the line is as long as before");
 
   // The clock of a page stood still while nobody looked at it.
   const woken = open();
-  assert.equal(await woken.connection.isThere(), true);
-  woken.hear({ type: "here", at: 20_000, asked: Math.floor(woken.began) });
-  every(100, () => (woken.sent(0), woken.write()));
-  assert.equal(await moves(woken), true, "its line is long, and its clock is behind");
+  const now = performance.now.bind(performance);
+  const clock = context.mock.method(performance, "now", () => now() - 20_000);
+  every(100, () => (woken.sent(20_000), woken.write()));
+  assert.equal(await moves(woken), true, "the line is as long as before");
+  clock.mock.restore();
 
   // Nobody knows yet how long the line is before the first answer.
   const first = open(undefined, 0, false);
