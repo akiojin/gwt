@@ -93,13 +93,19 @@ if [ -z "$base" ]; then
 fi
 
 commit_count="$(git rev-list --count "origin/$base..HEAD")"
-if ! pr_summary="$("$GWT_BIN" <<'JSON' 2>/tmp/gwt-pr-current.err
+if ! pr_response="$("$GWT_BIN" <<'JSON' 2>/tmp/gwt-pr-current.err
 {"schema_version":1,"operation":"pr.current","params":{}}
 JSON
 )"; then
   status="CHECK_FAILED"; action="MANUAL_CHECK"
   reason="$(cat /tmp/gwt-pr-current.err)"
   printf '!! MANUAL CHECK -- Could not determine PR status.\n   Reason: %s\n' "$reason" >&2
+  exit 1
+fi
+# gwtd prints one JSON envelope; the text lines are its `output`.
+if ! pr_summary="$(printf '%s' "$pr_response" | jq -er '.output')"; then
+  status="CHECK_FAILED"; action="MANUAL_CHECK"
+  printf '!! MANUAL CHECK -- Could not determine PR status.\n   Reason: pr.current returned no text output\n' >&2
   exit 1
 fi
 merge_state="$(printf '%s\n' "$pr_summary" | sed -n 's/^mergeable: //p' | head -n1)"

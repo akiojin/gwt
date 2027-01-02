@@ -203,12 +203,17 @@ if [ "${behind_count:-0}" -gt 0 ] &&
 fi
 
 # Check existing PRs (canonical surface)
-if ! pr_summary="$("$GWT_BIN" <<'JSON' 2>/tmp/gwt-pr-current.err
+if ! pr_response="$("$GWT_BIN" <<'JSON' 2>/tmp/gwt-pr-current.err
 {"schema_version":1,"operation":"pr.current","params":{}}
 JSON
 )"; then
   echo "Failed to resolve current PR:" >&2
   cat /tmp/gwt-pr-current.err >&2
+  exit 1
+fi
+# gwtd prints one JSON envelope; the text lines are its `output`.
+if ! pr_summary="$(printf '%s' "$pr_response" | jq -er '.output')"; then
+  echo "Failed to resolve current PR: pr.current returned no text output" >&2
   exit 1
 fi
 merge_state="$(printf '%s\n' "$pr_summary" | sed -n 's/^mergeable: //p' | head -n1)"
