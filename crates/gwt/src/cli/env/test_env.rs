@@ -357,6 +357,9 @@ impl CliEnv for TestEnv {
         number: Option<u64>,
     ) -> io::Result<Vec<crate::cli::CompletionPrCandidate>> {
         self.completion_pr_candidates_call_count += 1;
+        if number.is_none() {
+            crate::cli::pr::require_complete_candidate_page(self.completion_prs.len())?;
+        }
         Ok(self
             .completion_prs
             .values()

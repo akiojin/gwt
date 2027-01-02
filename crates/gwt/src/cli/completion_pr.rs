@@ -18,6 +18,8 @@ pub struct CompletionPrCandidate {
 /// Admit the autonomous owner's completion before any terminal state is
 /// written, and pin the verification snapshot through the subsequent commit.
 /// Manual and unrelated lifecycle operations retain their existing contracts.
+/// `expected_owner` is the owner `build.complete` names; `execution.complete`
+/// settles the Session's own execution and names none.
 pub(super) fn admit<E: CliEnv>(
     env: &mut E,
     session_id: &str,
@@ -94,10 +96,19 @@ pub(super) fn admit<E: CliEnv>(
             return Ok(Some(verified.content_hash.clone()));
         }
     }
+    // execution-gate-removal FR-035: point at the operation that was called,
+    // since the other one may have no lifecycle to settle.
+    let selector = match expected_owner {
+        Some(owner) => {
+            format!("build.complete with params.spec:{owner} and params.pr:<number>")
+        }
+        None => "execution.complete with params.pr:<number>".to_string(),
+    };
     let candidates = env
         .fetch_completion_pr_candidates(explicit_pr)
-        .map_err(|error| {
-            format!("owner PR read failed: {error}. Restore the read and retry completion.")
+        .map_err(|error| match explicit_pr {
+            Some(number) => format!("PR #{number} read failed: {error}. Restore the read and retry completion."),
+            None => format!("owner PR read failed: {error}. Restore the read, or name the delivered PR through {selector}, and retry completion."),
         })?;
     let candidates: Vec<_> = candidates
         .iter()
@@ -105,10 +116,6 @@ pub(super) fn admit<E: CliEnv>(
             pr.head_ref_name == branch && explicit_pr.is_none_or(|number| pr.number == number)
         })
         .collect();
-    let selector = format!(
-        "build.complete with params.spec:{} and params.pr:<number>",
-        owner.owner_number
-    );
     let pr = if let Some(number) = explicit_pr {
         candidates.first().copied().ok_or_else(|| format!("explicit PR #{number} does not belong to the execution branch/repository. Check the target and retry completion."))?
     } else {
@@ -708,7 +715,12 @@ mod tests {
         env.completion_prs.insert(9002, later);
         let mut out = String::new();
         assert_eq!(
-            execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap(),
+            execution::run(
+                &mut env,
+                execution::ExecutionCommand::Complete { pr: None },
+                &mut out
+            )
+            .unwrap(),
             0,
             "{out}"
         );
@@ -728,7 +740,12 @@ mod tests {
         env.completion_prs.clear();
         let mut out = String::new();
         assert_eq!(
-            execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap(),
+            execution::run(
+                &mut env,
+                execution::ExecutionCommand::Complete { pr: None },
+                &mut out
+            )
+            .unwrap(),
             0,
             "completed replay: {out}"
         );
@@ -750,7 +767,12 @@ mod tests {
         let foreign_bytes = execution::record_contents(repo.path()).unwrap();
         out.clear();
         assert_eq!(
-            execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap(),
+            execution::run(
+                &mut env,
+                execution::ExecutionCommand::Complete { pr: None },
+                &mut out
+            )
+            .unwrap(),
             2,
             "foreign replay: {out}"
         );
@@ -768,7 +790,12 @@ mod tests {
         .unwrap();
         out.clear();
         assert_eq!(
-            execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap(),
+            execution::run(
+                &mut env,
+                execution::ExecutionCommand::Complete { pr: None },
+                &mut out
+            )
+            .unwrap(),
             2,
             "tampered replay: {out}"
         );
@@ -832,7 +859,12 @@ mod tests {
 
         let mut out = String::new();
         assert_eq!(
-            execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap(),
+            execution::run(
+                &mut env,
+                execution::ExecutionCommand::Complete { pr: None },
+                &mut out
+            )
+            .unwrap(),
             0,
             "{out}"
         );
@@ -919,6 +951,165 @@ mod tests {
         assert!(env.pr_ready_call_log.is_empty());
     }
 
+    /// The reply of `execution.complete` called the way an agent calls it.
+    fn complete(env: &mut TestEnv, params: serde_json::Value) -> (i32, String) {
+        env.stdin = serde_json::json!({
+            "schema_version": 1, "operation": "execution.complete", "params": params
+        })
+        .to_string();
+        env.stdout.clear();
+        let code = crate::cli::json_envelope::dispatch(env, "gwtd");
+        (code, String::from_utf8(env.stdout.clone()).unwrap())
+    }
+
+    /// Fill the owner branch with earlier merged deliveries up to `count`.
+    fn seed_branch_history(env: &mut TestEnv, count: u64) {
+        for number in 1..count {
+            let mut earlier = env.completion_prs[&9001].clone();
+            earlier.inventory.number = number;
+            earlier.inventory.url = format!("https://github.com/o/r/pull/{number}");
+            earlier.head_sha = format!("earlier-slice-{number}");
+            env.completion_prs.insert(number, earlier);
+        }
+        assert_eq!(env.completion_prs.len() as u64, count);
+    }
+
+    // execution-gate-removal AC-029
+    #[test]
+    fn execution_complete_settles_the_named_pr_on_a_branch_with_a_long_history() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let session_id = "completion-pr-long-history";
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let other = tempfile::tempdir().unwrap();
+        prepare(other.path(), "completion-pr-other-execution");
+        let other_record = execution::record_contents(other.path()).unwrap();
+        for count in [99, 100, 104] {
+            let repo = tempfile::tempdir().unwrap();
+            prepare(repo.path(), session_id);
+            // The Work already ended and no build lifecycle was ever started.
+            let mut done = gwt_core::workspace_projection::WorkEvent::new(
+                gwt_core::workspace_projection::WorkEventKind::Done,
+                "work-completion-long-history",
+                gwt_core::timestamp::UtcTimestamp::now(),
+            );
+            done.agent_session_id = Some(session_id.into());
+            gwt_core::workspace_projection::record_workspace_work_event(repo.path(), done).unwrap();
+            let mut env = TestEnv::new(repo.path().into());
+            seed_pr(&mut env, false, PrState::Merged);
+            seed_branch_history(&mut env, count);
+            let active = execution::record_contents(repo.path()).unwrap();
+
+            if count >= 100 {
+                let (code, out) = complete(&mut env, serde_json::json!({}));
+                assert_eq!(code, 2, "{count}: {out}");
+                assert!(
+                    out.contains("may be truncated")
+                        && out.contains("execution.complete with params.pr:<number>")
+                        && !out.contains("build.complete"),
+                    "{count}: {out}"
+                );
+                assert_eq!(execution::record_contents(repo.path()).unwrap(), active);
+                assert!(env.completion_pr_call_log.is_empty());
+            }
+
+            let params = if count >= 100 {
+                serde_json::json!({"pr": 9001})
+            } else {
+                serde_json::json!({})
+            };
+            let (code, out) = complete(&mut env, params.clone());
+            assert_eq!(code, 0, "{count}: {out}");
+            assert_eq!(env.completion_pr_call_log, vec![9001]);
+            let completed = execution::record_contents(repo.path()).unwrap();
+            assert_eq!(
+                execution::load(repo.path()).unwrap().unwrap().status,
+                execution::ExecutionControlStatus::Completed
+            );
+
+            let (code, out) = complete(&mut env, params);
+            assert_eq!(code, 0, "{count} replay: {out}");
+            assert_eq!(execution::record_contents(repo.path()).unwrap(), completed);
+        }
+        assert_eq!(
+            execution::record_contents(other.path()).unwrap(),
+            other_record
+        );
+    }
+
+    // execution-gate-removal AC-029
+    #[test]
+    fn execution_complete_refuses_a_named_pr_that_is_not_the_verified_delivery() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let session_id = "completion-pr-named-refusal";
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let repo = tempfile::tempdir().unwrap();
+        prepare(repo.path(), session_id);
+        let mut env = TestEnv::new(repo.path().into());
+        seed_pr(&mut env, false, PrState::Merged);
+        seed_branch_history(&mut env, 104);
+        env.completion_prs
+            .get_mut(&2)
+            .unwrap()
+            .inventory
+            .head_ref_name = "other-branch".into();
+        let active = execution::record_contents(repo.path()).unwrap();
+        // 1: not the verified head. 2: another branch. 7777: not a PR of this
+        // repository, which the read answers with no candidate.
+        for (number, reason) in [
+            (1, "PR head differs from the verified HEAD"),
+            (2, "does not belong to the execution branch/repository"),
+            (7777, "does not belong to the execution branch/repository"),
+        ] {
+            let (code, out) = complete(&mut env, serde_json::json!({"pr": number}));
+            assert_eq!(code, 2, "{number}: {out}");
+            assert!(out.contains(reason), "{number}: {out}");
+            assert_eq!(execution::record_contents(repo.path()).unwrap(), active);
+        }
+    }
+
+    // execution-gate-removal FR-035
+    #[test]
+    fn build_complete_without_a_build_says_the_execution_is_still_active() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let session_id = "completion-pr-no-build";
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let repo = tempfile::tempdir().unwrap();
+        prepare(repo.path(), session_id);
+        let mut env = TestEnv::new(repo.path().into());
+        seed_pr(&mut env, false, PrState::Merged);
+        let active = execution::record_contents(repo.path()).unwrap();
+        for (spec, told) in [(5034, true), (5035, false)] {
+            let mut out = String::new();
+            let action = SkillStateAction::Complete {
+                spec,
+                pr: Some(9001),
+            };
+            let code = super::super::build::run(&mut env, action, &mut out).unwrap();
+            assert_eq!(code, 0, "{spec}: {out}");
+            assert_eq!(
+                out.contains("still active") && out.contains("execution.complete with params.pr"),
+                told,
+                "{spec}: {out}"
+            );
+            assert_eq!(execution::record_contents(repo.path()).unwrap(), active);
+        }
+    }
+
     #[test]
     fn autonomous_completion_waits_for_merge_after_ready_handoff() {
         let _lock = crate::env_test_lock()
@@ -980,8 +1171,12 @@ mod tests {
                 assert!(action_obligation::open_kinds(repo.path(), session_id).is_empty());
                 out.clear();
             }
-            let code =
-                execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap();
+            let code = execution::run(
+                &mut env,
+                execution::ExecutionCommand::Complete { pr: None },
+                &mut out,
+            )
+            .unwrap();
             assert_eq!(
                 code,
                 if state == PrState::Merged { 0 } else { 2 },
@@ -1053,7 +1248,12 @@ mod tests {
             }
             let mut out = String::new();
             assert_eq!(
-                execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap(),
+                execution::run(
+                    &mut env,
+                    execution::ExecutionCommand::Complete { pr: None },
+                    &mut out
+                )
+                .unwrap(),
                 2,
                 "{condition}: {out}"
             );
@@ -1087,7 +1287,12 @@ mod tests {
         let mut env = TestEnv::new(repo.path().into());
         let mut out = String::new();
         assert_eq!(
-            execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap(),
+            execution::run(
+                &mut env,
+                execution::ExecutionCommand::Complete { pr: None },
+                &mut out
+            )
+            .unwrap(),
             0,
             "{out}"
         );
@@ -1111,7 +1316,12 @@ mod tests {
         env.completion_prs_after_ready.insert(9001, changed);
         let mut out = String::new();
         assert_eq!(
-            execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap(),
+            execution::run(
+                &mut env,
+                execution::ExecutionCommand::Complete { pr: None },
+                &mut out
+            )
+            .unwrap(),
             2,
             "{out}"
         );
@@ -1214,7 +1424,12 @@ mod tests {
             env.completion_prs_after_ready.insert(9001, changed);
             let mut out = String::new();
             assert_eq!(
-                execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap(),
+                execution::run(
+                    &mut env,
+                    execution::ExecutionCommand::Complete { pr: None },
+                    &mut out
+                )
+                .unwrap(),
                 2,
                 "{condition}: {out}"
             );
@@ -1238,8 +1453,12 @@ mod tests {
         prepare(repo.path(), "completion-pr-execution");
         let mut env = TestEnv::new(repo.path().into());
         let mut out = String::new();
-        let code =
-            execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap();
+        let code = execution::run(
+            &mut env,
+            execution::ExecutionCommand::Complete { pr: None },
+            &mut out,
+        )
+        .unwrap();
         assert_eq!(code, 2, "{out}");
         assert!(out.contains("PR"), "{out}");
         assert_eq!(
