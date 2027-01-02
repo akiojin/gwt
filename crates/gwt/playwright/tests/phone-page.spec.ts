@@ -1206,6 +1206,78 @@ test("every tab of the phone stands in the same frame", async ({ page }, info) =
   expect(errors).toEqual([]);
 });
 
+// operator-design-system FR-097, AC-125; mobile-remote-access FR-058
+test("the names and the list of terminals are whole beside each other", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  await page.evaluate(view => {
+    const { receive } = (window as any).phone;
+    receive({ kind: "workspace_state", workspace: { tabs: [{ title: "example", workspace: { windows: [
+      { id: "w1", title: "work/issue-412", preset: "agent", status: "running", z_index: 1 },
+      { id: "w2", title: "work/issue-415", preset: "agent", status: "running", z_index: 2 },
+    ] } }] } });
+    receive({ kind: "mobile_project", ...view, pm: { state: "ready" }, working: true });
+  }, VIEW);
+  await page.getByRole("navigation", { name: "Screens" }).getByRole("button", { name: "Terminal" }).click();
+  const list = page.getByRole("combobox", { name: "Terminal" });
+  const line = page.getByRole("textbox", { name: "Text to send" });
+  const look = () => page.evaluate(() => {
+    const title = document.querySelector(".session-title")!;
+    const list = document.querySelector<HTMLSelectElement>(".session-head select")!;
+    const box = list.getBoundingClientRect();
+    const style = getComputedStyle(list);
+    const pen = document.createElement("canvas").getContext("2d")!;
+    pen.font = style.font;
+    const room = list.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const notice = document.querySelector(".notice")!.getBoundingClientRect();
+    return {
+      cut: [title, ...title.children].filter(node => node.scrollWidth > node.clientWidth).map(node => `${node.tagName} ${node.clientWidth} of ${node.scrollWidth}`),
+      listCut: pen.measureText(list.selectedOptions[0].text).width > room + 1,
+      height: box.height,
+      inside: box.left >= 0 && box.right <= innerWidth,
+      reached: [0.1, 0.5, 0.9].every(part => document.elementFromPoint(box.left + box.width * part, box.top + box.height / 2) === list),
+      over: notice.height > 0 && notice.top < box.bottom && notice.bottom > box.top,
+      below: document.querySelector(".terminal-view")!.getBoundingClientRect().height,
+    };
+  });
+  const sizes = [[320, 568], [568, 320], [360, 780], [390, 844], [844, 390], [412, 915], [915, 412]];
+  const everySize = async (when: string) => {
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({ width, height });
+      const at = `${when} at ${width}x${height}`;
+      const seen = await look();
+      expect.soft(seen.cut, `${at}: both names are whole`).toEqual([]);
+      expect.soft(seen.listCut, `${at}: the chosen terminal is whole`).toBe(false);
+      expect.soft(seen.height, `${at}: a finger finds the list`).toBeGreaterThanOrEqual(44);
+      expect.soft(seen.inside && seen.reached, `${at}: nothing lies over the list`).toBe(true);
+      expect.soft(seen.over, `${at}: the note leaves the list free`).toBe(false);
+      expect.soft(seen.below, `${at}: the terminal is still there`).toBeGreaterThan(60);
+      const shot = info.outputPath(`phone-names-${when}-${width}x${height}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`phone-names-${when}-${width}x${height}`, { path: shot, contentType: "image/png" });
+    }
+    await page.setViewportSize({ width: 320, height: 568 });
+  };
+
+  // What is written for one terminal is there again after the other one.
+  await list.selectOption("w1");
+  await line.fill("half written");
+  await list.selectOption("w2");
+  await expect(line).not.toHaveValue("half written");
+  await list.selectOption("w1");
+  await expect(line).toHaveValue("half written");
+  await everySize("connected");
+  await expect(line).toHaveValue("half written");
+
+  await page.evaluate(() => (window as any).phone.turn("disconnected"));
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText("Reconnecting. This may be old.")).toBeVisible();
+  await everySize("away");
+  await expect(line).toHaveValue("half written");
+});
+
 /// The page as it is published: all but the first file lie in a folder of the
 /// page's own name. Answers how to publish the next one.
 async function publish(page: Page, first: string) {

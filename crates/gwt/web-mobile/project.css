@@ -156,8 +156,14 @@
 /* What the person writes into is a hollow, and a list to choose from too. */
 :root:root :is(textarea, input[type="text"]) { background: var(--color-field); }
 :root:root .session-head select {
-  appearance: none; padding: 0 26px 0 var(--space-2); border: 2px solid var(--color-border-strong);
-  background: linear-gradient(currentColor 0 0) calc(100% - 10px) 45% / 10px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 12px) calc(45% + 2px) / 6px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 14px) calc(45% + 4px) / 2px 2px no-repeat, var(--color-field);
+  appearance: none; padding: 0 16px 0 var(--space-1); border: 2px solid var(--color-border-strong);
+  background: linear-gradient(currentColor 0 0) calc(100% - 4px) 45% / 10px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 6px) calc(45% + 2px) / 6px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 8px) calc(45% + 4px) / 2px 2px no-repeat, var(--color-field);
+}
+/* Too narrow for the names and the list on one line: the list has a line of its own. */
+@media (max-width: 379px) {
+  .project[data-screen="terminal"] .session-head { flex-wrap: wrap; row-gap: var(--space-1); }
+  .session-head select { flex: none; width: calc(100% - var(--space-3)); max-width: none; margin-left: var(--space-3); }
+  .project[data-screen="terminal"]:has(.session-head select:not([hidden])) .notice { top: calc(env(safe-area-inset-top) + 108px); }
 }
 .tasks li + li, .tasks details .tasks { border-top-width: 2px; }
 
