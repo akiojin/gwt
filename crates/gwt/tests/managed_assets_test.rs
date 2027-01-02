@@ -891,11 +891,8 @@ fn pm_runtime_receives_only_role_skills_and_their_command_aliases() {
     let expected = [
         "gwt-agent",
         "gwt-coordination",
-        "gwt-discussion",
         "gwt-feedback",
-        "gwt-plan-spec",
         "gwt-pm",
-        "gwt-register-issue",
         "gwt-search",
     ];
     for (agent, provider) in [
@@ -926,14 +923,10 @@ fn pm_runtime_receives_only_role_skills_and_their_command_aliases() {
         for name in expected {
             read_skill_contract(&skills.join(name).join("SKILL.md"));
         }
-        let planning =
-            std::fs::read_to_string(skills.join("gwt-plan-spec/references/task-decomposition.md"))
-                .unwrap();
-        assert!(!planning.contains("`gwt-verify`'s `references/test-matrix.md`"));
         if provider == ".claude" {
             let commands = runtime.join(".claude/commands");
             assert!(!commands.join("gwt-execute.md").exists());
-            assert!(commands.join("gwt-plan-spec.md").is_file());
+            assert!(commands.join("gwt-search.md").is_file());
             for entry in std::fs::read_dir(commands).unwrap() {
                 let entry = entry.unwrap();
                 let path = entry.path();

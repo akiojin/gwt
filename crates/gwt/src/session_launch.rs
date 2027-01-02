@@ -216,6 +216,7 @@ pub fn launch_config_to_go_on(
     // An older PM may still live in the project's own checkout.
     if is_pm || session_is_pm(&session.worktree_path, &session.id) {
         config.keep_waits_short();
+        crate::pm_skills::leave_out_other_skills(&mut config);
     }
     if session.review_dispatch {
         // Restore the observation role without rematerializing its existing

@@ -15,6 +15,8 @@
 //! unrestorable, which is what stops the resident loop, without depending on a
 //! running GUI or a live pane connection.
 
+#[path = "pm_planning_task.rs"]
+pub(super) mod planning_task;
 #[path = "pm_turn.rs"]
 pub(super) mod turn;
 
@@ -54,6 +56,10 @@ pub enum PmCommand {
     /// What the PM records about the user's messages of this turn, in one call.
     TurnRecord {
         record: Box<turn::TurnRecord>,
+    },
+    /// Hand a specification and its plan to an agent of their own.
+    PlanningTaskCreate {
+        task: Box<planning_task::PlanningTask>,
     },
     RequestTasksCapture {
         request: Box<NativeCaptureRequest>,
@@ -591,6 +597,7 @@ pub(super) fn run<E: CliEnv>(
             request_tasks(env.repo_path(), RequestTasksCall::Apply(&request), out)
         }
         PmCommand::TurnRecord { record } => turn::run(env, *record, out),
+        PmCommand::PlanningTaskCreate { task } => planning_task::run(env, *task, out),
         PmCommand::RequestTasksCapture { request } => {
             request_tasks(env.repo_path(), RequestTasksCall::Capture(&request), out)
         }

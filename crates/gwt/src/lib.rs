@@ -129,6 +129,7 @@ pub mod pm_planning;
 pub mod pm_policy;
 pub mod pm_quiet;
 pub mod pm_registry;
+pub mod pm_skills;
 pub mod pm_report_board;
 pub mod pm_review;
 pub mod pm_words;
@@ -375,6 +376,7 @@ pub use scheduler::{
     scan_scheduler_candidates_with_provenance, scheduler_authority_fence_path,
     scheduler_launch_delivery_notes, scheduler_launch_plan, scheduler_launch_profile_pool_summary,
     scheduler_launch_profile_summary, scheduler_launch_prompt, scheduler_launch_prompt_for_base,
+    scheduler_planning_prompt,
     scheduler_launch_prompt_with_requeue_reason, scheduler_owner_branch_delivery,
     scheduler_prefs_path_for_repo_path, select_launch_profile, start_after_first_order,
     stop_project_for_person, take_autonomous_resume_prompt_from_prefs, take_start_answers,

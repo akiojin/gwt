@@ -745,6 +745,29 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await shoot("tasks-all");
 });
 
+// mobile-remote-access FR-054, AC-089
+test("a picture pasted while the computer is away can be taken out again", async ({ page }) => {
+  await serveKnown(page);
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  await page.evaluate(view => {
+    const { receive } = (window as any).phone;
+    receive({ kind: "computer", name: "Mac", os: "macos", screens: [], pm_files: true, pm_once: true });
+    receive({ kind: "mobile_project", ...view, pm: { state: "ready" } });
+  }, VIEW);
+  await page.getByRole("navigation", { name: "Screens" }).getByRole("button", { name: "PM", exact: true }).click();
+  await page.evaluate(() => (window as any).phone.turn("disconnected"));
+  await page.getByRole("textbox", { name: "Message to the PM" }).evaluate(field => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(["away"], "image.png", { type: "image/png" }));
+    field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  const waiting = page.getByRole("list", { name: "Files to send" });
+  await expect(waiting.getByRole("listitem")).toHaveCount(1);
+  await waiting.getByRole("button", { name: "Remove image.png" }).click();
+  await expect(waiting).toBeHidden();
+});
+
 // mobile-remote-access FR-054, AC-089: from the paste to what the computer gets.
 // The browser makes the paste here, not a finger on a real phone.
 test("a pasted picture reaches the computer once, after Send and over a new connection", async ({ page }, info) => {
@@ -795,6 +818,9 @@ test("a pasted picture reaches the computer once, after Send and over a new conn
       screen.follows(true);
       screen.offer([{ id: "specs", name: "Specs" }], takesFiles, true);
       uploads.takes(takesFiles);
+      // It says what it got before, as the phone asks for nothing twice.
+      const got = computer.told.map(({ name, text }: any) => ({ id: name, name, pm: false, text, at: "2026-12-26T08:55:00Z", sent: "read" }));
+      screen.receive({ ...view, messages: [...view.messages, ...got] });
     };
     const lose = () => {
       const lost = now;
@@ -806,7 +832,6 @@ test("a pasted picture reaches the computer once, after Send and over a new conn
     const screen = new ProjectScreen(element, { ask: (ask: object) => asks.ask(ask), upload: (file: File, signal: AbortSignal) => uploads.forMessage(file, signal), kept: keptWords() });
     document.getElementById("page")!.replaceChildren(screen.node);
     connect();
-    screen.receive(view);
     Object.assign(window, { computer, connect, lose });
   }, { ...VIEW, pm: { state: "ready" } });
 
@@ -864,10 +889,65 @@ test("a pasted picture reaches the computer once, after Send and over a new conn
   });
   await message.fill("Words stay");
   await paste("unwanted");
-  await expect(page.getByRole("alert")).toContainText("need a newer gwt on your computer");
-  await expect(waiting).toBeHidden();
+  await expect(waiting).toContainText("need a newer gwt on your computer");
+  await expect(send, "the words do not go alone").toBeDisabled();
+  const old = info.outputPath("phone-pm-not-pasted-390.png");
+  await page.screenshot({ path: old });
+  await info.attach("phone-pm-not-pasted-390", { path: old, contentType: "image/png" });
+  const reason = waiting.getByText("need a newer gwt");
+  expect(await reason.evaluate(node => node.scrollWidth - node.clientWidth), "all of the reason can be read").toBeLessThanOrEqual(0);
+  await waiting.getByRole("button", { name: "Remove image.png" }).click();
+  await expect(send).toBeEnabled();
   await expect(message).toHaveValue("Words stay");
   expect((await computer()).told).toHaveLength(2);
+
+  // One that the browser names and does not hand over, then chosen with "+".
+  await page.evaluate(() => {
+    (window as any).lose();
+    (window as any).connect();
+  });
+  await message.evaluate(field => {
+    const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true });
+    const clipboardData = { files: [], types: ["Files"], items: [{ kind: "file", type: "image/png", getAsFile: () => null }], getData: () => "" };
+    Object.defineProperty(event, "clipboardData", { value: clipboardData });
+    field.dispatchEvent(event);
+  });
+  await expect(waiting).toContainText("could not read it. Use + to choose it instead.");
+  await expect(send).toBeDisabled();
+  await message.press("ControlOrMeta+Enter");
+  await expect(message).toHaveValue("Words stay");
+  expect((await computer()).told, "the words do not go alone").toHaveLength(2);
+  const unread = info.outputPath("phone-pm-unread-390.png");
+  await page.screenshot({ path: unread });
+  await info.attach("phone-pm-unread-390", { path: unread, contentType: "image/png" });
+  await waiting.getByRole("button", { name: "Remove Pasted file" }).click();
+  // More than one message takes, with so many there that the list scrolls.
+  const pasteMany = (count: number) => message.evaluate((field, count) => {
+    const clipboardData = new DataTransfer();
+    for (let at = 0; at < count; at += 1) clipboardData.items.add(new File(["many"], `${at}.png`, { type: "image/png" }));
+    field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, count);
+  await pasteMany(10);
+  await expect(send).toBeEnabled();
+  await waiting.evaluate(list => (list.scrollTop = list.scrollHeight));
+  await pasteMany(7);
+  await expect(waiting.getByText("Add up to 16 files to one message.")).toBeInViewport({ ratio: 1 });
+  const row = waiting.getByRole("listitem").first();
+  expect(await row.evaluate(node => node.scrollHeight - node.clientHeight), "no word of the reason is cut").toBeLessThanOrEqual(0);
+  await expect(send).toBeDisabled();
+  const tooMany = info.outputPath("phone-pm-too-many-390.png");
+  await page.screenshot({ path: tooMany });
+  await info.attach("phone-pm-too-many-390", { path: tooMany, contentType: "image/png" });
+  await waiting.getByRole("button", { name: "Remove 7 files" }).click();
+  await expect(send).toBeEnabled();
+  for (let left = 10; left; left -= 1) await waiting.getByRole("button").first().click();
+  await page.locator('input[type="file"]').setInputFiles({ name: "chosen.png", mimeType: "image/png", buffer: Buffer.from("chosen") });
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect.poll(async () => (await computer()).told.length).toBe(3);
+  const third = await computer();
+  expect(third.told[2]).toMatchObject({ ask: "tell", text: "Words stay", files: [{ filename: "chosen.png", size: 6 }] });
+  expect(third.kept[third.told[2].files[0].upload_id]).toBe("chosen");
   expect(problems).toEqual([]);
 });
 

@@ -8444,6 +8444,22 @@ pub fn scheduler_launch_prompt_for_base(
     prompt
 }
 
+/// The launch prompt of a planning task (pm-agent FR-229): its result is a plan
+/// and the tasks that build it, so nothing in it speaks of an implementation.
+pub fn scheduler_planning_prompt(number: u64, base: &str) -> String {
+    let provenance = SCHEDULER_LAUNCH_PROVENANCE;
+    let base = base.strip_prefix("origin/").unwrap_or(base);
+    format!(
+        "$gwt-plan-spec #{number}\n\n{provenance}\n\n\
+Issue #{number} is a planning task. Its result is a specification, a plan and the tasks that build it. Change no product source: other tasks do that.\n\n\
+1. Read Issue #{number} with its comments, then find what owns the area: `issue.spec.list`, `search`, and in a project that keeps its specifications in files `spec.similar`. Extend the specification that owns it instead of writing a second one, and check against origin/{base} what exists already.\n\
+2. Write the specification, the plan and the tasks: in the specification files of the repository where the project has them, otherwise in a specification Issue (`issue.spec.create`, `issue.spec.edit`). `design.check` with the number of the Issue that holds the plan has to answer `ready`.\n\
+3. Register each part that can be delivered alone with `issue.create`, which is open to a planning task: what to build and why, `- [ ] AC-N:` criteria, the specification it follows, and what has to come first. Look for an Issue that covers it already before each. gwt puts them under the theme of Issue #{number}. Queue none: the Project Manager decides the order.\n\
+4. Decide yourself what can be undone. What only the user can decide goes to them with `decision.register`, all of it at once, and stands as `Undecided` in the specification until they answer. Go on with everything that does not hang on it. When nothing else is left, end with `execution.blocked` and name the decisions in its reason: the task then holds no place while it waits, and goes on in this conversation once the answer is there.\n\
+5. At the end, comment on Issue #{number} with the specification, the registered Issues in their order, and what `design.check` answered. Check the criteria in its body, and finish with `verify.plan`, `verify.run` and `execution.complete`. Changed specification files go into {base} through a pull request first; without any, none is needed."
+    )
+}
+
 /// Issue #4630 AC-6: the most characters of an operator's requeue reason a
 /// launch prompt carries. The prompt reaches the agent as a launch argument,
 /// and a requeue reason is a short note about this relaunch; the requirements
@@ -35660,6 +35676,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// pm-agent FR-229: a planning task is told what a plan ends in, and
+    /// nothing about building it.
+    #[test]
+    fn a_planning_task_starts_with_what_its_result_is() {
+        let prompt = scheduler_planning_prompt(42, "origin/develop");
+        assert!(prompt.starts_with("$gwt-plan-spec #42\n\n"), "{prompt}");
+        assert!(prompt.contains(SCHEDULER_LAUNCH_PROVENANCE));
+        for told in [
+            "Change no product source",
+            "against origin/develop",
+            "`design.check`",
+            "under the theme of Issue #42",
+            "Queue none",
+            "`decision.register`",
+            "`execution.blocked`",
+            "holds no place while it waits",
+            "`execution.complete`",
+        ] {
+            assert!(prompt.contains(told), "missing `{told}`");
+        }
+        assert!(!prompt.contains("$gwt-execute"));
     }
 
     #[test]
