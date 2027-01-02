@@ -8551,7 +8551,7 @@ function HomeConversation({ store, actions, drafts, side = null }) {
     (0, import_focus.focusElement)(draftRef.current);
   };
   const edit = (id) => {
-    const words = actions.takeBack(id, draft);
+    const words = actions.takeBack(id, draft, target?.key);
     if (words === null) return;
     setDraft((typed) => [typed, words].filter(Boolean).join("\n\n"));
     (0, import_focus.focusElement)(draftRef.current);

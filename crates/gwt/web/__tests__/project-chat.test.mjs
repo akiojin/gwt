@@ -449,6 +449,41 @@ test("two replies that did not go each keep their quote in one box", async () =>
   assert.equal(sendsOf(shown).at(-1).text, "> **Me:** Check the footer\n\nOne\n\n> **Me:** And the header\n\nTwo\r");
 });
 
+// One text has room for one quote above words of its own.
+test("a message with a quote waits where it is until the box has words for the quote that is there", async () => {
+  const attachOne = async host => {
+    globalThis.window.__gwtAttachmentUploader = async ({ file }) => ({ upload_id: "id-1", filename: file.name });
+    handlers(host.querySelector(".gwt-home__draft")).onPaste({ clipboardData: { files: [{ name: "one.txt", type: "text/plain" }] }, preventDefault() {} });
+    await settle();
+  };
+  const withFile = async host => { await replyTo(host, "u-2"); await attachOne(host); };
+  const withBareQuote = async host => typeIn(host, "Look.\n\n> It is fine.");
+  for (const [fillBox, draft, answers] of [[withFile, "", /And the header/], [withBareQuote, "Look.\n\n> It is fine.", null]]) {
+    for (const isReply of [false, true]) {
+      const shown = await talkOf([me("u-1", 1, "Check the footer"), me("u-2", 2, "And the header")]);
+      const { chatHost } = shown;
+      if (isReply) await replyTo(chatHost, "u-1");
+      await write(chatHost, isReply ? "One" : LOST);
+      await refuse(shown);
+      await fillBox(chatHost);
+      const files = chatHost.querySelectorAll(".gwt-home__composer [data-file]").length;
+      await edit(chatHost);
+      assert.equal(draftOf(chatHost), draft);
+      if (answers) assert.match(chipOf(chatHost), answers);
+      else assert.equal(chipOf(chatHost), null);
+      assert.equal(chatHost.querySelectorAll(".gwt-home__composer [data-file]").length, files);
+      assert.equal(chatHost.querySelector(".gwt-home__composer-status").textContent, "Send or clear what you are writing first.");
+      assert.ok(chatHost.querySelector("[data-home-edit]"), "it is still there");
+      if (!answers) {
+        await typeIn(chatHost, "");
+        await edit(chatHost);
+        assert.equal(draftOf(chatHost), isReply ? "One" : LOST);
+        assert.equal(chatHost.querySelector(".gwt-home__composer-status").textContent, "");
+      }
+    }
+  }
+});
+
 test("the words being written and what they answer stay when another that did not go comes back", async () => {
   const shown = await talkOf([pmSays("n-1", 3, "I am back.")]);
   const { chatHost } = shown;

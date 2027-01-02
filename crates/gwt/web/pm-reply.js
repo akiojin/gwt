@@ -71,15 +71,24 @@ export function readReplies(messages) {
   });
 }
 
+export const BOX_IS_TAKEN = "Send or clear what you are writing first.";
+
 // What goes back into the box of a message that did not go: its words, and what
 // the box answers then. `reply` is there when the chat knows what the message
-// answers: that, and the words alone. The quote is for what is on top, so below
-// other words, or in the answer to a question (`isBelow`), the message keeps its
-// own. In a box without words what was chosen last stays. But a line in front
-// that nobody here said can be a quote or the person's own: nobody can tell, so
-// it stays, and no quote goes right above it that was not chosen for it.
-export function putBack({ text, reply, isBelow, replyTo }) {
+// answers: that, and the words alone. In the box are `draft`, maybe files, and
+// what it answers already: `isAnswer` for a question, `replyTo` for a message.
+//
+// A quote is for the words right below it. So below other words the message
+// keeps its own, and it stays where it is (null) when it would come under a
+// quote that has no words yet, or among words for another PM (`isElsewhere`).
+// In a box without words what was chosen last stays. But a line in front that
+// nobody here said can be a quote or the person's own: nobody can tell, so it
+// stays too, and what was chosen does not go above it.
+export function putBack({ text, reply, draft, hasFiles, isAnswer = false, isElsewhere = false, replyTo }) {
+  const isQuoting = Boolean(splitQuote(`${text}\n\n`).quote);
+  const isBelow = isAnswer || draft.trim() !== "";
+  if (isQuoting && (isBelow ? isElsewhere || /(?:^|\n)> [^\n]*\s*$/.test(draft) : hasFiles && replyTo)) return null;
   if (isBelow) return { text, replyTo };
   if (reply) return { text: reply.text, replyTo: replyTo ?? reply.replyTo };
-  return { text, replyTo: splitQuote(`${text}\n\n`).quote ? null : replyTo };
+  return { text, replyTo: isQuoting ? null : replyTo };
 }

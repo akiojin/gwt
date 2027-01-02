@@ -505,6 +505,29 @@ test("a quote stays with its project: the same words of another one are not mean
   assert.ok(leads.every(id => id.startsWith(alpha.project_key)), leads.join());
 });
 
+test("a reply that did not go does not come back below words for another project", async () => {
+  const { app, home, load, sends, socket } = fixture();
+  const said = (id, text, minute) => ({ id, role: "assistant", text, timestamp: `2026-12-31T05:${minute}:00Z` });
+  load([alpha, beta], [project(alpha, [], { conversation: { messages: [said("a-1", "Alpha is fine.", 10)] } }), project(beta, [], { conversation: { messages: [said("b-1", "Beta is fine.", 11)] } })]);
+  await settle();
+  await click(home().querySelector(`[data-home-reply="${alpha.project_key}:a-1"]`));
+  assert.equal(app.home.actions.submit("Sure?", alpha.project_key), true);
+  socket.deliver({ kind: "pane_send_result", request_id: sends()[0].request_id, ok: false, error: "No Project Manager is running for this project." });
+  await settle();
+  const draft = () => handlers(home().querySelector(".gwt-home__draft"));
+  const type = async value => { draft().onChange({ target: { value } }); await settle(); };
+  for (const id of ["b-1", null]) {
+    if (id) await click(home().querySelector(`[data-home-reply="${beta.project_key}:${id}"]`));
+    else await click(home().querySelector(".gwt-home__replychip-clear"));
+    await type("Hello Beta");
+    await click(home().querySelector("[data-home-edit]"));
+    assert.equal(draft().value, "Hello Beta");
+  }
+  await click(home().querySelector(`[data-home-reply="${alpha.project_key}:a-1"]`));
+  await click(home().querySelector("[data-home-edit]"));
+  assert.equal(draft().value, "Hello Beta\n\n> Alpha is fine.\n\nSure?");
+});
+
 test("the same words twice are two messages, whatever the PM's record held before", async () => {
   const { app, home, load, sends, socket } = fixture();
   const native = id => ({ id, role: "user", text: "Go on" });

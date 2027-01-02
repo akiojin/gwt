@@ -11,7 +11,7 @@ import { formatClockTime } from "./time-format.js";
 import { RECENT_MS, isPast } from "./recent.js";
 import { overallNotice, pmState } from "./pm-notices.js";
 import { Outbox, isHeldBack, isUnsure, reasonOf } from "./outbox.js";
-import { putBack, readReplies, withQuote } from "./pm-reply.js";
+import { BOX_IS_TAKEN, putBack, readReplies, withQuote } from "./pm-reply.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). Rendered by the React surface `HomeConversation`
@@ -1198,18 +1198,21 @@ export function createHomeConversation({
       showOutbox();
     },
     // Back in the box, to be changed: its files here, its words by the page.
-    takeBack(id, draft) {
+    // `projectKey` is where the box goes now.
+    takeBack(id, draft, projectKey) {
       const topic = model.read().topics.find(topic => topic.id === id);
-      const item = topic?.edit && outbox.take(topic.name);
+      const item = topic?.edit && outbox.find(topic.name);
       if (!item) return null;
-      const { quote } = topic, chosen = state.read().replyTo;
+      const { quote } = topic, { files: box, replyTo: chosen } = state.read();
       const reply = quote?.isNamed ? { text: topic.lines[0] ?? "", replyTo: messageReply(topic, quote.id, { mine: quote.mine, words: quote.text, line: quote.line }) } : null;
-      const { text, replyTo } = putBack({ text: item.text, reply, isBelow: Boolean(draft.trim() || chosen?.question), replyTo: chosen });
-      state.update(current => ({ ...current, files: [...current.files, ...item.files], replyTo }));
+      const back = putBack({ text: item.text, reply, draft, hasFiles: box.length > 0, isAnswer: Boolean(chosen?.question), isElsewhere: projectKey !== item.projectKey, replyTo: chosen });
+      state.update(current => ({ ...current, filesError: back ? "" : BOX_IS_TAKEN, ...(back && { files: [...current.files, ...item.files], replyTo: back.replyTo }) }));
+      if (!back) return null;
+      outbox.take(topic.name);
       files.again("box", item.files.map(({ id }) => id));
       forget(item.projectKey, item.name);
       showOutbox();
-      return text;
+      return back.text;
     },
     addProject: source => onAddProject(source),
     openProjects: () => onOpenProjects(),

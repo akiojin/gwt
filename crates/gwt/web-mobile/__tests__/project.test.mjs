@@ -1186,6 +1186,37 @@ test("two replies that did not go each keep their quote in one box", async () =>
   assert.equal(asked.at(-1).ask.text, "> **Me:** Check the footer\n\nOne\n> **Me:** And the header\n\nTwo");
 });
 
+// One text has room for one quote above words of its own.
+test("a message with a quote waits where it is until the field has words for the quote that is there", async () => {
+  for (const hasFile of [true, false]) {
+    for (const isReply of [false, true]) {
+      const { screen, press, settle, tell } = withRefusal({ view: talk(me("u1", 1, "Check the footer"), me("u2", 2, "And the header")) });
+      if (isReply) replyTo(screen, "u1");
+      await tell(isReply ? "One" : LOST);
+      if (hasFile) {
+        replyTo(screen, "u2");
+        Object.defineProperty(screen.picker, "files", { value: [{ name: "a.png", type: "image/png" }], configurable: true });
+        screen.picker.onchange();
+        await settle();
+      } else {
+        screen.message.value = "Look.\n\n> It is fine.";
+        screen.message.oninput();
+      }
+      const box = () => [screen.message.value, screen.files.querySelectorAll("li").length, chip(screen)];
+      const before = box();
+      press("Edit", screen.log);
+      assert.deepEqual(box(), before);
+      assert.equal(screen.problem.textContent, "Send or clear what you are writing first.");
+      if (hasFile) continue;
+      screen.message.value = "";
+      screen.message.oninput();
+      press("Edit", screen.log);
+      assert.equal(screen.message.value, isReply ? "One" : LOST, "it was still there");
+      assert.equal(screen.problem.hidden, true);
+    }
+  }
+});
+
 test("the words being written and what they answer stay when another that did not go comes back", async () => {
   const { screen, press, tell } = withRefusal({ view: talk(pmSays("p2", 3, "I am back.")) });
   await tell(LOST);

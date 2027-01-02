@@ -10,7 +10,7 @@ import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } fro
 import { Outbox, isHeldBack, reasonOf } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
 import { treeOf, wordsOf } from "./plain-words.js";
-import { putBack, readReplies, withQuote } from "./pm-reply.js";
+import { BOX_IS_TAKEN, putBack, readReplies, withQuote } from "./pm-reply.js";
 
 const TABS = [
   ["pm", "PM"],
@@ -866,11 +866,13 @@ export class ProjectScreen {
   edit({ name }) {
     const { kept } = this;
     const { quote, said } = this.talk.find(({ item }) => item?.name === name) ?? {};
-    const { text: whole, files } = kept.outbox.take(name);
     const reply = quote?.isNamed ? { text: said.text, replyTo: { id: quote.id, mine: quote.mine, words: quote.text, line: quote.line } } : null;
-    const { text, replyTo } = putBack({ text: whole, reply, isBelow: Boolean(kept.message.trim()), replyTo: kept.replyTo });
+    const back = putBack({ text: kept.outbox.find(name).text, reply, draft: kept.message, hasFiles: kept.files.length > 0, replyTo: kept.replyTo });
+    this.note("message", back ? undefined : BOX_IS_TAKEN);
+    if (!back) return;
+    const { files } = kept.outbox.take(name);
     if (kept.outbox.once) this.forgetMessage(name);
-    this.fill([kept.message, text].filter(Boolean).join("\n"), [...kept.files, ...files], replyTo);
+    this.fill([kept.message, back.text].filter(Boolean).join("\n"), [...kept.files, ...files], back.replyTo);
     // The computer may have used them up for the message that did not go.
     kept.composer.again(null, files.map(({ id }) => id));
     this.redraw();
