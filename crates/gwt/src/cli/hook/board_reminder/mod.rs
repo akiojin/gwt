@@ -1264,6 +1264,12 @@ mod tests {
 
     #[test]
     fn ordinary_agents_are_told_to_name_themselves_before_work() {
+        let _url = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
+        );
+        let _token = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
+        );
         let home = tempfile::tempdir().expect("tempdir");
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
@@ -2845,6 +2851,12 @@ mod tests {
 
     #[test]
     fn intake_session_receives_the_same_work_reminders_as_execution() {
+        let _url = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
+        );
+        let _token = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
+        );
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3109,6 +3121,12 @@ mod tests {
 
     #[test]
     fn compute_plan_redundancy_shortens_stop_reminder() {
+        let _url = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
+        );
+        let _token = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
+        );
         let dir = tempfile::tempdir().unwrap();
         let session = make_session(dir.path(), "feature/me", "Codex");
         push_entry(

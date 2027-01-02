@@ -1785,6 +1785,7 @@ dependencies = [
  "dirs 7.0.0",
  "fs2",
  "libc",
+ "objc2-foundation",
  "serde",
  "tempfile",
  "thiserror 2.0.30",

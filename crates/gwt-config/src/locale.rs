@@ -61,26 +61,10 @@ fn system_language() -> Option<String> {
     FOUND.get_or_init(read_system_language).clone()
 }
 
-/// `defaults` prints a list as `(\n    "ja-JP",\n    "en-JP"\n)`.
-#[cfg(any(target_os = "macos", test))]
-fn first_listed(printed: &str) -> Option<String> {
-    printed
-        .lines()
-        .map(|line| line.trim().trim_end_matches(',').trim_matches('"'))
-        .find(|name| name.starts_with(|letter: char| letter.is_ascii_alphabetic()))
-        .map(str::to_owned)
-}
-
 #[cfg(target_os = "macos")]
-// macOS-only lookup; the `defaults` binary does not exist on Windows so no console window can appear.
-#[allow(clippy::disallowed_methods)]
 fn read_system_language() -> Option<String> {
-    let output = std::process::Command::new("defaults")
-        .args(["read", "-g", "AppleLanguages"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    first_listed(&String::from_utf8_lossy(&output.stdout))
+    let languages = objc2_foundation::NSLocale::preferredLanguages();
+    Some(languages.firstObject()?.to_string())
 }
 
 #[cfg(windows)]
@@ -119,19 +103,13 @@ fn read_system_language() -> Option<String> {
 mod tests {
     use super::*;
 
+    /// A Mac always has one, whatever the environment of this process says.
+    #[cfg(target_os = "macos")]
     #[test]
-    fn the_first_language_of_a_mac_counts() {
-        let first = first_listed("(\n    \"ja-JP\",\n    \"en-JP\"\n)\n");
-        assert_eq!(
-            detect_user_locale_from(first.as_deref()).as_deref(),
-            Some("ja")
-        );
-        let first = first_listed("(\n    \"en-JP\",\n    \"ja-JP\"\n)\n");
-        assert_eq!(
-            detect_user_locale_from(first.as_deref()).as_deref(),
-            Some("en")
-        );
-        assert_eq!(first_listed("(\n)\n"), None);
+    fn a_mac_names_the_language_a_person_chose() {
+        let language = read_system_language().expect("a language");
+        println!("{language}");
+        assert!(detect_user_locale_from(Some(&language)).is_some());
     }
 
     #[test]

@@ -621,7 +621,10 @@ mod tests {
             text.contains("Use language: en"),
             "SessionStart reminder must contain language directive: {text}"
         );
-        assert!(text.contains("narrative outputs"));
+        assert!(
+            text.contains("in replies, questions, reports and narrative outputs"),
+            "one setting covers all an agent writes: {text}"
+        );
     }
 
     #[test]

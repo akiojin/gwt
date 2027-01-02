@@ -3711,6 +3711,7 @@ Before the first action read `startup.md`, and nothing else. Read another one
 only when its action comes up, and only the section you need, by absolute path
 (the file-read tool or `cat <absolute path>`); do not `cd` into them. A
 section that is named without a link is found by searching `references/`.
+In them the user's language is the one `Use language` names.
 
 - Start, handover, stop: [Startup](references/startup.md).
 - Your role, a decision of yours or of an agent, a question to the user: [Role and boundaries](references/role-and-boundaries.md).
@@ -4146,7 +4147,7 @@ mod tests {
     fn the_core_says_how_to_talk_what_to_ask_and_how_to_end_a_turn() {
         let core = unwrapped(PM_CORE);
         for rule in [
-            "Answer first, in the user's language and in everyday words",
+            "Answer first, in the language `Use language` names and in everyday words",
             "Warnings, failures, open questions and every item of a list",
             "Say \"done\" only after you saw it done at its source",
             "A complaint or a defect becomes work",

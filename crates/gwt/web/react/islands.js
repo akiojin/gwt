@@ -394,7 +394,7 @@ function localTime(date, now, timeZone, before = " ") {
   if (dayKey(at) === day(-DAY)) return inSentence ? import_say.say`yesterday at ${clock}` : import_say.say`yesterday ${clock}`;
   if (dayKey(at) === day(DAY)) return inSentence ? import_say.say`tomorrow at ${clock}` : import_say.say`tomorrow ${clock}`;
   const written = dayInWords(date, at, at.year !== today.year, timeZone);
-  return inSentence ? import_say.say`${written} at ${clock}` : import_say.say`${written}, ${clock}`;
+  return inSentence ? import_say.say`${written} at ${clock}` : import_say.say`${written}, ${clock}##time`;
 }
 function dayInWords(date, at, year, timeZone) {
   if (import_say.lang === "en") return `${at.month} ${at.day}${year ? `, ${at.year}` : ""}`;
@@ -414,7 +414,7 @@ function dateOf(value) {
 }
 function dateAndClock(value, now = /* @__PURE__ */ new Date()) {
   const date = momentOf(value), at = date && parts(date);
-  return at ? import_say.say`${dayInWords(date, at, at.year !== parts(now).year)}, ${`${at.hour}:${at.minute}`}` : "";
+  return at ? import_say.say`${dayInWords(date, at, at.year !== parts(now).year)}, ${`${at.hour}:${at.minute}`}##time` : "";
 }
 function clockTime(value) {
   if (!value) return "";
