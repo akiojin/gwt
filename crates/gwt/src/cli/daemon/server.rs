@@ -22428,7 +22428,9 @@ exit 0
         let mut set = load_monitor_working_set(&root, "example/repo").unwrap();
         let mut second = set.rows[&44].clone();
         second.number = 45;
-        second.evidence.launch.as_mut().unwrap().value.issue.number = 45;
+        let launch = &mut second.evidence.launch.as_mut().unwrap().value;
+        launch.issue.number = second.number;
+        launch.queue_version = crate::scheduler_worker::launch_evidence_version(&prefs, second.number);
         set.rows.insert(45, second);
         for row in set.rows.values() {
             live.record_candidate(row.evidence.launch.as_ref().unwrap().value.issue.clone());

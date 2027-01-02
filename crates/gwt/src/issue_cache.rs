@@ -1304,6 +1304,35 @@ fn fetch_issue_json(repo_path: &Path, number: IssueNumber) -> Result<String, Str
 /// waits for the next scan, about a minute later.
 const LAUNCH_READBACK_TIMEOUT: Duration = Duration::from_secs(20);
 
+// api.github.com exposes the same Issue state and revision in REST.
+// A transferred issue, a PR or a missing field cannot sponsor a launch.
+fn parse_rest_launch_state(
+    repository: &str,
+    number: u64,
+    response: &str,
+) -> Result<(IssueState, String), String> {
+    let issue: Value = serde_json::from_str(response).map_err(|e| e.to_string())?;
+    let expected = format!("https://api.github.com/repos/{repository}");
+    if issue["number"].as_u64() != Some(number)
+        || issue.get("pull_request").is_some()
+        || !issue["repository_url"]
+            .as_str()
+            .is_some_and(|url| url.eq_ignore_ascii_case(&expected))
+    {
+        return Err(format!("unconfirmed identity for {repository}#{number}"));
+    }
+    let state = match issue["state"].as_str() {
+        Some("open") => IssueState::Open,
+        Some("closed") => IssueState::Closed,
+        _ => return Err("unexpected GitHub Issue state".into()),
+    };
+    let revision = issue["updated_at"]
+        .as_str()
+        .ok_or("missing Issue revision")?;
+    UtcTimestamp::parse_from_rfc3339(revision).map_err(|error| error.to_string())?;
+    Ok((state, revision.to_owned()))
+}
+
 /// Read only the Issue fields needed for launch admission. Unlike cache
 /// ingestion, an absent or unrecognized state is insufficient to confirm Open.
 pub(crate) fn fetch_issue_state_for_launch(
@@ -1340,20 +1369,72 @@ pub(crate) fn fetch_issue_state_for_launch(
     );
     let (owner, repo) = crate::scheduler_worker::github_remote_owner_and_repo(repo_path)
         .map_err(|error| error.to_string())?;
-    let response = run_gh_issue_command(
-        repo_path,
-        &[
-            "issue",
-            "view",
-            &number.to_string(),
-            "--repo",
-            &format!("{owner}/{repo}"),
-            "--json",
-            "state,updatedAt",
-        ],
-        "gh issue launch state",
-    )?;
-    parse(&response)
+    // github-api-budget FR-5603-2. Share the deadline, refusal gate and
+    // accounting. Select once, before spawning, never on an arbitrary error.
+    let now = UtcTimestamp::now();
+    let status = BudgetLedger::global().snapshot(now);
+    let policy = ThrottlePolicy::current();
+    let route = status.launch_read_quota(&policy, now);
+    let repository = format!("{owner}/{repo}");
+    let observed = match route {
+        Some(GitHubQuota::Rest) => {
+            let path = format!("repos/{repository}/issues/{number}");
+            let response = run_gh_issue_command(
+                repo_path,
+                &["api", "--hostname", "github.com", &path],
+                "gh api issue launch state",
+            )?;
+            parse_rest_launch_state(&repository, number, &response)?
+        }
+        Some(GitHubQuota::GraphQl) => {
+            let response = run_gh_issue_command(
+                repo_path,
+                &[
+                    "issue",
+                    "view",
+                    &number.to_string(),
+                    "--repo",
+                    &repository,
+                    "--json",
+                    "state,updatedAt",
+                ],
+                "gh issue launch state",
+            )?;
+            parse(&response)?
+        }
+        _ => return Err("GitHub launch confirmation paused by request limits".into()),
+    };
+    if observed.0 == IssueState::Open
+        && [GitHubQuota::GraphQl, GitHubQuota::Rest]
+            .into_iter()
+            .any(|quota| {
+                gwt_core::github_budget::throttle_reason(&status, quota, &policy, now).is_some()
+            })
+    {
+        confirm_alternate_revision(repo_path, &repository, number, &observed.1)?;
+    }
+    Ok(observed)
+}
+
+// Both APIs must identify the revision that passed the queue gates when
+// either budget is held. A current Open alone cannot replace a missing PR read.
+fn confirm_alternate_revision(
+    repo_path: &Path,
+    repository: &str,
+    number: u64,
+    updated_at: &str,
+) -> Result<(), String> {
+    let (owner, repo) = repository.split_once('/').ok_or("invalid repository")?;
+    let root = issue_cache_root_for_repo_path(repo_path)
+        .unwrap_or_else(|| issue_cache_root_for_repo_slug(owner, repo));
+    let set = load_monitor_working_set(&root, repository).ok_or("missing working set")?;
+    let row = set.rows.get(&number).ok_or("missing launch evidence")?;
+    let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(repo_path))
+        .map_err(|error| error.to_string())?;
+    if !row.confirms_launch(number, updated_at, &prefs, UtcTimestamp::now()) {
+        return Err(format!("launch evidence changed for Issue #{number}"));
+    }
+    Ok(())
 }
 
 /// Give owner fixtures a live readback independent of their cached Issue.
@@ -1559,6 +1640,32 @@ pub struct MonitorWorkingSetRow {
 }
 
 impl MonitorWorkingSetRow {
+    fn confirms_launch(
+        &self,
+        number: u64,
+        revision: &str,
+        prefs: &crate::SchedulerPrefs,
+        now: UtcTimestamp,
+    ) -> bool {
+        self.open
+            && self.updated_at == revision
+            && crate::scheduler_worker::CandidateSnapshot::valid(self, number, prefs, now)
+            && self
+                .evidence
+                .launch
+                .as_ref()
+                .is_some_and(|launch| !launch.value.completed && launch.value.hold.is_none())
+    }
+
+    fn keeps_launch_evidence(&self, prefs: &crate::SchedulerPrefs, now: UtcTimestamp) -> bool {
+        self.evidence.launch.as_ref().is_some_and(|v| {
+            v.keeps_until_next_pass(&self.updated_at, now)
+                && v.value.queue_version
+                    == crate::scheduler_worker::launch_evidence_version(prefs, self.number)
+                && v.value.authority == prefs.effect_authority_epoch
+        })
+    }
+
     pub(crate) fn from_snapshot(
         snapshot: &IssueSnapshot,
         fetched_at: &str,
@@ -1651,6 +1758,7 @@ pub struct MonitorLaunchEvidence {
     pub urgent: Option<gwt_github::client::LabelAssignment>,
     pub protection: Option<(String, gwt_git::branch_protection::BranchProtectionStatus)>,
     pub authority: u64,
+    /// scheduler FR-8651-12. Older whole-queue fingerprints miss once.
     pub queue_version: String,
 }
 
@@ -2328,7 +2436,6 @@ pub fn refresh_monitor_working_set(
     let Some(mut set) = load_monitor_working_set(cache_root, repository) else {
         return Ok(pass);
     };
-    let queue_version = crate::scheduler_worker::working_set_queue_version(prefs);
     let mut inventory = None;
     let mut merged = None;
     let named = set
@@ -2350,11 +2457,7 @@ pub fn refresh_monitor_working_set(
         else {
             continue;
         };
-        if row.evidence.launch.as_ref().is_some_and(|v| {
-            v.keeps_until_next_pass(&row.updated_at, now)
-                && v.value.queue_version == queue_version
-                && v.value.authority == prefs.effect_authority_epoch
-        }) {
+        if row.keeps_launch_evidence(prefs, now) {
             continue;
         }
         let branches = inventory.get_or_insert_with(|| {
@@ -2549,7 +2652,7 @@ pub(crate) fn seed_launch_snapshot(root: &Path, prefs: &crate::SchedulerPrefs) {
             urgent: None,
             protection: None,
             authority: prefs.effect_authority_epoch,
-            queue_version: crate::scheduler_worker::working_set_queue_version(prefs),
+            queue_version: crate::scheduler_worker::launch_evidence_version(prefs, number),
         },
         fetched_at: stamp.clone(),
         for_revision: stamp.clone(),
@@ -2564,6 +2667,34 @@ mod tests {
 
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn issue_9999_rest_readback_requires_the_exact_issue_and_a_live_revision() {
+        let open = serde_json::json!({
+            "number": 17, "state": "open", "updated_at": "2027-01-02T01:02:03Z",
+            "repository_url": "https://api.github.com/repos/example/repo"
+        });
+        let read = |row: Value| parse_rest_launch_state("example/repo", 17, &row.to_string());
+        assert_eq!(read(open.clone()).unwrap().0, IssueState::Open);
+        let mut closed = open.clone();
+        closed["state"] = serde_json::json!("closed");
+        assert_eq!(read(closed).unwrap().0, IssueState::Closed);
+        for (field, invalid) in [
+            ("number", serde_json::json!(18)),
+            ("state", serde_json::json!("unknown")),
+            ("updated_at", serde_json::json!("yesterday")),
+            (
+                "repository_url",
+                serde_json::json!("https://api.github.com/repos/other/repo"),
+            ),
+            ("pull_request", serde_json::json!({})),
+        ] {
+            let mut row = open.clone();
+            row[field] = invalid;
+            assert!(read(row).is_err(), "{field}");
+        }
+        assert!(read(serde_json::json!({"state": "open"})).is_err());
+    }
 
     mod issue_8651_working_set {
         use super::*;
@@ -3166,6 +3297,125 @@ mod tests {
             assert!(after.rows[&7].evidence.linked_prs.is_none());
         }
 
+        fn launch_row(number: u64, prefs: &crate::SchedulerPrefs) -> MonitorWorkingSetRow {
+            let mut row = row(number, T0, MonitorWorkingSetScope::Head);
+            let issue = crate::SchedulerIssue {
+                number,
+                title: row.title.clone(),
+                body: Some(row.body.clone()),
+                author_login: row.author_login.clone(),
+                labels: row.labels.clone(),
+                updated_at: Some(T0.into()),
+                url: None,
+                state: crate::SchedulerIssueState::Open,
+                readiness: crate::SchedulerReadiness::NotApplicable,
+            };
+            row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
+                value: vec![],
+                fetched_at: T0.into(),
+                for_revision: T0.into(),
+            });
+            row.evidence.launch = Some(MonitorWorkingSetObserved {
+                value: MonitorLaunchEvidence {
+                    issue,
+                    delivery: None,
+                    completed: false,
+                    hold: None,
+                    urgent: None,
+                    protection: None,
+                    authority: prefs.effect_authority_epoch,
+                    queue_version: crate::scheduler_worker::launch_evidence_version(prefs, number),
+                },
+                fetched_at: T0.into(),
+                for_revision: T0.into(),
+            });
+            row
+        }
+
+        #[test]
+        fn issue_9999_alternate_read_rechecks_registration_revision_and_pr_evidence() {
+            let prefs = crate::SchedulerPrefs::default();
+            let mut row = launch_row(7, &prefs);
+            let now = at(T0);
+            assert!(row.confirms_launch(7, T0, &prefs, now));
+            assert!(!row.confirms_launch(8, T0, &prefs, now));
+            assert!(!row.confirms_launch(7, "2026-12-16T10:00:01Z", &prefs, now));
+            assert!(!row.confirms_launch(7, T0, &prefs, now + time::Duration::minutes(6)));
+            row.evidence.linked_prs = None;
+            assert!(!row.confirms_launch(7, T0, &prefs, now));
+            let mut row = launch_row(7, &prefs);
+            row.evidence.launch.as_mut().unwrap().value.authority += 1;
+            assert!(!row.confirms_launch(7, T0, &prefs, now));
+        }
+
+        // The scheduler makes at most one numbered launch read per failing row.
+        #[test]
+        fn issue_9999_launch_reads_follow_the_changed_row_and_keep_the_order_fence() {
+            let now = at(T0);
+            let mut prefs = crate::SchedulerPrefs {
+                priority_order: vec![7, 3, 5],
+                ..crate::SchedulerPrefs::default()
+            };
+            let tmp = tempdir().unwrap();
+            let mut set = held_set(tmp.path());
+            set.queue.clone_from(&prefs.priority_order);
+            let mut targets = MonitorWorkingSetTargets {
+                queue: set.queue.clone(),
+                head: set.queue.clone(),
+                active: vec![],
+            };
+            set.rows.clear();
+            for &number in &targets.head {
+                set.rows.insert(number, launch_row(number, &prefs));
+            }
+            let reads = |set: &MonitorWorkingSet, prefs: &crate::SchedulerPrefs, at| {
+                set.rows
+                    .values()
+                    .filter(|row| !row.keeps_launch_evidence(prefs, at))
+                    .map(|row| row.number)
+                    .collect::<Vec<_>>()
+            };
+            assert!(reads(&set, &prefs, now).is_empty());
+            let select = |set: &MonitorWorkingSet,
+                          targets: &MonitorWorkingSetTargets,
+                          prefs: &crate::SchedulerPrefs| {
+                crate::scheduler_worker::CandidateSnapshot::select(Some(set), targets, prefs, now)
+            };
+            let pending = select(&set, &targets, &prefs);
+            assert!(pending.current_for(&set, &prefs, 7, now));
+            prefs.priority_order.swap(0, 1);
+            assert!(!pending.current_for(&set, &prefs, 7, now));
+            targets.head.swap(0, 1);
+            targets.queue.swap(0, 1);
+            set.queue.clone_from(&targets.queue);
+            assert!(reads(&set, &prefs, now).is_empty());
+            assert_eq!(select(&set, &targets, &prefs).confirmed.len(), 3);
+            let changed = set.rows.get_mut(&7).unwrap();
+            changed.updated_at = "2026-12-16T09:59:59Z".into();
+            assert_eq!(reads(&set, &prefs, now), [7]);
+            assert_eq!(select(&set, &targets, &prefs).deferred, Some(7));
+            assert_eq!(reads(&set, &prefs, now + time::Duration::minutes(4)), [7]);
+            set.rows.insert(7, launch_row(7, &prefs));
+            prefs
+                .terminal_queues
+                .entry(crate::process::current_hostname())
+                .or_default()
+                .entries
+                .push(crate::scheduler::SchedulerTerminalQueueEntry {
+                    number: 7,
+                    queued_at: T0.into(),
+                    ..Default::default()
+                });
+            assert_eq!(reads(&set, &prefs, now), [7]);
+            assert_eq!(
+                reads(&set, &prefs, now + time::Duration::minutes(5)),
+                [3, 5, 7]
+            );
+            assert_eq!(reads(&set, &prefs, now + time::Duration::minutes(3)), [7]);
+            prefs.effect_authority_epoch += 1;
+            assert_eq!(reads(&set, &prefs, now), [3, 5, 7]);
+        }
+
         #[test]
         fn snapshot_holds_the_frontier_and_rechecks_only_the_claimed_revision() {
             let temp = tempdir().unwrap();
@@ -3176,40 +3426,7 @@ mod tests {
                 head: vec![7, 3],
                 active: vec![],
             };
-            let make = |number| {
-                let mut row = row(number, T0, MonitorWorkingSetScope::Head);
-                let issue = crate::SchedulerIssue {
-                    number,
-                    title: row.title.clone(),
-                    body: Some(row.body.clone()),
-                    author_login: row.author_login.clone(),
-                    labels: row.labels.clone(),
-                    updated_at: Some(T0.into()),
-                    url: None,
-                    state: crate::SchedulerIssueState::Open,
-                    readiness: crate::SchedulerReadiness::NotApplicable,
-                };
-                row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
-                    value: vec![],
-                    fetched_at: T0.into(),
-                    for_revision: T0.into(),
-                });
-                row.evidence.launch = Some(MonitorWorkingSetObserved {
-                    value: MonitorLaunchEvidence {
-                        issue,
-                        delivery: None,
-                        completed: false,
-                        hold: None,
-                        urgent: None,
-                        protection: None,
-                        authority: prefs.effect_authority_epoch,
-                        queue_version: crate::scheduler_worker::working_set_queue_version(&prefs),
-                    },
-                    fetched_at: T0.into(),
-                    for_revision: T0.into(),
-                });
-                row
-            };
+            let make = |number| launch_row(number, &prefs);
             set.rows.insert(3, make(3));
             let select = |set: &MonitorWorkingSet| {
                 crate::scheduler_worker::CandidateSnapshot::select(

@@ -875,6 +875,36 @@ fn fresh_resource_window<'a>(
         })
 }
 
+impl BudgetSnapshot {
+    /// A secondary refusal may cover the whole installation. Only a measured
+    /// primary exhaustion is scoped to one resource (#9999 AC-3).
+    fn shared_limit(&self, resource: &str, now: UtcTimestamp) -> bool {
+        self.blocks
+            .get(resource)
+            .is_some_and(|block| block.reset_at > now && (block.limit == 0 || block.remaining != 0))
+    }
+
+    /// scheduler FR-8651-12. The row already carries its launch evidence.
+    /// Only the last state read can use either resource.
+    pub fn launch_read_quota(
+        &self,
+        policy: &ThrottlePolicy,
+        now: UtcTimestamp,
+    ) -> Option<GitHubQuota> {
+        let routes = [GitHubQuota::GraphQl, GitHubQuota::Rest];
+        if routes
+            .into_iter()
+            .filter_map(GitHubQuota::resource_name)
+            .any(|resource| self.shared_limit(resource, now))
+        {
+            return None;
+        }
+        routes
+            .into_iter()
+            .find(|&quota| throttle_reason(self, quota, policy, now).is_none())
+    }
+}
+
 /// Why a non-essential call against `quota` should be skipped right now, or
 /// `None` when it may proceed.
 ///
@@ -974,6 +1004,9 @@ where
 pub struct ResourceBudgetStatus {
     /// Whether a non-essential call would be skipped right now.
     pub throttled: bool,
+    /// A refusal of unknown scope may cover both resources.
+    #[serde(default)]
+    pub shared_limit: bool,
     /// The [`throttle_reason`], when throttled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -1037,6 +1070,7 @@ pub fn status_by_resource(
                 resource.to_string(),
                 ResourceBudgetStatus {
                     throttled: reason.is_some(),
+                    shared_limit: snapshot.shared_limit(resource, now),
                     reason,
                     backoff_until,
                     retry_after_secs: backoff_until
@@ -1059,6 +1093,41 @@ pub fn status_by_resource(
 #[cfg(test)]
 mod settings_tests {
     use super::*;
+
+    #[test]
+    fn issue_9999_one_primary_budget_can_confirm_but_shared_limits_wait() {
+        let temp = tempfile::tempdir().unwrap();
+        let ledger = BudgetLedger::at(temp.path());
+        let now = UtcTimestamp::now();
+        let policy = ThrottlePolicy::default();
+        let route = |at| ledger.snapshot(at).launch_read_quota(&policy, at);
+        let block = |resource: &str, limit, minutes| {
+            ledger.record_block(
+                &RateLimitBlock {
+                    resource: resource.into(),
+                    limit,
+                    remaining: 0,
+                    reset_at: now + Duration::minutes(minutes),
+                },
+                now,
+            );
+        };
+        assert_eq!(route(now), Some(GitHubQuota::GraphQl));
+        block("core", 5000, 5);
+        assert_eq!(route(now), Some(GitHubQuota::GraphQl));
+        block("graphql", 5000, 10);
+        assert_eq!(route(now), None);
+        assert_eq!(route(now + Duration::minutes(5)), Some(GitHubQuota::Rest));
+        ledger.clear_block(GitHubQuota::Rest);
+        block("core", 0, 3);
+        assert_eq!(route(now), None);
+        ledger.clear_block(GitHubQuota::GraphQl);
+        assert_eq!(route(now), None);
+        assert_eq!(
+            route(now + Duration::minutes(10)),
+            Some(GitHubQuota::GraphQl)
+        );
+    }
 
     /// SPEC #4093 AC-1: a 500-point query settles its cost on the ledger and
     /// moves the reserve decision to points: the window it reports drops

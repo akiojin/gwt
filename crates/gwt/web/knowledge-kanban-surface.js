@@ -219,6 +219,34 @@ function issueLaunchRecovery(entry) {
   return "";
 }
 
+// github-api-budget FR-006. A prepared task needs only one live read.
+// Unmeasured refusals can cover both resources.
+function githubLaunchBudget(status, at = value => value) {
+  const { core, graphql } = status?.github_budget ?? {};
+  const limited = [core, graphql].filter(api => api?.throttled);
+  if (!limited.length) return null;
+  const shared = limited.filter(api => api.shared_limit);
+  const times = limited.map(api => api.backoff_until);
+  const known = times.every(value => Number.isFinite(Date.parse(value)));
+  // Independent windows lift at the first reset. Secondary limits cover
+  // both routes. A retry deadline need not be GitHub's reset time.
+  const resets = known ? times.sort((a, b) => Date.parse(a) - Date.parse(b)) : [];
+  const retry = shared.map(api => api.backoff_until).filter(value => Number.isFinite(Date.parse(value)))
+    .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+  if (shared.length) {
+    const check = retry ? `The queue checks again ${at(retry)}.` : "The queue checks again automatically.";
+    return { held: true, text: `GitHub's request limit is reached. Reset time unknown. ${check}` };
+  }
+  const resume = resets.length ? at(resets[0]) : null;
+  if (core?.throttled === false || graphql?.throttled === false) {
+    const name = core?.throttled ? "REST" : "GraphQL";
+    const reset = resume ? `It resets ${resume}.` : "Reset time unknown.";
+    return { held: false, text: `GitHub ${name} is limited. ${reset} Eligible tasks can still start.` };
+  }
+  return { held: true, text: resume ? `GitHub's request limit is reached. The queue goes on ${resume}.`
+    : "GitHub's request limit is reached. Reset time unknown. The queue resumes automatically." };
+}
+
 // FR-046: the headings of the Issues list, in the order a person should look at
 // them. They are also the only names of an issue's state: a row adds the cause.
 // `queued` and `backlog` keep their queue names because they are the two sides
@@ -227,18 +255,13 @@ function issueLaunchRecovery(entry) {
 // own reasons come before the issue's: they hold every row. `null` means
 // nothing holds it and the next free agent starts it.
 function issueWaitReason({ entry, state, status, counts, at = value => value }) {
-  const github = Object.values(status?.github_budget || {}).filter(resource => resource?.throttled === true)
-    .map(resource => resource.backoff_until).filter(Boolean).sort().at(-1);
   // `code` is the scheduler's name of the same reason, where it has one.
   const project = (text, code = "") => ({ scope: "project", text, code });
   if (status?.drain) return project("The project is stopping. Agents finish their work, and nothing new starts.");
   if (state === "disabled" && status?.enabled !== true) return project("The project is stopped. Start it, and the queue goes on from the top.", "auto_start_stopped");
   if (state === "auth_required") return project("An AI tool needs you to sign in again. The queue goes on after that.", "tool_sign_in");
   if (state === "update_drain") return project("gwt is getting ready to update. The queue goes on after the update.");
-  if (state === "github_budget_hold") {
-    return project(github ? `GitHub's request limit is reached. The queue goes on ${at(github)}.`
-      : "GitHub's request limit is reached. The queue goes on when it resets.");
-  }
+  if (state === "github_budget_hold") return project(githubLaunchBudget(status, at).text, "github_limit");
   if (state === "quota_hold") {
     const { provider, reset_at: until } = status?.quota_hold ?? {};
     return project(`The AI tool's limit is reached. The queue goes on ${until ? at(until) : "when it resets"}.${freeResetHint({ provider, until })}`, "usage_limit");
@@ -1055,7 +1078,7 @@ export function createKnowledgeKanbanSurface({
         if (["disabled", "error", "auth_required"].includes(state)) {
           return state;
         }
-        if (schedulerGitHubHeld(status)) return "github_budget_hold";
+        if (status.enabled && githubLaunchBudget(status)?.held) return "github_budget_hold";
         if (
           quotaHold &&
           ["quota_hold", "active", "launching", "settings_required", "idle"].includes(state)
@@ -1070,12 +1093,6 @@ export function createKnowledgeKanbanSurface({
         if (!statusObserved) return null;
         return issueWaitReason({ entry, status, counts, at: value => formatResume(value).text,
           state: effectiveSchedulerState(status, status.quota_hold) });
-      }
-
-      function schedulerGitHubHeld(status) {
-        const budget = status?.github_budget;
-        return Boolean(status?.enabled && budget && typeof budget === "object")
-          && Object.values(budget).some(resource => resource?.throttled === true);
       }
 
       // #5321: current backend failures remain red; history stays in the bell.
@@ -3631,6 +3648,7 @@ export function createKnowledgeKanbanSurface({
         const { autonomy, pmKind } = projectAutonomy();
         const wait = autonomy?.monitor_enabled ? queuedIssueWaitReason(null) : null;
         // Full places hold nothing while no task waits for one.
+        const budget = githubLaunchBudget(status, value => formatResume(value).text);
         const held = wait && (queued > 0 || wait.code !== "slots_full") ? wait.text : "";
         const capacity = schedulerCapacityNotice();
         const diagnostics = schedulerDiagnosticsKey(effectiveSchedulerState(status, normalizedSchedulerQuotaHold(status)));
@@ -3638,7 +3656,9 @@ export function createKnowledgeKanbanSurface({
         return {
           running, queued, doneToday: completedToday,
           held: Boolean(held),
-          note: runNote({ state: statusObserved ? projectAutonomyState(autonomy).state : "unknown", agents: autonomy?.active_agents, queued, held, tasksOn: autonomy?.monitor_enabled === true }),
+          note: !held && budget && !budget.held && autonomy?.monitor_enabled
+            ? budget.text
+            : runNote({ state: statusObserved ? projectAutonomyState(autonomy).state : "unknown", agents: autonomy?.active_agents, queued, held, tasksOn: autonomy?.monitor_enabled === true }),
           waits: statusObserved ? decisionWaitsView(status.decision_waits, pmKind, { enabled: status.enabled }) : null,
           githubStop: githubStop()?.title ?? "",
           // More places than a glance can count stay a number.

@@ -580,21 +580,36 @@ impl SchedulerState {
                 "Sign in to GitHub again.",
             ));
         }
-        // The same windows `launch_now` answers with as `github_backoff`.
-        let refused = prefs.github_refused_until.get_or_init(|| {
-            let refusal =
-                gwt_core::github_budget::BudgetLedger::global().refusal(parse_rfc3339_utc(now)?)?;
-            Some(refusal.until)
-        });
-        if let Some(until) = refused {
-            waits.push(
+        // github-api-budget FR-006. The durable claim and revision checks
+        // still gate every registered task, even with a spare read budget.
+        let github_wait = prefs.github_wait.get_or_init(|| {
+            use gwt_core::github_budget::{BudgetLedger, ThrottlePolicy};
+            let now = parse_rfc3339_utc(now)?;
+            let snapshot = BudgetLedger::global().snapshot(now);
+            let policy = ThrottlePolicy::current();
+            if snapshot.launch_read_quota(&policy, now).is_some() {
+                return None;
+            }
+            let statuses = gwt_core::github_budget::status_by_resource(&snapshot, &policy, now);
+            let shared = statuses
+                .values()
+                .filter(|status| status.shared_limit)
+                .filter_map(|status| status.backoff_until)
+                .max();
+            let reset = |name: &str| statuses.get(name)?.backoff_until;
+            let first = reset("core")
+                .zip(reset("graphql"))
+                .map(|(core, graph)| core.min(graph));
+            let until = shared.into_iter().chain(first).max();
+            Some(
                 IssueStartWait::new(
                     Code::GithubLimit,
-                    "GitHub's request limit is reached. Tasks start again when it resets.",
+                    "GitHub's request limit is reached. Tasks resume when a read is available.",
                 )
-                .until(Some(until.to_rfc3339_seconds())),
-            );
-        }
+                .until(until.map(|time| time.to_rfc3339_seconds())),
+            )
+        });
+        waits.extend(github_wait.iter().cloned());
         if self.update_drain().is_some() {
             waits.push(IssueStartWait::new(
                 Code::UpdatePending,
@@ -810,6 +825,16 @@ mod tests {
                 limit: 5000,
                 remaining: 0,
                 reset_at: now + time::Duration::seconds(300),
+            },
+            now,
+        );
+        assert!(!codes(&monitor, 41).contains(&IssueStartWaitCode::GithubLimit));
+        gwt_core::github_budget::BudgetLedger::global().record_block(
+            &gwt_core::github_quota::RateLimitBlock {
+                resource: "graphql".to_string(),
+                limit: 5000,
+                remaining: 0,
+                reset_at: now + time::Duration::seconds(600),
             },
             now,
         );
