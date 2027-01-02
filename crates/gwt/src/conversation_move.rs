@@ -1497,6 +1497,10 @@ mod tests {
                 post(BoardEntryKind::Status, body, vec![]);
             }
 
+            // Of the pane these tests may run in: it adds what gwt tells there.
+            let _pane = gwt_core::test_support::ScopedEnvOverride::unset(
+                gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+            );
             let _session = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_ID_ENV,
                 &session.id,
