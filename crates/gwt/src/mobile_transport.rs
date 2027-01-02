@@ -204,6 +204,8 @@ struct Computer<'a> {
     pm_files: bool,
     /// It gives a message to its PM once, however often the phone sends it.
     pm_once: bool,
+    /// It answers `are_you_there` (mobile-remote-access FR-062).
+    answers: bool,
 }
 
 #[derive(Serialize)]
@@ -825,6 +827,7 @@ impl MobileReadPump {
             screens: &SCREENS,
             pm_files: true,
             pm_once: true,
+            answers: true,
         };
         if let Ok(frame) = encode_text_frame(&frame) {
             self.grids.push(MobileReadDelivery {
@@ -956,6 +959,8 @@ struct AskResult<'a> {
 /// and authorizes the command before processing it.
 pub enum MobileCommand {
     SnapshotResync,
+    /// The page wants to know whether this connection still carries its words.
+    AreYouThere,
     /// The phone's page shows the project's talk, questions and tasks.
     ProjectOpen,
     /// The page shows the terminals, or something else for now.
@@ -1021,6 +1026,7 @@ pub struct InvalidMobileCommand;
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum WireCommand {
     SnapshotResync {},
+    AreYouThere {},
     ProjectOpen {},
     Terminals {
         on: bool,
@@ -1088,6 +1094,7 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
 
     match serde_json::from_slice(frame).map_err(|_| InvalidMobileCommand)? {
         WireCommand::SnapshotResync {} => Ok(MobileCommand::SnapshotResync),
+        WireCommand::AreYouThere {} => Ok(MobileCommand::AreYouThere),
         WireCommand::ProjectOpen {} => Ok(MobileCommand::ProjectOpen),
         WireCommand::Terminals { on } => Ok(MobileCommand::Terminals { on }),
         WireCommand::TerminalWatch { window } => Ok(MobileCommand::TerminalWatch { window }),
@@ -1146,6 +1153,8 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
 pub enum MobileInbound {
     /// Send the authorized Project snapshot again.
     SnapshotResync,
+    /// Say at once that the PC is there, before all that waits to be sent.
+    AreYouThere,
     /// Send the Project's talk, questions and tasks from now on.
     ProjectOpen,
     /// Send the terminals from now on, or not.
@@ -1237,6 +1246,7 @@ pub fn admit_command(
         .with_authorized_read(project, &binding, now, || {
             Ok(client.while_current(project, || match command {
                 MobileCommand::SnapshotResync => Some(MobileInbound::SnapshotResync),
+                MobileCommand::AreYouThere => Some(MobileInbound::AreYouThere),
                 MobileCommand::ProjectOpen => Some(MobileInbound::ProjectOpen),
                 MobileCommand::Terminals { on } => Some(MobileInbound::Terminals { on }),
                 MobileCommand::TerminalWatch { window } => Some(MobileInbound::TerminalWatch {
@@ -1983,6 +1993,19 @@ fn send_renewal(
     }
 }
 
+/// Answer a phone that asked whether the PC is there. Without room to send it
+/// stays `owed`: one answer is enough, however often the phone asked.
+pub(crate) fn say_here(
+    peer: &mut HostWebRtcPeer,
+    owed: &mut bool,
+) -> Result<(), MobileSessionEnd> {
+    if *owed {
+        let sent = peer.try_send_text(r#"{"type":"here"}"#);
+        *owed = !sent.map_err(|_| MobileSessionEnd::PeerClosed)?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_session(
     peer: &mut HostWebRtcPeer,
@@ -2017,6 +2040,7 @@ async fn run_session(
     let mut view: Option<mpsc::Receiver<MobileProjectView>> = None;
     let mut updating = hub.updating();
     let mut said_updating = false;
+    let mut owes_here = false;
     loop {
         if *stop.borrow_and_update() {
             return MobileSessionEnd::Stopped;
@@ -2050,6 +2074,9 @@ async fn run_session(
                 Ok(false) => {}
                 Err(_) => return MobileSessionEnd::PeerClosed,
             }
+        }
+        if let Err(end) = say_here(peer, &mut owes_here) {
+            return end;
         }
         if first_word.is_some_and(|until| until <= Instant::now()) {
             first_word = None;
@@ -2158,6 +2185,12 @@ async fn run_session(
                             }
                         }
                         Ok(MobileInbound::SnapshotResync) => resync = true,
+                        Ok(MobileInbound::AreYouThere) => {
+                            owes_here = true;
+                            if let Err(end) = say_here(peer, &mut owes_here) {
+                                return end;
+                            }
+                        }
                         Ok(MobileInbound::Terminals { on }) => {
                             pump.show_terminals(on);
                             first_word = None;

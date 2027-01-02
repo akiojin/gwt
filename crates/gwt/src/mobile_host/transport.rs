@@ -885,6 +885,10 @@ mod tests {
                     // report its full buffer without accepting another frame.
                     assert!((0..64).any(|_| !host.try_send_text(exact).unwrap()));
                     assert_eq!(host.try_send_text(exact), Ok(false));
+                    // mobile-remote-access FR-062: the word is not lost.
+                    let mut owed = true;
+                    crate::mobile_transport::say_here(host, &mut owed).unwrap();
+                    assert!(owed, "it waits for room");
                 }
                 None
             },
@@ -2142,8 +2146,14 @@ mod tests {
                 "screens": crate::mobile_screen::SCREENS,
                 "pm_files": true,
                 "pm_once": true,
+                "answers": true,
             })
         );
+        // mobile-remote-access AC-091: it says at once that it is there.
+        for _ in 0..3 {
+            write(json!({"type": "are_you_there"}));
+            assert_eq!(next().await, json!({"type": "here"}));
+        }
         let Some(MobileProjectRequest::View {
             project: asked,
             reply,

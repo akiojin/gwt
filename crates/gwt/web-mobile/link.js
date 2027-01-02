@@ -25,6 +25,8 @@ const MAX_FRAME = 16 * 1024;
 const MAX_SNAPSHOT = 4 * 1024 * 1024;
 const INPUT_CHARS = 2_000;
 const CHANNEL_LABEL = "gwt";
+/// What a computer says only because this page sent something.
+const isWord = ({ type, kind }) => type === "here" || type === "screen_upload" || type === "screen_uploaded" || kind === "mobile_ask_result";
 const HEX32 = /^[0-9a-f]{64}$/;
 
 /// `kind` is what the screen explains to the person:
@@ -607,6 +609,14 @@ export class Connection {
     this.partial = null;
     /// When anything came last.
     this.heardAt = performance.now();
+    /// When more of what stands here to be sent had last left.
+    this.leftAt = -Infinity;
+    /// Whether this computer answers `are_you_there`. An earlier gwt does not.
+    this.answers = false;
+    /// How often it answered this page.
+    this.words = 0;
+    /// Since when something that was sent waits for a word, if anything does.
+    this.sentAt = null;
     this.onEvent = () => {};
     this.onEnd = () => {};
     /// Whether nothing arrives for now, though the connection may come back.
@@ -624,14 +634,32 @@ export class Connection {
     });
   }
 
+  /// Whether it is time to ask the computer: nothing came for so long, or what
+  /// this page sent has waited as long for a word. Other things may come
+  /// meanwhile and say nothing of what was sent (mobile-remote-access FR-062).
+  isInDoubt(ms) {
+    const now = performance.now();
+    return now - this.heardAt >= ms || (this.answers && this.sentAt !== null && now - this.sentAt >= ms);
+  }
+
+  /// Whether anything went either way within this time. Both ways keep their
+  /// order, so a question or its answer may stand behind it.
+  isMoving(ms) {
+    return performance.now() - Math.max(this.heardAt, this.leftAt) < ms;
+  }
+
   /// Whether the computer still answers. A phone stops a page that nobody looks
   /// at, and afterwards the browser needs many seconds to see that the other
   /// side has given up. Any word is acknowledged at once, below what this page
-  /// sees of it; an open project is not opened twice.
-  async isThere(ms = THERE_MS) {
-    if (!this.peer.getStats) return true;
+  /// sees of it; an open project is not opened twice. With `onlyByWord`, a computer
+  /// that has an answer of its own is there only by that.
+  async isThere(ms = THERE_MS, onlyByWord = false) {
+    const { answers } = this;
+    const counts = Boolean(this.peer.getStats) && !(answers && onlyByWord);
+    if (!answers && !counts) return true;
     // Of each pair of addresses, as the browser forgets those it gave up.
     const received = async longest => {
+      if (!counts) return null;
       const stats = await Promise.race([this.peer.getStats(), pause(longest)]);
       if (!stats) return null;
       const pairs = [...stats.values()].filter(({ type, bytesReceived }) => type === "candidate-pair" && Number.isFinite(bytesReceived));
@@ -639,20 +667,44 @@ export class Connection {
     };
     // What had arrived before the page was stopped is no answer.
     await pause(LEFT_MS);
-    const before = await received(ms);
+    const before = await received(answers ? 3 * LEFT_MS : ms).catch(error => {
+      if (!answers) throw error;
+    });
     // A browser that does not even tell this says nothing about the computer.
-    if (!before || !before.size) return true;
-    this.send({ type: "project_open" });
-    let last = performance.now();
+    if (!answers && !before?.size) return true;
+    const { words, sentAt } = this;
+    try {
+      this.pass({ type: answers ? "are_you_there" : "project_open" });
+    } catch {
+      // What cannot leave gets no answer, and that is seen below.
+    }
+    // What is sent from now on waits for a word of its own.
+    this.sentAt = null;
+    const wordless = isThere => {
+      this.sentAt = sentAt ?? this.sentAt;
+      return isThere;
+    };
+    const asked = performance.now();
+    let last = asked;
+    let waiting = null;
     for (let waited = 0; waited < ms && !this.ended; ) {
       await pause(LEFT_MS);
-      for (const [id, bytes] of (await received(3 * LEFT_MS)) ?? []) if (bytes > (before.get(id) ?? 0)) return true;
+      if (this.words > words) return true;
+      if (!onlyByWord && this.heardAt > asked) return wordless(true);
+      // Not from the start: a short question leaves the page at once, and then
+      // nobody may take it.
+      const { bufferedAmount = 0 } = this.channel;
+      if (waiting !== null && bufferedAmount < waiting) this.leftAt = performance.now();
+      waiting = bufferedAmount;
+      if (before?.size) {
+        for (const [id, bytes] of (await received(3 * LEFT_MS)) ?? []) if (bytes > (before.get(id) ?? 0)) return wordless(true);
+      }
       // A page that is stopped once more has not waited all that time.
       const now = performance.now();
       waited += Math.min(now - last, 4 * LEFT_MS);
       last = now;
     }
-    return false;
+    return wordless(false);
   }
 
   start() {
@@ -668,8 +720,11 @@ export class Connection {
     } catch {
       return this.close();
     }
-    if (event?.type === "auth_challenge") this.prove(event).catch(() => this.close());
-    else if (event) this.onEvent(event);
+    if (!event) return;
+    if (isWord(event)) this.words += 1;
+    if (event.kind === "computer") this.answers = event.answers === true;
+    if (event.type === "auth_challenge") this.prove(event).catch(() => this.close());
+    else if (event.type !== "here") this.onEvent(event);
   }
 
   /// Chunks of one snapshot arrive in order and are never mixed.
@@ -723,6 +778,11 @@ export class Connection {
   }
 
   send(frame) {
+    this.sentAt ??= performance.now();
+    this.pass(frame);
+  }
+
+  pass(frame) {
     if (this.channel.readyState === "open") this.channel.send(JSON.stringify(frame));
   }
 

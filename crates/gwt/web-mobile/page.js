@@ -37,6 +37,10 @@ const UPDATE_WORDS = "gwt is updating on the computer. This page connects again 
 const LOOK_MS = 2_000;
 const QUIET_MS = 3_000;
 const LATE_MS = 2_500;
+/// While other things still come or leave, the question or its answer may stand
+/// behind them on a slow network. It gets this long, and the person knows
+/// meanwhile.
+const BEHIND_MS = 20_000;
 
 let attempt = null;
 // The connection of the computer that is shown.
@@ -167,19 +171,25 @@ async function lookAfter() {
   if (!session || session.isAsked || document.visibilityState !== "visible") return;
   const now = session;
   const { connection } = now;
-  const isQuiet = () => performance.now() - connection.heardAt >= QUIET_MS;
-  if (!isQuiet() || now.link.asked) return;
+  if (!connection.isInDoubt(QUIET_MS) || now.link.asked) return;
   now.isAsked = true;
+  const began = performance.now();
+  const looked = lookedAt;
+  // Who put the page away and came back is answered by `ask`.
+  const isMoot = () => session !== now || document.visibilityState !== "visible" || lookedAt !== looked || !connection.isInDoubt(QUIET_MS);
+  const isBehind = () => connection.isMoving(QUIET_MS) && performance.now() - began < BEHIND_MS;
   let isAway = false;
   try {
-    if (await connection.isThere(LATE_MS)) return;
+    if (await connection.isThere(LATE_MS, true)) return;
+    if (isMoot()) return;
     // A slow network gets one more chance, and the person knows meanwhile.
-    if (session !== now || document.visibilityState !== "visible" || !isQuiet()) return;
     isAway = true;
     connection.onAway(true);
     tell(now.link, true);
-    if ((await connection.isThere(LATE_MS)) || !isQuiet()) return;
-    if (session === now && document.visibilityState === "visible") connection.close();
+    do {
+      if ((await connection.isThere(LATE_MS, true)) || isMoot()) return;
+    } while (isBehind());
+    connection.close();
   } catch {
     // One whose state the browser does not tell ends by itself.
   } finally {

@@ -369,3 +369,77 @@ test("a page that is looked at again asks whether its computer still answers", a
   peer.getStats = () => new Promise(() => {});
   assert.equal(await connection.isThere(300), true, "it says nothing at all");
 });
+
+// mobile-remote-access FR-062, AC-091
+test("a computer that can answer is judged by its answer, whatever the browser counts", async () => {
+  let bytes = 0;
+  const counted = async () => new Map([["now", { id: "now", type: "candidate-pair", bytesReceived: (bytes += 40) }]]);
+  const sent = [];
+  const open = getStats => {
+    const channel = { readyState: "open", send: text => { sent.push(JSON.parse(text)); channel.sends?.(); } };
+    const connection = new Connection({ getStats, addEventListener() {}, close() {} }, channel, { follow() {} }, async () => {});
+    const heard = [];
+    connection.onEvent = event => heard.push(event);
+    const hear = frame => connection.receive(JSON.stringify(frame));
+    hear({ kind: "computer", answers: true });
+    return { connection, channel, hear, heard };
+  };
+  for (const [what, getStats] of [["none", undefined], ["never settles", () => new Promise(() => {})], ["fails", async () => { throw new Error("no"); }], ["counts what nobody asked for", counted]]) {
+    const { connection, channel, hear, heard } = open(getStats);
+    sent.length = 0;
+    hear({ kind: "terminal_output", id: "w1", data_base64: "" });
+    assert.equal(await connection.isThere(300, true), false, `${what}: no answer came`);
+    assert.deepEqual(sent, [{ type: "are_you_there" }]);
+    channel.sends = () => setTimeout(hear, 150, { type: "here" });
+    assert.equal(await connection.isThere(600, true), true, `${what}: it answered`);
+    assert.ok(!heard.some(({ type }) => type === "here"), "the page has no use for it");
+    // A full buffer is no answer either, and no reason to stop looking.
+    channel.sends = () => { throw new Error("full"); };
+    assert.equal(await connection.isThere(300, true), false, `${what}: nothing leaves`);
+  }
+
+  // Who looks again is not held up by an answer behind a long screen.
+  const back = open(counted).connection;
+  assert.equal(await back.isThere(300), true);
+  assert.equal(await open(undefined).connection.isThere(300), false, "nothing tells that it is there");
+
+  const behind = open(undefined);
+  behind.channel.sends = () => setTimeout(behind.hear, 150, { kind: "terminal_output", id: "w1", data_base64: "" });
+  assert.equal(await behind.connection.isThere(400), true, "the rest of a long screen comes first");
+
+  const counting = open(counted).connection;
+  counting.input("w1", "ls");
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal(await counting.isThere(300), true);
+  assert.equal(counting.isInDoubt(200), true, "a count is no word about what was sent");
+
+  // What was sent waits for a word, also while other things come.
+  const { connection, channel, hear } = open(undefined);
+  assert.equal(connection.isInDoubt(200), false);
+  connection.input("w1", "ls");
+  await new Promise(resolve => setTimeout(resolve, 250));
+  hear({ kind: "terminal_output", id: "w2", data_base64: "" });
+  assert.equal(connection.isInDoubt(200), true);
+  assert.equal(await connection.isThere(200, true), false);
+  hear({ kind: "terminal_output", id: "w2", data_base64: "" });
+  assert.equal(connection.isInDoubt(200), true, "it still waits");
+  channel.sends = () => hear({ type: "here" });
+  assert.equal(await connection.isThere(200, true), true);
+  assert.equal(connection.isInDoubt(200), false);
+
+  // The question stands behind what the phone itself has still to send.
+  const slow = open(undefined);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  slow.channel.sends = () => (slow.channel.bufferedAmount = 25);
+  setTimeout(() => (slow.channel.bufferedAmount = 0), 20);
+  assert.equal(await slow.connection.isThere(300, true), false);
+  assert.equal(slow.connection.isMoving(300), false, "one short question that left is no sign");
+  let left = 90_000;
+  const leaving = setInterval(() => (slow.channel.bufferedAmount = left -= 1_000), 50);
+  slow.channel.sends = () => {};
+  assert.equal(await slow.connection.isThere(300, true), false);
+  assert.equal(slow.connection.isMoving(300), true, "the other side takes it");
+  clearInterval(leaving);
+  assert.equal(await slow.connection.isThere(500, true), false);
+  assert.equal(slow.connection.isMoving(300), false, "it stands still");
+});

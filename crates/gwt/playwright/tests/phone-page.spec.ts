@@ -181,7 +181,16 @@ async function serveKnown(page: Page, atDesk = false) {
         phone.connects += 1;
         if (phone.connect === "wait") return new Promise(() => {});
         if (["ended", "computer"].includes(phone.connect)) throw new LinkFailure(phone.connect);
-        const channel = { readyState: "open", send: text => phone.sent.push(JSON.parse(text)), close() {} };
+        // \`answersIn\`: a gwt that answers after so long. \`silent\`: over this connection it does not any more.
+        if (phone.answersIn) frames.unshift({ kind: "computer", name: "computer", os: "macos", quiet: true, answers: true });
+        const over = phone.connects;
+        const channel = { readyState: "open", close() {}, send: text => {
+          const frame = JSON.parse(text);
+          phone.sent.push(frame);
+          if (frame.type === "terminal_input") (phone.typed ??= []).push([frame.data, over]);
+          if (frame.type === "are_you_there" && phone.silent !== over) setTimeout(phone.receive, phone.answersIn, { type: "here" });
+        } };
+        phone.channel = channel;
         const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() {} });
         phone.peer = peer;
         phone.turn = state => {
@@ -419,6 +428,170 @@ test("a connection that died without a word is noticed and made anew by itself",
   await expect.poll(() => page.evaluate(() => (window as any).phone.connects), { timeout: 12_000 }).toBe(2);
   await expect(page.getByText("Reconnecting. This may be old.")).toBeHidden();
   await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+});
+
+/// A computer that answers, and the page's own time.
+async function serveAnswering(page: Page) {
+  const problems: string[] = [];
+  page.on("pageerror", error => problems.push(error.message));
+  page.on("console", message => message.type() === "error" && problems.push(message.text()));
+  await serveKnown(page);
+  await page.addInitScript(() => { (window as any).phone = { sent: [], connects: 0, without: null, answersIn: 50 }; });
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.clock.install();
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  const change = (to: object) => page.evaluate(to => { Object.assign((window as any).phone, to); }, to);
+  const connects = (): Promise<number> => page.evaluate(() => (window as any).phone.connects);
+  const typed = () => page.evaluate(() => (window as any).phone.typed ?? []);
+  const notice = page.getByText("Reconnecting. This may be old.");
+  const line = page.getByRole("textbox", { name: "Text to send" });
+  /// How long the page took until `is`, or more than `most`.
+  const until = async (is: () => Promise<boolean>, most: number) => {
+    let took = 0;
+    while (!(await is()) && took <= most) {
+      await page.clock.runFor(250);
+      took += 250;
+    }
+    return took;
+  };
+  /// Another program goes on writing over this connection, whatever else ends.
+  const write = () => page.evaluate(() => {
+    const { phone } = window as any;
+    const { connects, receive } = phone;
+    setInterval(() => phone.connects === connects && receive({ kind: "terminal_output", id: "w1", data_base64: btoa(".") }), 500);
+  });
+  const send = async (words: string) => {
+    await line.fill(words);
+    await page.getByRole("button", { name: "Send" }).click();
+  };
+  return { change, connects, typed, problems, notice, line, until, write, send };
+}
+
+// mobile-remote-access FR-062, AC-091
+for (const stats of ["are missing", "never come", "count what nobody asked for"]) {
+  test(`an open page connects anew when its computer no longer answers and the browser's numbers ${stats}`, async ({ page }, info) => {
+    const { change, connects, typed, problems, notice, line, until, write, send } = await serveAnswering(page);
+    const isBusy = stats.startsWith("count");
+    await page.evaluate(stats => {
+      const { peer } = (window as any).phone;
+      let bytesReceived = 0;
+      if (stats === "never come") peer.getStats = () => new Promise(() => {});
+      if (stats.startsWith("count")) peer.getStats = async () => new Map([["pair", { id: "pair", type: "candidate-pair", bytesReceived: (bytesReceived += 40) }]]);
+    }, stats);
+    if (isBusy) await write();
+    await page.clock.runFor(10_000);
+    expect(await connects(), "it answers").toBe(1);
+
+    await change({ silent: 1 });
+    await send("first");
+    await line.fill("half written");
+    expect(await until(() => notice.isVisible(), 11_000), "the person is told").toBeLessThanOrEqual(10_000);
+    const shot = info.outputPath("phone-silent-390.png");
+    await page.screenshot({ path: shot });
+    await info.attach("phone-silent-390", { path: shot, contentType: "image/png" });
+    expect(await until(async () => (await connects()) > 1, 25_000), "nobody left the page or pressed anything").toBeLessThanOrEqual(isBusy ? 22_000 : 4_000);
+
+    await expect(notice).toBeHidden();
+    await expect(line).toHaveValue("half written");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.clock.runFor(20_000);
+    expect(await typed(), "each arrives once").toEqual([["first\r", 1], ["half written\r", 2]]);
+    expect(await connects(), "the new one stays").toBe(2);
+    expect(problems).toEqual([]);
+  });
+}
+
+// mobile-remote-access FR-062, AC-091
+test("a computer that is only slow, or that nobody uses, stays connected", async ({ page }) => {
+  const { change, connects, problems, notice, until, write, send } = await serveAnswering(page);
+  for (let times = 0; times < 60; times++) {
+    await page.clock.runFor(1_000);
+    await expect(notice).toBeHidden();
+  }
+  await change({ answersIn: 4_000 });
+  await send("slow");
+  await page.clock.runFor(30_000);
+  expect(await connects(), "a late answer is one").toBe(1);
+
+  // The answer stands behind a long screen that is still on its way.
+  await write();
+  await change({ answersIn: 12_000 });
+  await send("behind");
+  await page.clock.runFor(40_000);
+  expect(await connects()).toBe(1);
+  await change({ answersIn: 50 });
+  expect(await until(() => notice.isHidden(), 13_000)).toBeLessThanOrEqual(13_000);
+  expect(problems).toEqual([]);
+});
+
+// mobile-remote-access FR-062, AC-091
+test("a long paste over a slow network gets through, and one that stands still does not hold the page", async ({ page }) => {
+  const { change, connects, problems, notice, send } = await serveAnswering(page);
+  // What was sent leaves slowly, and the question stands behind it.
+  await page.evaluate(() => {
+    const { phone } = window as any;
+    phone.answersIn = 12_000;
+    phone.channel.bufferedAmount = 120_000;
+    const leaving = setInterval(() => {
+      if (phone.stuck) return;
+      phone.channel.bufferedAmount = Math.max(0, phone.channel.bufferedAmount - 1_000);
+      if (!phone.channel.bufferedAmount) clearInterval(leaving);
+    }, 100);
+  });
+  await send("long");
+  await page.clock.runFor(19_000);
+  await change({ answersIn: 50 });
+  await page.clock.runFor(8_000);
+  expect(await connects()).toBe(1);
+  await expect(notice).toBeHidden();
+
+  await page.evaluate(() => { const { phone } = window as any; phone.stuck = true; phone.silent = 1; phone.channel.bufferedAmount = 120_000; });
+  await send("lost");
+  await page.clock.runFor(14_000);
+  expect(await connects()).toBe(2);
+  expect(problems).toEqual([]);
+});
+
+// mobile-remote-access FR-062, AC-091
+test("a connection that is replaced while it is asked leaves the new one alone", async ({ page }) => {
+  const { change, connects, typed, problems, notice, send } = await serveAnswering(page);
+  await change({ answersIn: 4_000 });
+  await send("first");
+  // The first question went unanswered, and the second one is on its way.
+  await page.clock.runFor(7_000);
+  await page.evaluate(() => (window as any).phone.turn("failed"));
+  await change({ answersIn: 50 });
+  // Its late answer comes over the connection that is gone.
+  await page.clock.runFor(30_000);
+  expect(await connects()).toBe(2);
+  await expect(notice).toBeHidden();
+  expect(await typed()).toEqual([["first\r", 1]]);
+  expect(problems).toEqual([]);
+});
+
+// mobile-remote-access FR-062, AC-091
+test("a page that is put away while it asks connects anew once, when it is looked at again", async ({ page }) => {
+  const { change, connects, typed, problems, line, send } = await serveAnswering(page);
+  const look = (state: string) => page.evaluate(state => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, state);
+  await change({ silent: 1 });
+  await send("first");
+  await page.clock.runFor(5_000);
+  await line.fill("half written");
+  await look("hidden");
+  await page.clock.runFor(30_000);
+  expect(await connects(), "nobody looks").toBe(1);
+  await look("visible");
+  await page.clock.runFor(4_000);
+  expect(await connects()).toBe(2);
+  await expect(line).toHaveValue("half written");
+  await page.clock.runFor(30_000);
+  expect(await connects()).toBe(2);
+  expect(await typed()).toEqual([["first\r", 1]]);
+  expect(problems).toEqual([]);
 });
 
 // mobile-remote-access FR-064, AC-069
