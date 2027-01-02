@@ -58,6 +58,7 @@ pub mod recovery;
 mod release_contract;
 pub mod release_notes;
 pub mod repo_hash;
+pub mod retained_branch;
 pub mod runtime;
 pub mod sharing;
 pub mod skill_state;

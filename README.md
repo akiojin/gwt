@@ -2322,6 +2322,13 @@ The same scoped permission route supports `pr.reopen` for a chosen PR,
 existing release name/notes/prerelease. Existing review and CI checks remain in
 force; release publishing, assets and latest selection use the gated workflow.
 
+GitHub can delete a branch as soon as its pull request is merged, even one you want
+to keep. Tell the PM to keep it, by the full branch name, and the PM can put a
+`work/` branch back at the commit that was submitted (`branch.restore_retained`). It
+works only while GitHub has no branch of that name, and it never overwrites one or
+changes a GitHub setting. gwt's own clean-up then leaves the branch alone until you
+approve deleting it by name.
+
 For an external fork PR excluded by repository merge automation, the owner can
 delegate the reviewed PR and its exact head SHA to the PM through the same scoped
 permission route. `pr.auto_merge.enable` takes `number` and `reviewed_head_sha`,

@@ -1684,6 +1684,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "repository.settings.set"
         | "repository.branch_protection.update"
         | "release.metadata.set"
+        | "branch.restore_retained"
         | "pr.reopen"
         | "pr.review.submit"
         | "pr.auto_merge.enable"

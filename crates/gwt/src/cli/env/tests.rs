@@ -1161,6 +1161,186 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
     }
 }
 
+/// pm-self-completion-operations AC-030, AC-031: through the JSON front door
+/// and the production env, against a GitHub that lives in this test.
+#[test]
+fn a_kept_branch_comes_back_only_for_the_pm_and_on_the_users_word() {
+    use axum::http::{Method, StatusCode, Uri};
+    use gwt_core::{
+        pm_authorization as authority,
+        test_support::{ScopedEnvOverride, ScopedGwtHome},
+        user_instruction::{record_from_prompt, UserInstructionInput, UserInstructionKind},
+    };
+    use gwt_github::client::http::{HttpIssueClient, ReqwestTransport};
+    use serde_json::{json, Value};
+
+    const BRANCH: &str = "work/issue-9910";
+    const REFS: &str = "/repos/akiojin/gwt/git/ref/heads/work/issue-9910";
+    let head = "d".repeat(40);
+    let _env_lock = crate::env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let repo = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", "https://github.com/akiojin/gwt.git"],
+    ] {
+        assert!(gwt_core::process::hidden_command("git")
+            .args(args)
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success());
+    }
+    let prefs = serde_json::from_value(json!({"registration":{
+        "session_id":"pm-restores", "agent_id":"codex", "worktree_path":repo.path(),
+    }}))
+    .unwrap();
+    crate::pm_registry::save_pm_prefs(
+        &crate::pm_registry::pm_prefs_path_for_repo_path(repo.path()),
+        &prefs,
+    )
+    .unwrap();
+
+    // The one branch GitHub has, and how often somebody wrote.
+    let github = Arc::new(std::sync::Mutex::new((None::<String>, 0)));
+    let (server, submitted) = (github.clone(), head.clone());
+    let app = axum::Router::new().fallback(move |method: Method, uri: Uri, body: String| {
+        let (server, submitted) = (server.clone(), submitted.clone());
+        async move {
+            let mut github = server.lock().unwrap();
+            let reference = |sha: &str| json!({"ref":format!("refs/heads/{BRANCH}"),"object":{"sha":sha}});
+            let pull = json!({"number":9970,"merged":true,
+                "head":{"ref":BRANCH,"sha":submitted,"repo":{"full_name":"akiojin/gwt"}},
+                "base":{"ref":"develop","repo":{"full_name":"akiojin/gwt"}}});
+            let (status, answer) = match (method.as_str(), uri.path()) {
+                ("GET", "/repos/akiojin/gwt/pulls/9970") => (StatusCode::OK, pull),
+                ("GET", "/repos/akiojin/gwt/pulls") => (StatusCode::OK, json!([pull])),
+                ("GET", REFS) if github.0.is_some() => {
+                    (StatusCode::OK, reference(github.0.as_ref().unwrap()))
+                }
+                ("POST", "/repos/akiojin/gwt/git/refs") => {
+                    let sent: Value = serde_json::from_str(&body).unwrap();
+                    let sha = sent["sha"].as_str().unwrap().to_string();
+                    github.1 += 1;
+                    github.0 = Some(sha.clone());
+                    (StatusCode::CREATED, reference(&sha))
+                }
+                ("GET", _) => (StatusCode::NOT_FOUND, json!({"message":"Not Found"})),
+                other => panic!("no other write is allowed: {other:?}"),
+            };
+            (status, answer.to_string())
+        }
+    });
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    runtime.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let factory: Arc<IssueClientFactory> = Arc::new(move |owner, repo| {
+        HttpIssueClient::with_transport(
+            ReqwestTransport::new().unwrap(),
+            "loopback-token".into(),
+            owner,
+            repo,
+        )
+        .with_test_endpoints(base.clone(), format!("{base}/graphql"), true)
+    });
+    let call = |session: &str, params: Value| -> Result<Value, String> {
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session);
+        let mut env = DefaultCliEnv::new_with_client_factory(
+            "akiojin",
+            "gwt",
+            repo.path().to_path_buf(),
+            factory.clone(),
+        );
+        let input = json!({"schema_version":1,"operation":"branch.restore_retained","params":params});
+        let mut answer = Vec::new();
+        let code = crate::cli::json_envelope::dispatch_input(
+            &mut env,
+            "gwtd",
+            &input.to_string(),
+            Some(&mut answer),
+        );
+        let answer = String::from_utf8(answer).unwrap();
+        if code != 0 {
+            return Err(answer);
+        }
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        Ok(serde_json::from_str(answer["output"].as_str().unwrap()).unwrap())
+    };
+    let said = |turn: &str, original: &str| {
+        record_from_prompt(
+            repo.path(),
+            UserInstructionInput {
+                original: original.into(),
+                summary: format!("Keep {BRANCH}"),
+                answer: "Noted".into(),
+                actions: Vec::new(),
+                issue_numbers: Vec::new(),
+                kind: UserInstructionKind::OneOff,
+                supersedes: Vec::new(),
+                authorizations: Vec::new(),
+            },
+            "pm-restores",
+            turn,
+        )
+        .unwrap()
+        .id
+    };
+    let writes = || github.lock().unwrap().1;
+    let audit = || fs::read_to_string(authority::audit_path(repo.path())).unwrap_or_default();
+
+    let vague = said("1", "Keep the branch");
+    let kept = said("2", &format!("{BRANCH} stays on GitHub."));
+    for (session, params, expected) in [
+        ("pm-restores", json!({"number":9970}), "protected_branches"),
+        ("pm-restores", json!({"number":9970,"retained_by":vague}), "do not name"),
+        ("an-agent", json!({"number":9970,"retained_by":kept}), "registered repository PM"),
+    ] {
+        let refused = call(session, params).unwrap_err();
+        assert!(refused.contains(expected), "{refused}");
+    }
+    assert_eq!((writes(), audit().as_str()), (0, ""));
+
+    let params = json!({"number":9970,"retained_by":kept});
+    let restored = call("pm-restores", params.clone()).unwrap();
+    assert_eq!(restored["before"]["current_sha"], Value::Null);
+    assert_eq!(restored["after"]["current_sha"], head);
+    assert_eq!(restored["after"]["created"], true);
+    assert_eq!(github.lock().unwrap().0.as_ref(), Some(&head));
+    let recorded = audit();
+    let recorded: Vec<Value> = recorded
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[1]["event"], "succeeded");
+    assert_eq!(recorded[1]["params"]["retained_by"], kept);
+    let cards = gwt_core::decision_queue::list(repo.path(), None, true).unwrap();
+    assert_eq!(cards.len(), 1);
+
+    let again = call("pm-restores", params.clone()).unwrap();
+    assert_eq!(again["after"]["created"], false);
+    assert_eq!((writes(), audit().lines().count()), (1, 2));
+
+    github.lock().unwrap().0 = Some("e".repeat(40));
+    let refused = call("pm-restores", params).unwrap_err();
+    assert!(refused.contains("another commit"), "{refused}");
+    assert_eq!(writes(), 1);
+
+    // What the settings protect needs no instruction.
+    github.lock().unwrap().0 = None;
+    let settings = gwt_core::paths::gwt_config_path();
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, format!("protected_branches = [\"{BRANCH}\"]\n")).unwrap();
+    let restored = call("pm-restores", json!({"number":9970})).unwrap();
+    assert_eq!(restored["after"]["created"], true);
+}
+
 #[test]
 fn default_cli_env_construction_does_not_touch_issue_client_factory() {
     let calls = Arc::new(AtomicUsize::new(0));

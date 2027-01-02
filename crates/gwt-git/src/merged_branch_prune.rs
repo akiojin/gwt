@@ -55,6 +55,8 @@ pub struct PruneCandidateFacts {
 pub enum PruneSkipReason {
     /// A base or release branch. Refused before any other evidence is read.
     Protected,
+    /// The user said to keep it (pm-self-completion-operations FR-019).
+    Retained,
     /// No merged pull request claims this branch as its head.
     NotMerged,
     /// An open pull request still uses the branch.
@@ -69,6 +71,7 @@ impl std::fmt::Display for PruneSkipReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Protected => write!(f, "protected branch"),
+            Self::Retained => write!(f, "the user keeps this branch"),
             Self::NotMerged => write!(f, "no merged PR"),
             Self::OpenPr(number) => write!(f, "open PR #{number}"),
             Self::UnmergedCommits(count) => write!(f, "{count} unmerged commit(s)"),

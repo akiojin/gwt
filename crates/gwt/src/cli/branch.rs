@@ -8,7 +8,7 @@
 
 use gwt_git::merged_branch_prune::{
     list_remote_work_branches, prune_merged_branches, refresh_remote_refs, remote_branch_heads,
-    GitPruneEnvironment, PruneEnvironment, PruneReport, PruneSkipReason, PruneSkipped,
+    GitPruneEnvironment, PruneEnvironment, PruneFailure, PruneReport, PruneSkipReason, PruneSkipped,
 };
 use gwt_github::SpecOpsError;
 
@@ -191,19 +191,67 @@ fn run_prune(
         report.skipped_reason = Some(format!("git fetch origin --prune failed: {error}"));
         return report;
     }
-    let branches = if branches.is_empty() {
+    let found = if branches.is_empty() {
         match list_remote_work_branches(repo_path) {
-            Ok(found) => found,
+            Ok(found) => Some(found),
             Err(error) => {
                 report.skipped_reason = Some(format!("git ls-remote failed: {error}"));
                 return report;
             }
         }
     } else {
-        branches.to_vec()
+        None
     };
     let mut environment = GitPruneEnvironment::new(repo_path, base);
-    prune_unprotected(&mut environment, branches, dry_run)
+    prune_released(repo_path, &mut environment, found, branches, dry_run)
+}
+
+/// Prune `named`, or all that was `found` when nobody named any. What the user
+/// said to keep goes only by name, and is then no longer kept
+/// (pm-self-completion-operations FR-019).
+fn prune_released<E: PruneEnvironment>(
+    repo_path: &std::path::Path,
+    environment: &mut E,
+    found: Option<Vec<String>>,
+    named: &[String],
+    dry_run: bool,
+) -> PruneReport {
+    let retained = match gwt_core::retained_branch::load(repo_path) {
+        Ok(retained) => retained,
+        Err(error) => {
+            return PruneReport {
+                dry_run,
+                skipped_reason: Some(error.to_string()),
+                ..PruneReport::default()
+            }
+        }
+    };
+    let (kept, branches): (Vec<_>, Vec<_>) = match found {
+        Some(found) => found
+            .into_iter()
+            .partition(|branch| retained.contains_key(branch)),
+        None => (Vec::new(), named.to_vec()),
+    };
+    let mut report = prune_unprotected(environment, branches, dry_run);
+    report
+        .plan
+        .skip
+        .extend(kept.into_iter().map(|branch| PruneSkipped {
+            branch,
+            reason: PruneSkipReason::Retained,
+        }));
+    let gone = [&report.execution.deleted[..], &report.execution.absent[..]].concat();
+    if let Err(error) = gwt_core::retained_branch::forget(repo_path, &gone) {
+        let gone = gone.iter().filter(|branch| retained.contains_key(*branch));
+        report
+            .execution
+            .failed
+            .extend(gone.map(|branch| PruneFailure {
+                branch: branch.clone(),
+                reason: format!("it is deleted, and still on record as kept: {error}"),
+            }));
+    }
+    report
 }
 
 /// Prune `branches` except the ones the gwt settings protect
@@ -378,6 +426,63 @@ mod tests {
         let _person = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         call(&mut remote);
         assert_eq!(remote.deleted.len(), 4);
+    }
+
+    /// pm-self-completion-operations AC-032: what the user keeps goes only by
+    /// name, and nothing goes while the record cannot be read.
+    #[test]
+    fn a_sweep_without_names_leaves_what_the_user_keeps() {
+        use gwt_core::user_instruction::{
+            record_from_prompt, UserInstructionInput, UserInstructionKind,
+        };
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        let said = record_from_prompt(
+            &repo,
+            UserInstructionInput {
+                original: "Keep work/issue-1".into(),
+                summary: "Keep it".into(),
+                answer: "Noted".into(),
+                actions: Vec::new(),
+                issue_numbers: Vec::new(),
+                kind: UserInstructionKind::OneOff,
+                supersedes: Vec::new(),
+                authorizations: Vec::new(),
+            },
+            "pm",
+            "1",
+        )
+        .expect("instruction");
+        gwt_core::retained_branch::keep(&repo, "work/issue-1", &said.id).expect("keep");
+        let found = || Some(vec!["work/issue-1".to_string(), "work/issue-2".to_string()]);
+        let named = ["work/issue-1".to_string()];
+        let record =
+            gwt_core::pm_peer::project_dir(&repo).join("project-state/retained-branches.json");
+        let saved = std::fs::read(&record).expect("record");
+        let mut remote = FakeRemote::default();
+
+        std::fs::write(&record, "{").expect("record");
+        for (found, named) in [(found(), &[][..]), (None, &named[..])] {
+            let report = prune_released(&repo, &mut remote, found, named, false);
+            let reason = report.skipped_reason.expect("reason");
+            assert!(reason.contains("could not be read"), "{reason}");
+        }
+        assert!(remote.deleted.is_empty());
+        std::fs::write(&record, saved).expect("record");
+
+        let report = prune_released(&repo, &mut remote, found(), &[], false);
+        assert_eq!(remote.deleted, ["work/issue-2"]);
+        assert_eq!(report.plan.skip[0].branch, "work/issue-1");
+        assert_eq!(report.plan.skip[0].reason, PruneSkipReason::Retained);
+
+        let report = prune_released(&repo, &mut remote, None, &named, true);
+        assert_eq!(report.plan.prune[0].branch, "work/issue-1");
+        assert_eq!(gwt_core::retained_branch::load(&repo).expect("kept").len(), 1);
+        prune_released(&repo, &mut remote, None, &named, false);
+        assert_eq!(remote.deleted, ["work/issue-2", "work/issue-1"]);
+        assert!(gwt_core::retained_branch::load(&repo).expect("kept").is_empty());
     }
 
     /// settings-and-profiles FR-045: the sweep keeps what the settings

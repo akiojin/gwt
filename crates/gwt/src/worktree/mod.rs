@@ -30,6 +30,18 @@ pub(crate) fn protected_by_settings() -> Result<std::collections::HashSet<String
         .map_err(|error| format!("the gwt settings could not be read: {error}"))
 }
 
+/// The branches on GitHub that no clean-up may take unless somebody names them:
+/// what the settings protect and what the user said to keep
+/// (pm-self-completion-operations FR-019).
+pub(crate) fn kept_on_github(
+    repo_path: &std::path::Path,
+) -> Result<std::collections::HashSet<String>, String> {
+    let mut kept = protected_by_settings()?;
+    let retained = gwt_core::retained_branch::load(repo_path).map_err(|error| error.to_string())?;
+    kept.extend(retained.into_keys());
+    Ok(kept)
+}
+
 /// Fails with the reason when the settings keep `branch`.
 pub(crate) fn settings_let_go_of(branch: &str) -> Result<(), String> {
     if protected_by_settings()?.contains(branch) {

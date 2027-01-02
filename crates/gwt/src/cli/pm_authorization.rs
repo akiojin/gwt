@@ -10,6 +10,7 @@ use std::{io, path::Path};
 
 pub(super) mod administration;
 mod delegated;
+mod retained_branch;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PmAuthorizationCommand {
@@ -111,7 +112,8 @@ fn validate(intent: &OperationIntent) -> io::Result<()> {
                 return Err(invalid());
             }
         }
-        "pr.reopen"
+        "branch.restore_retained"
+        | "pr.reopen"
         | "pr.review.submit"
         | "release.metadata.set"
         | "repository.settings.set"
@@ -388,7 +390,8 @@ fn execute<E: CliEnv>(
             checks_projection(&env.required_status_checks(&p.branch)?)?
         }
         "pr.auto_merge.enable" => reviewed_auto_merge_pr(env, &decode(&intent.params)?)?,
-        "pr.reopen"
+        "branch.restore_retained"
+        | "pr.reopen"
         | "pr.review.submit"
         | "release.metadata.set"
         | "repository.settings.set"
@@ -401,6 +404,16 @@ fn execute<E: CliEnv>(
     if intent.operation == "pr.auto_merge.enable" {
         let (owner, name) = coordinates.as_ref().expect("repo preflight");
         before["repository"] = format!("{owner}/{name}").into();
+    }
+    if intent.operation == retained_branch::OPERATION {
+        retained_branch::require_kept(repo, &intent.params, &before)?;
+        // Nothing to do is nothing to audit, report or undo.
+        if before["current_sha"] == before["head_sha"] {
+            let after = env.pm_settings_mutate(&intent.operation, &intent.params, &before)?;
+            return Ok(
+                json!({"attempt_id":null,"before":before,"after":after,"audit_path":authority::audit_path(repo)}),
+            );
+        }
     }
     let attempt = authority::authorize(
         repo,
@@ -452,7 +465,8 @@ fn execute<E: CliEnv>(
             let p: AutoMergeInput = decode(&intent.params)?;
             env.enable_pr_auto_merge(p.number, &p.reviewed_head_sha)
         }
-        "pr.reopen"
+        "branch.restore_retained"
+        | "pr.reopen"
         | "pr.review.submit"
         | "release.metadata.set"
         | "repository.settings.set"

@@ -4342,7 +4342,7 @@ fn prune_delivered_work_branches_observed(
         report.skipped_reason = Some(format!("git fetch origin --prune failed: {error}"));
         return report;
     }
-    let kept = match crate::worktree::protected_by_settings() {
+    let kept = match crate::worktree::kept_on_github(repo_path) {
         Ok(kept) => kept,
         Err(error) => {
             report.skipped_reason = Some(error);
@@ -6180,6 +6180,63 @@ pub(crate) mod tests {
         assert_eq!(rows.len(), 1, "the refresh limit is not a stage failure");
         assert_eq!(rows[0].context["stage"], "candidate-load");
         assert!(rows[0].message.contains("original readiness read failure"));
+    }
+
+    /// pm-self-completion-operations AC-032: the sweep after a delivery does
+    /// not take back a branch the user keeps, nor any while that is unknown.
+    #[test]
+    fn the_sweep_after_a_delivery_leaves_what_the_user_keeps() {
+        use gwt_core::user_instruction::{
+            record_from_prompt, UserInstructionInput, UserInstructionKind,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let (origin, repo) = (temp.path().join("origin.git"), temp.path().join("repo"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = gwt_core::process::hidden_command("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        git(&["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["push", "-q", "origin", "HEAD:refs/heads/work/issue-1"]);
+        let kept = record_from_prompt(
+            &repo,
+            UserInstructionInput {
+                original: "Keep work/issue-1".into(),
+                summary: "Keep it".into(),
+                answer: "Noted".into(),
+                actions: Vec::new(),
+                issue_numbers: Vec::new(),
+                kind: UserInstructionKind::OneOff,
+                supersedes: Vec::new(),
+                authorizations: Vec::new(),
+            },
+            "pm",
+            "1",
+        )
+        .unwrap();
+        gwt_core::retained_branch::keep(&repo, "work/issue-1", &kept.id).unwrap();
+        let delivered = super::SchedulerMergeReconciliation {
+            merged: vec![1],
+            ..Default::default()
+        };
+        let sweep = || super::prune_delivered_work_branches_observed(&repo, "develop", &delivered);
+        // Nothing is left to judge, so GitHub is not even asked.
+        assert_eq!(sweep(), Default::default());
+
+        let record = gwt_core::pm_peer::project_dir(&repo)
+            .join("project-state/retained-branches.json");
+        std::fs::write(record, "{").unwrap();
+        let reason = sweep().skipped_reason.expect("reason");
+        assert!(reason.contains("could not be read"), "{reason}");
     }
 
     #[test]

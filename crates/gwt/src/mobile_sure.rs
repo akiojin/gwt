@@ -90,6 +90,7 @@ const ONE_PRESS: &[&str] = &[
     "actions.release_policy.rollback",
     "agent.tool.auto_update.set",
     "agent.tool.maintain",
+    "branch.restore_retained",
     "issue.monitor.first_order",
     "issue.monitor.outside_issue",
     "issue.monitor.person_order",

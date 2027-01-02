@@ -30,6 +30,7 @@ pub const OPERATIONS: &[&str] = &[
     "pr.close",
     "worktree.gc_build_artifacts",
     "pm.message.send",
+    "branch.restore_retained",
     "pr.reopen",
     "pr.review.submit",
     "pr.auto_merge.enable",

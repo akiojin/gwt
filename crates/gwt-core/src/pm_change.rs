@@ -73,6 +73,12 @@ const WORDS: &[(&str, &str, &str, &str)] = &[
         REPOSITORY,
     ),
     (
+        "branch.restore_retained",
+        "put back a branch you want to keep",
+        "put back a branch you want to keep",
+        REPOSITORY,
+    ),
+    (
         "container.change",
         "start, stop or rebuild a container",
         "started, stopped or rebuilt a container",
@@ -560,7 +566,8 @@ fn label(operation: &str, key: &str) -> String {
         ("settings.agent_resource.set", "enabled") => "Limit agents",
         ("project.base_branch.set", "branch") => "New tasks start from",
         ("pm.theme.delete", "number") => "Theme",
-        ("pr.close" | "pr.reopen", "number") => "Pull request",
+        ("pr.close" | "pr.reopen" | "branch.restore_retained", "number") => "Pull request",
+        ("branch.restore_retained", "retained_by") => "Your instruction",
         ("agent.backend.delete", "id") => "Backend",
         ("pane.restart", "id") => "Window",
         ("release.metadata.set", "tag") => "Release",
@@ -913,6 +920,13 @@ fn rows(operation: &str, params: &Value, before: &Value, exact: bool) -> Vec<Cha
             }
             None => add_rows(&mut rows, name, key, value, before, exact),
         }
+    }
+    if operation == "branch.restore_retained" {
+        rows.push(row(
+            "Branch",
+            None,
+            value_words("branch", &before["branch"], exact),
+        ));
     }
     if matches!(operation, "pr.close" | "pr.reopen") {
         rows.push(row(

@@ -2082,6 +2082,12 @@ PM は変更の差分を用意して結果を確かめますが、`repository.se
 GitHub review、`release.metadata.set` による既存 release の名前・説明・prerelease の変更も
 依頼できます。既存の review・CI チェックは維持し、release の公開・asset・latest の選択には既存の gated workflow を使います。
 
+GitHub は、残したいブランチでも、PR を取り込んだ直後に消すことがあります。ブランチ名を
+省略せずに「残して」と PM に伝えておくと、PM は `work/` のブランチを、提出した時の
+コミットへ戻せます（`branch.restore_retained`）。戻せるのは、同じ名前のブランチが GitHub に
+無い時だけです。既にあるブランチの上書きや、GitHub の設定の変更はしません。戻したブランチは、
+名指しで消すことをあなたが許可するまで、gwt の片付けでも消えません。
+
 リポジトリの自動マージ対象から外れる外部 fork の PR は、レビュー済みの PR 番号と
 head SHA をオーナーが同じ範囲付き許可で PM に委任できます。`pr.auto_merge.enable` に `number` と
 `reviewed_head_sha` を指定すると、現在の PR・CI・review 状態を確認し、その SHA に限って

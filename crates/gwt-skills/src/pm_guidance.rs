@@ -644,6 +644,15 @@ Supported direct scoped operations:
   `update.settings.status`; changing the preference does not force an update.
 - `pr.reopen {number}` reopens the specified PR in this repository. It accepts
   no comment parameter and retains the existing ownership and delivery gates.
+- `branch.restore_retained {number, retained_by?}` puts a `work/` branch back on
+  GitHub at the submitted head of its merged pull request, when GitHub deleted
+  it although the user keeps it. `number` is the last pull request of that
+  branch. `retained_by` is the id of the recorded user instruction whose own
+  words name the branch and say to keep it; read it before you pass it, because
+  gwt checks that the words are the user's and not what they mean. Leave it out
+  only when `protected_branches` in gwt's settings names the branch. It never
+  moves or overwrites a branch, and a repeated call changes nothing. Afterwards
+  only `branch.prune_merged` with the branch in `branches` deletes it.
 - `pr.review.submit {number, event, body?}` submits an explicitly authorized
   GitHub review. The event is `COMMENT`, `APPROVE`, or `REQUEST_CHANGES`;
   COMMENT and REQUEST_CHANGES require a non-empty body. GitHub reviewer,
@@ -5785,6 +5794,7 @@ mod tests {
             "the `owner_action` from `pm.capabilities`",
             "`update.settings.set {auto_apply_updates}`",
             "`pr.reopen {number}`",
+            "`branch.restore_retained {number, retained_by?}`",
             "`pr.review.submit {number, event, body?}`",
             "`pr.auto_merge.enable {number, reviewed_head_sha}`",
             "no approval id is needed",

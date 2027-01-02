@@ -139,6 +139,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("board.show", &[], Read, Project, &[]),
     op("board.sync", &[], Change, Project, &[]),
     op("branch.prune_merged", &["branch.prune-merged"], Delete, Project, &[]),
+    op("branch.restore_retained", &[], Change, Project, &["number"]),
     op("build.abort", &[], Change, Project, &["spec"]),
     op("build.complete", &[], Change, Project, &["spec"]),
     op("build.phase", &[], Change, Project, &["label", "spec"]),

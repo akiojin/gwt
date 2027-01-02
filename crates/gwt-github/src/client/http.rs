@@ -25,6 +25,7 @@ use std::{
 };
 
 mod board_topics;
+mod retained_branch;
 pub use board_topics::{
     BoardProbe, BoardReplies, BoardRepository, BoardThread, BoardTopicActivity, BoardTopicDelta,
     BoardTopicHead,
@@ -550,6 +551,7 @@ pub fn validate_pm_settings(operation: &str, params: &Value) -> Result<(), ApiEr
             .is_some_and(|value| !value.trim().is_empty() && !value.chars().any(char::is_control))
     };
     match operation {
+        retained_branch::OPERATION if retained_branch::accepts(params) => {}
         "pr.reopen"
             if fields.len() == 1 && params["number"].as_u64().is_some_and(|number| number > 0) => {}
         "pr.review.submit" => {
@@ -1640,6 +1642,9 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     /// Read only the selected effect fields and validated remote identity for audit/rollback.
     pub fn pm_settings_snapshot(&self, operation: &str, params: &Value) -> Result<Value, ApiError> {
         validate_pm_settings(operation, params)?;
+        if operation == retained_branch::OPERATION {
+            return self.retained_branch_snapshot(params);
+        }
         let root = format!("/repos/{}/{}", self.owner, self.repo);
         let path = match operation {
             "pr.reopen" | "pr.review.submit" => format!("{root}/pulls/{}", params["number"]),
@@ -1671,6 +1676,9 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         validate_pm_settings(operation, params)?;
         if operation == "repository.branch_protection.update" {
             return self.branch_protection_mutate(params, before);
+        }
+        if operation == retained_branch::OPERATION {
+            return self.restore_retained_branch(before);
         }
         let invalid = || {
             pm_settings_error(operation, "settings identity or requested change was not confirmed; inspect remote state before retrying")
