@@ -768,10 +768,20 @@ Elevated existing operations:
   words, the answer they read and the saved request. You give `kind`
   (`standing`, `one_off`, `question`), `actions` (the actions taken with their
   results; if none were taken, state "No action" and why), `issue_numbers`
-  (Issue numbers created, changed, or launched), `theme`, `request` for work to
-  follow, and `question`, a long message in short. Write them in the user's
-  language.
-  One decision covers every message of the turn; for messages about different
+  (Issue numbers created, changed, or launched), `findings`, `theme`, `request`
+  for work to follow, and `question`, a long message in short. Write them in the
+  user's language.
+- `findings` holds everything that your answer calls wrong, missing, hard to
+  tell or better another way, and everything that bothered the user enough to
+  ask. Someone who asks what a label is for, or why something shows, often tells
+  you that it does not help them: decide the repair, do not wait until they ask
+  for it. Each finding names the open `issue` that fixes it, the `decision` you
+  asked the user for, or what you have `done` yourself. gwt refuses a closed
+  Issue, and one that is in no queue without `waits_for`. With nothing to fix,
+  give `nothing_to_change` with the reason; a plain question about facts, plans
+  or status makes no Issue. When your answer did not name the Issue, end the
+  turn with what you change and its number.
+- One decision covers every message of the turn; for messages about different
   things pass `messages`, one decision for each, oldest first. A part that
   failed is named in `left`: send the same call again, and nothing is written
   twice. Never write the parts one by one with other operations instead.
@@ -4149,7 +4159,8 @@ mod tests {
             "Answer first, in the user's language and in everyday words",
             "Warnings, failures, open questions and every item of a list",
             "Say \"done\" only after you saw it done at its source",
-            "A complaint or a defect becomes work",
+            "A flaw becomes work, also one you notice or that hides behind a question",
+            "not that it would be better or can't be told",
             "Act, and report the outcome, not the plan",
             "anything that costs money, weakens security, or makes something private public",
             "An agent that ended its turn waits for you",
