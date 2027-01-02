@@ -630,7 +630,7 @@ export class Connection {
     /// Until when, in this page's time, all that the computer sent is here, and
     /// what its time is less than this page's.
     this.sentTo = -Infinity;
-    this.behind = Infinity;
+    this.behind = -Infinity;
     /// Whether this computer answers `are_you_there`. An earlier gwt does not.
     this.answers = false;
     /// How often it answered this page.
@@ -681,13 +681,14 @@ export class Connection {
     this.received = received;
   }
 
-  /// The computer said when it sent this, in its own time. The least that ever
-  /// lay between is the difference of the clocks. As they do not go alike, an
-  /// answer corrects it: it was sent after the question that it names.
+  /// The computer said when it sent this, in its own time. That was before it
+  /// came here, and an answer was sent after the question that it names. What
+  /// lies between tells how far the clocks are apart, which changes, as they do
+  /// not go alike. Until the first answer anything may have stood in line.
   sentAtTheirs(at, asked) {
     if (!Number.isFinite(at)) return;
-    this.behind = Math.min(this.behind, performance.now() - at);
     if (Number.isFinite(asked)) this.behind = Math.max(this.behind, asked - at);
+    this.behind = Math.min(this.behind, performance.now() - at);
     this.sentTo = at + this.behind;
   }
 
@@ -705,6 +706,8 @@ export class Connection {
     const { answers } = this;
     let counts = Boolean(this.peer.getStats);
     const byCount = !(answers && onlyByWord);
+    // The clock of a page may have stood still while nobody looked at it.
+    if (byCount) this.behind = -Infinity;
     // Who came back is not cut off for what this browser cannot tell.
     if (byCount && !counts) return true;
     // Of each pair of addresses, as the browser forgets those it gave up.
@@ -773,8 +776,7 @@ export class Connection {
     if (isWord(event)) this.words += 1;
     if (event.kind === "computer" && event.answers === true) {
       this.answers = true;
-      // Its time starts here, and it marks what it sends once it was asked.
-      this.sentAtTheirs(0);
+      // It marks what it sends once it was asked.
       this.ask("are_you_there");
     }
     if (event.type === "auth_challenge") this.prove(event).catch(() => this.close());

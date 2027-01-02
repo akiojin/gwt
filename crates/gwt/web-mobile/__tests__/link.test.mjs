@@ -434,14 +434,16 @@ test("a slow way is told from a dead one by what still gets through", async cont
   const timers = [];
   context.after(() => timers.forEach(clearInterval));
   const every = (ms, act) => timers.push(setInterval(act, ms));
-  const open = getStats => {
+  const open = (getStats, stood = 0, isAnswered = true) => {
     const channel = { readyState: "open", bufferedAmount: 0, send() {} };
     const connection = new Connection({ getStats, addEventListener() {}, close() {} }, channel, { follow() {} }, async () => {});
     const events = [];
     connection.onEvent = event => events.push(event);
     const hear = frame => connection.receive(JSON.stringify(frame));
     hear({ kind: "computer", answers: true });
-    const began = performance.now();
+    // The first word of the computer may have stood in line itself.
+    const began = performance.now() - stood;
+    if (isAnswered) hear({ type: "here", at: 0, asked: Math.floor(began) });
     /// What the computer sent `late` ms ago, with all it had got until then.
     const sent = (late, got = 0) => hear({ type: "sent", at: Math.round(performance.now() - began - late), got });
     const write = () => hear({ kind: "terminal_output", id: "w2", data_base64: "" });
@@ -476,14 +478,30 @@ test("a slow way is told from a dead one by what still gets through", async cont
   down.isFresh = true;
   assert.equal(await moves(down), false, "it is through, and no answer was behind it");
 
+  // The line was as long when the connection began.
+  const full = open(undefined, 20_000);
+  every(100, () => (full.sent(20_000), full.write()));
+  assert.equal(await moves(full), true, "it was never short");
+
   // An answer that stood in line tells nothing of a question after it.
   const late = open();
-  late.hear({ type: "here", at: 0, asked: 0 });
   assert.equal(await late.connection.isThere(300, true), false);
   const ago = performance.now() - 20_000;
   late.hear({ type: "here", at: Math.round(ago - late.began), asked: Math.floor(ago) });
   every(100, () => (late.sent(20_000), late.write()));
   assert.equal(await moves(late), true, "the line is as long as before");
+
+  // The clock of a page stood still while nobody looked at it.
+  const woken = open();
+  assert.equal(await woken.connection.isThere(), true);
+  woken.hear({ type: "here", at: 20_000, asked: Math.floor(woken.began) });
+  every(100, () => (woken.sent(0), woken.write()));
+  assert.equal(await moves(woken), true, "its line is long, and its clock is behind");
+
+  // Nobody knows yet how long the line is before the first answer.
+  const first = open(undefined, 0, false);
+  every(100, () => (first.sent(0), first.write()));
+  assert.equal(await moves(first), true, "it may be behind all that");
 
   // What was sent just now came past every answer: there is none.
   const dead = open();
