@@ -2074,7 +2074,7 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
         delta.prompt.contains(gwt::pm_registry::PM_ROUND_REQUESTS_CLAUSE),
         "a delta wake must direct the PM to reconcile saved requests"
     );
-    assert!(delta.prompt.contains("absent or unreadable is unresolved"));
+    assert!(delta.prompt.contains("or in `could_not_read`, is unresolved"));
     assert!(delta.prompt.len() < 1024, "{} bytes", delta.prompt.len());
 
     // The periodic wake, one quiet window later.
@@ -2088,7 +2088,7 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
     );
     assert!(periodic
         .prompt
-        .contains("absent or unreadable is unresolved"));
+        .contains("or in `could_not_read`, is unresolved"));
     assert!(
         periodic.prompt.len() < 1024,
         "{} bytes",

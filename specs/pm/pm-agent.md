@@ -365,7 +365,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-152（registration readiness）**: 新規 work intake は registration 前に primary implementation research、duplicate search、verifiable AC、decision branch と推奨 default を揃える。既存 Issue #3796 の bounded sub-agent intake contract を再利用し、別経路を作らない。
 - **FR-153（canonical guidance ownership）**: full policy は `crates/gwt-skills/src/pm_guidance.rs` の English guidance が所有し、既存 generator で Claude/Codex mirror を同一生成する。
 - **FR-154（Stop-cycle reminder）**: （2027-01-02、FR-226 で改訂。Stop ではなく、周回を頼む呼びかけと一緒に渡す。）`crates/gwt/src/cli/hook/pm_loop_stop_check.rs` の continuation は stalled-item inventory、最低 1 件の前進、未解消待ちの再掲要点を毎 cycle 注入する。`PM_CYCLE_REPORTING_CLAUSE` と `PM_GWTD_EXECUTION_CLAUSE` は変更・複製しない。（FR-158 が 5 秒 corrective update に限り本要件の非変更制約を改訂する。）
-- **FR-155（five-second foreground ceiling）**: FR-145 と AS-PM-GWTD-FOREGROUND-001 の 10 秒上限を 5 秒上限へ改訂する。resident PM が直接所有する short read はすべて外側 5 秒 deadline を持ち、既知の long/hang-risk operation は direct path に戻さない。
+- **FR-155（five-second foreground ceiling）**: FR-145 と AS-PM-GWTD-FOREGROUND-001 の 10 秒上限を 5 秒上限へ改訂する。resident PM が直接所有する short read はすべて外側 5 秒 deadline を持ち、既知の long/hang-risk operation は direct path に戻さない。（2027-01-02、FR-230 で一部改訂：`pm.round` だけは 30 秒を上限とする。）
 - **FR-156（cadence/budget separation）**: `PmSettings.loop_interval_secs` は wake / Stop floor の scheduling cadence だけを表す。operation timeout、foreground deadline、retry backoff の authority として再利用してはならない。resident subscribe timeout は独立した 5 秒上限を持つ。
 - **FR-157（nonblocking subscribe and snapshot recovery）**: （2027-01-02、FR-230 で廃止。取りこぼしは次の周回の読み取りに出る。）resident cycle は bounded `daemon.subscribe` を background で最大 5 秒起動できるが、その完了を await / synchronous poll してはならない。起動直後に fresh authoritative snapshots を読み、stream event の欠落・遅延は current/next cycle の snapshot で回収する。background capability が無い場合は subscribe を foreground 化せず snapshot path を続行する。
 - **FR-158（canonical injection parity）**: full policy は `crates/gwt-skills/src/pm_guidance.rs`、短い wake policy は `pm_registry` の shared clause、Stop-specific command は `pm_loop_stop_check` が所有する。Phase 30 FR-154 の `PM_GWTD_EXECUTION_CLAUSE` 非変更制約は、5 秒への corrective update に限り本要件が改訂する。個別経路へ別の deadline policy を複製せず、section-local / wake / Stop / materialization tests で parity を固定する。
@@ -503,9 +503,12 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
   - PM は結果を確かめて計画の課題を認定し（根拠は `design.check`）、実装の順を決める。計画の会話の中の段取りは、PM の会話には入れない。
 - **FR-230（周回の読み取りは 1 回の命令で済ませる）**: 1 周に 9 つの読み取りを別々に行うと、PM は大きい答えから要る所だけを拾うために、gwtd を包むスクリプトを毎回書く。読む量も呼び出しの数も増え、利用者への答えが遅れる。
   - `pm.round` は、`pm.status`、`scheduler.status`、`pane.health`、Board の全部、`decision.list`、`errors.list`、`concern.list`、`pm.request_tasks.read`、`pr.list` を gwt の中で読み、手を打つ必要のある所だけを返す。登録された PM だけが使える。
-  - 同じ会話の 2 回目からは、前の周回と違う所だけを返す。増えた行と変わった行は中身を、消えた行は番号を、変わらなかった部分と、何も無い部分は名前を返す。会話が変わった時と `full:true` の時は、全部を返す。
+  - 同じ会話の 2 回目からは、前の周回と違う所だけを返す。増えた行と変わった行は中身を、消えた行は番号を、変わらなかった部分と、何も無い部分は名前を返す。会話が変わった時、会話が短くまとめ直された時、`full:true` の時は、全部を返す。待ち行列は並び順に意味があるので、変わったら全部を返す。
+  - 伝えたと数えるのは、答えが PM に届いた時だけにする。届かなかった答えは、次の周回がもう一度返す。一度に出す行は 60 件までで、残りは `more_rows` に件数を出し、次の周回で返す。
   - 読めなかった部分は `could_not_read` に理由と一緒に出す。「何も無い」とは言わない。Board と失敗の記録は、読めなかった間の物を、次に読めた時に出す。
-  - Board の言葉は全文で返す。ほかの長い文は切って、切ったと書く。利用者だけが決める質問は、待っている事だけを返し、問いの文は返さない。
+  - Board と失敗の記録は、書き込みが周回の読み取りより後になった物も、後の周回で必ず 1 回だけ返す。新しい会話の 1 回目は、新しい 60 件と、まだ解けていない停止の知らせを返し、それより古い物は件数を `older_rows` に出す。
+  - Board の言葉は全文で返す。ほかの長い文は切って、切ったと書く。比べるのは切る前の文で行う。Concern の測り方は、そのまま実行する物なので切らない。利用者だけが決める質問は、待っている事だけを返し、問いの文は返さない。
+  - 読み取りは 9 つ合わせて 25 秒で打ち切り、読めなかった部分を `could_not_read` に出す。PM が待つ上限は 30 秒とし、FR-155 の 5 秒の唯一の例外にする。5 秒の読み取り 9 回の代わりだからである。
   - 5 分より長く動きの無い担当は `quiet_since` で、追っている数より多いセッションは `session_gap` で、gwt が先に見分ける。
   - 周回を頼む呼びかけと周回の決まりは、この命令を 1 回読むよう求める。PM は購読をせず、gwtd を包むスクリプトを書かない。変化は gwt が呼びかけで知らせ、取りこぼしは次の周回に出る。前の版の呼びかけの文は、会話の表示では今までどおり gwt の言葉として扱う。
 - **FR-212（発言の自動の受付）**: 人が PM に書いた発言は、PM が何の操作もしなくても受付待ち（未分類の pending source）に入る。原文の控えを PM の答えより先に残し、ターンの終わり、次の発言、PM の起動の時に、ツール自身の会話の記録にある同じ発言と照らして、一致した1件だけを FR-159 の stable identity で保存する。質問や雑談も入り、分けるのは PM がする。保存した依頼を読み直して確かめた控えだけを片付ける。照らせない控えと、保存に失敗した控えは残して次の機会にやり直し、件数を PM への要約に出す。読めない時は不明と出し、0件とは出さない。控えの文面だけでは、指示の権限も native identity も決めない。自動の通知、別のプロジェクト、登録済み PM ではない Session の発言では増えない。（2026-12-26 追記、#9172）判断待ちの列が PM の窓へ送る知らせ（取り下げ、戻した、答えが出た）も自動の通知とする。PM の問いへの利用者の答えは、人の言葉のままで、指示の根拠にできるが、判断待ちの列に残っているので、受付待ちには入れず、Q&A とテーマの記録も催促しない。知らせに人が書き足した文は、人の発言として受け付ける。
@@ -1316,7 +1319,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-151**: 1 ターンに 2 つの言葉と gwt の知らせが届いた時、`pm.turn.record` の 1 回で、利用者が読んだ答えの入った Q&A、言葉ごとのテーマの判断（作るテーマは 1 つ）、続ける依頼が残る。答えの無いうちは断る。足りない部分は名前が返り、同じ命令の 2 回目は残りだけを書く。催促は 1 ターンに 1 回、1 つの文で出る。利用者の言葉が無いターンでは断る。（検証方法：`pm_reporting` と `pm_at_hand` のテスト）（FR-227）
 - **AC-152**: 利用者のホームとツールにスキルがある時、PM の起動にはその名前を外す指定が付き、PM のスキルの名前は付かない。実装の担当の起動には付かない。PM に配るスキルに、計画、議論、登録の物が無い。（自動テスト。Codex と Claude Code の本物で、外した名前が最初の依頼に出ないことを、代役のモデルで確かめる）（FR-228）
 - **AC-153**: `pm.planning_task.create` の 1 回で、テーマの下に、種類「設計」で待ち行列に入った課題が 1 件でき、繰り返しても増えない。その担当が登録した課題は同じテーマの下に並び、ほかの担当の課題は並ばない。計画の担当の最初の指示に、実装の指示が無い。終わった担当への答えは、PM を起こす理由になる。（自動テスト）（FR-229）
-- **AC-154**: 登録された PM の `pm.round` は、1 回目に手を打つ必要のある所を全部、2 回目に変わった行と消えた行だけを返し、変わらない部分は名前で並べる。Board に 1 件増えた次の周回は、その 1 件だけを全文で返す。`full:true` は全部を返す。登録されていないセッションには断る。周回の呼びかけと決まりに `daemon.subscribe` が無く、`pm.round` がある。前の版の呼びかけは、人の言葉として数えない。（検証方法：`pm_round`、`pm_reporting`、`pm_conversation`、`pm_loop_stop_check` のテスト）（FR-230）
+- **AC-154**: 登録された PM の `pm.round` は、1 回目に手を打つ必要のある所を全部、2 回目に変わった行と消えた行だけを返し、変わらない部分は名前で並べる。Board に 1 件増えた次の周回は、その 1 件だけを全文で返す。`full:true` は全部を返す。届かなかった答えと、1 回で出しきれなかった行は、次の周回に出る。会話が短くまとめ直された後は、全部を返す。登録されていないセッションには断る。周回の呼びかけと決まりに `daemon.subscribe` が無く、`pm.round` がある。前の版の呼びかけは、人の言葉として数えない。（検証方法：`pm_round`、`pm_reporting`、`pm_conversation`、`pm_loop_stop_check` のテスト）（FR-230）
 - **AC-140**: 決まった時刻の記録から、中央値と件数がいつも同じに出る。始まりの時刻が欠けた課題は計算から外れ、外れた件数が出る。1件も無い時は値が無く、0 とは出ない。読んだ後に、計画と設定の記録は変わらない。（検証方法：自動テスト）（FR-058）
 - **AC-PM-1224-1**: Hermes Agent、OpenClaw、OpenCode のどれを選んでも、PM の実行用ディレクトリの、そのツールが読む場所に PM のスキルがあり、最初の指示がそのツールの受け取り方で渡る。（検証方法：起動の設定と書き出したファイルの確認）（FR-PM-1224-2、FR-PM-1224-3）（2026-12-25 のオーナー決定で廃止：3 つのツールは対応から外した。PM になれるのは Claude Code、Codex、Grok Build。後継は specs/core/tools-and-accounts.md の FR-055）
 - **AC-PM-1224-2**: その 3 つのツールの PM と話した内容が、gwt が渡した最初の指示を除いて、順番どおりにホームの会話に出る。同じターンの終わりが 2 回届いても、答えは 1 つだけ出る。（検証方法：フックの記録と会話の読み取りの確認）（FR-PM-1224-4）（2026-12-25 のオーナー決定で廃止：3 つのツールは対応から外した。PM になれるのは Claude Code、Codex、Grok Build。後継は specs/core/tools-and-accounts.md の FR-055）

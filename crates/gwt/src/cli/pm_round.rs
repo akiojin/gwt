@@ -8,14 +8,19 @@
 //! its checks and read receipts hold here too, and a part that cannot be read
 //! is named instead of taken for "nothing there".
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
-use gwt_core::timestamp::UtcTimestamp;
+use gwt_core::{operation_deadline::ScopedOperationDeadline, timestamp::UtcTimestamp};
 use gwt_github::SpecOpsError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::cli::{json_envelope, pm::ambient_session_id, CliEnv, CliParseError};
+use crate::cli::{hook::pm_told, json_envelope, pm::ambient_session_id, CliEnv, CliParseError};
 
 const OPERATION: &str = "pm.round";
 
@@ -23,8 +28,13 @@ const OPERATION: &str = "pm.round";
 const TEXT_CHARS: usize = 1_200;
 /// After how many minutes without a sign of life an agent counts as quiet.
 const QUIET_MINUTES: i64 = 5;
-/// The most rows one list names in a round.
+/// The most rows one list names in a round. The next round names the others.
 const MAX_ROWS: usize = 60;
+/// All reads of a round together. What is not read by then is named as unread.
+const READ_TIME: Duration = Duration::from_secs(25);
+/// A post or an error gets its time before it is written. Looking back this far
+/// finds the one that was written only after a round had read.
+const OVERLAP: time::Duration = time::Duration::hours(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,11 +53,26 @@ pub(in crate::cli) fn parse(params: &Map<String, Value>) -> Result<Round, CliPar
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Told {
     #[serde(default)]
-    session: String,
-    #[serde(default)]
     at: Option<UtcTimestamp>,
     #[serde(default)]
     parts: BTreeMap<String, Value>,
+    #[serde(default)]
+    news: BTreeMap<String, News>,
+}
+
+/// How far a part that holds only news was told.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct News {
+    at: Option<UtcTimestamp>,
+    /// The rows that were told of the time a round looks at again.
+    seen: BTreeSet<String>,
+}
+
+impl Told {
+    /// From when on a part that holds only news is read.
+    fn from(&self, part: &str) -> Option<UtcTimestamp> {
+        Some(self.news.get(part)?.at? - OVERLAP)
+    }
 }
 
 struct Part {
@@ -90,8 +115,8 @@ const PARTS: [Part; 9] = [
         params: |_| json!({ "all": true }),
         keep: |shown, told| {
             rows(&shown["board"]["entries"], |entry| {
-                // Shown whole: the read counts as the PM's for every entry.
-                later(&entry["updated_at"], told.at).then(|| whole(entry, &BOARD_FIELDS))
+                later(&entry["updated_at"], told.from("board"))
+                    .then(|| fields(entry, &BOARD_FIELDS))
             })
         },
     },
@@ -104,7 +129,7 @@ const PARTS: [Part; 9] = [
     Part {
         name: "errors",
         operation: "errors.list",
-        params: |told| match told.at {
+        params: |told| match told.from("errors") {
             Some(at) => json!({ "since": at.to_rfc3339() }),
             None => json!({}),
         },
@@ -152,7 +177,7 @@ const AGENT_FIELDS: [&str; 6] = [
     "recommended_action",
     "prompt_kind",
 ];
-const BOARD_FIELDS: [&str; 9] = [
+const BOARD_FIELDS: [&str; 10] = [
     "id",
     "kind",
     "author_kind",
@@ -162,6 +187,7 @@ const BOARD_FIELDS: [&str; 9] = [
     "related_owners",
     "origin_session_id",
     "updated_at",
+    "escalation",
 ];
 const CONCERN_FIELDS: [&str; 7] = [
     "id",
@@ -244,7 +270,8 @@ fn is_nothing(value: &Value) -> bool {
     }
 }
 
-/// A long text loses its end, and says so.
+/// A long text loses its end, and says so. What a Concern measures is run as it
+/// stands, so it stays whole.
 fn short(value: &Value) -> Value {
     match value {
         Value::String(text) => match text.char_indices().nth(TEXT_CHARS) {
@@ -254,7 +281,11 @@ fn short(value: &Value) -> Value {
         Value::Array(rows) => rows.iter().map(short).collect(),
         Value::Object(fields) => fields
             .iter()
-            .map(|(key, value)| (key.clone(), short(value)))
+            .map(|(key, value)| {
+                let whole = key == "symptom_measurement";
+                let value = if whole { value.clone() } else { short(value) };
+                (key.clone(), value)
+            })
             .collect::<Map<_, _>>()
             .into(),
         _ => value.clone(),
@@ -262,10 +293,6 @@ fn short(value: &Value) -> Value {
 }
 
 fn fields(row: &Value, names: &[&str]) -> Value {
-    short(&whole(row, names))
-}
-
-fn whole(row: &Value, names: &[&str]) -> Value {
     names
         .iter()
         .filter(|name| !is_nothing(&row[**name]))
@@ -347,7 +374,7 @@ fn scheduler(status: &Value, own_session: &str) -> Value {
         kept["other_issues"] = json!(others);
     }
     if status["session_row_mismatch"]["consistent"] == false {
-        kept["session_row_mismatch"] = short(&status["session_row_mismatch"]);
+        kept["session_row_mismatch"] = status["session_row_mismatch"].clone();
     }
     // A session more than gwt tracks is an orphan: no row of its own names it.
     // The PM's own session is no agent.
@@ -365,7 +392,7 @@ fn scheduler(status: &Value, own_session: &str) -> Value {
     // Delivered work that waits for the PM's judgment of its criteria.
     let autonomous = rows(&status["gui_status"]["autonomous_issues"], |row| {
         let text = row.to_string();
-        (text.contains("issue.settle") || !is_nothing(&row["awaiting_review"])).then(|| short(row))
+        (text.contains("issue.settle") || !is_nothing(&row["awaiting_review"])).then(|| row.clone())
     });
     if !is_nothing(&autonomous) {
         kept["to_settle"] = autonomous;
@@ -377,7 +404,10 @@ fn scheduler(status: &Value, own_session: &str) -> Value {
 fn decisions(listed: &Value) -> Value {
     let mut kept = fields(listed, &["not_recorded", "audit_findings"]);
     let open = rows(&listed["decisions"], |decision| {
-        let for_the_user = matches!(decision["kind"].as_str(), Some("product" | "scope"));
+        let for_the_user = matches!(
+            decision["kind"].as_str(),
+            Some("product" | "scope" | "pm_decision")
+        );
         let mut row = if for_the_user {
             fields(
                 decision,
@@ -391,7 +421,7 @@ fn decisions(listed: &Value) -> Value {
                 ],
             )
         } else {
-            short(decision)
+            decision.clone()
         };
         row["id"] = decision["id"].clone();
         Some(row)
@@ -428,85 +458,177 @@ fn row_id(row: &Value) -> Option<String> {
         .map(Value::to_string)
 }
 
-/// What is new in `now`, or nothing. Lists of rows that have a name lose the
-/// rows that stayed the same, and name the ones that went.
-fn difference(before: &Value, now: &Value) -> Option<Value> {
-    if before == now {
-        return None;
+/// What is new in `now`, or nothing, and what the PM knows once it was told.
+/// Lists of rows that have a name lose the rows that stayed the same, and name
+/// the ones that went. Of a long list, the rows left out stay untold.
+fn tell(before: Option<&Value>, now: &Value) -> (Option<Value>, Value) {
+    if before == Some(now) {
+        return (None, now.clone());
     }
-    match (before, now) {
-        (Value::Object(before), Value::Object(now)) => {
-            let mut changed: Map<String, Value> = now
-                .iter()
-                .filter_map(|(key, value)| {
-                    let change = match before.get(key) {
-                        Some(before) => difference(before, value)?,
-                        None => value.clone(),
-                    };
-                    Some((key.clone(), change))
-                })
-                .collect();
+    match now {
+        Value::Object(now) => {
+            let before = before.and_then(Value::as_object);
+            let (mut news, mut told) = (Map::new(), Map::new());
+            for (key, value) in now {
+                let before = before.and_then(|before| before.get(key));
+                // Of the queue the order counts, and only the whole shows it.
+                let (new, known) = if key == "queue" && before != Some(value) {
+                    (Some(value.clone()), value.clone())
+                } else {
+                    tell(before, value)
+                };
+                if let Some(new) = new {
+                    news.insert(key.clone(), new);
+                }
+                told.insert(key.clone(), known);
+            }
             let gone: Vec<_> = before
-                .keys()
+                .into_iter()
+                .flat_map(Map::keys)
                 .filter(|key| !now.contains_key(*key))
                 .collect();
             if !gone.is_empty() {
-                changed.insert("no_longer".into(), json!(gone));
+                news.insert("no_longer".into(), json!(gone));
             }
-            Some(changed.into())
+            (Some(news.into()), told.into())
         }
-        (Value::Array(before), Value::Array(now)) => {
-            let named = |rows: &[Value]| -> Option<BTreeMap<String, Value>> {
-                let named: BTreeMap<_, _> = rows
-                    .iter()
-                    .map(|row| row_id(row).map(|id| (id, row.clone())))
-                    .collect::<Option<_>>()?;
-                (named.len() == rows.len()).then_some(named)
-            };
-            let (Some(before), Some(named_now)) = (named(before), named(now)) else {
-                return Some(now.clone().into());
-            };
-            let changed: Vec<_> = now
-                .iter()
-                .filter(|row| {
-                    row_id(row).and_then(|id| before.get(&id).cloned()).as_ref() != Some(row)
-                })
-                .collect();
-            let gone: Vec<Value> = before
-                .keys()
-                .filter(|id| !named_now.contains_key(*id))
-                .filter_map(|id| serde_json::from_str(id).ok())
-                .collect();
-            if changed.is_empty() && gone.is_empty() {
-                // Only the order is another, and then the order is the news.
-                return Some(now.clone().into());
-            }
-            Some(json!({ "changed": changed, "gone": gone }))
-        }
-        _ => Some(now.clone()),
+        Value::Array(now) => tell_rows(before.and_then(Value::as_array), now),
+        _ => (Some(now.clone()), now.clone()),
     }
 }
 
-/// No list floods a round. What is left out is counted.
-fn bounded(value: Value) -> Value {
-    match value {
-        Value::Array(mut rows) if rows.len() > MAX_ROWS && rows[0].is_object() => {
-            let more = rows.len() - MAX_ROWS;
-            rows.truncate(MAX_ROWS);
-            rows.push(json!({ "more_rows": more }));
-            rows.into()
+fn tell_rows(before: Option<&Vec<Value>>, now: &[Value]) -> (Option<Value>, Value) {
+    let whole = || (Some(now.to_vec().into()), now.to_vec().into());
+    let named = |rows: &[Value]| -> Option<BTreeMap<String, Value>> {
+        let named: BTreeMap<_, _> = rows
+            .iter()
+            .map(|row| row_id(row).map(|id| (id, row.clone())))
+            .collect::<Option<_>>()?;
+        (named.len() == rows.len()).then_some(named)
+    };
+    let Some(named_now) = named(now) else {
+        return whole();
+    };
+    let Some(before) = before.map_or_else(|| Some(BTreeMap::new()), |rows| named(rows)) else {
+        return whole();
+    };
+    let gone: Vec<Value> = before
+        .keys()
+        .filter(|id| !named_now.contains_key(*id))
+        .filter_map(|id| serde_json::from_str(id).ok())
+        .collect();
+    let (mut changed, mut told, mut more) = (Vec::new(), Vec::new(), 0);
+    for row in now {
+        let known = row_id(row).and_then(|id| before.get(&id));
+        if known == Some(row) {
+            told.push(row.clone());
+        } else if row.is_object() && changed.len() == MAX_ROWS {
+            more += 1;
+            told.extend(known.cloned());
+        } else {
+            changed.push(row.clone());
+            told.push(row.clone());
         }
-        Value::Object(fields) => fields
-            .into_iter()
-            .map(|(key, value)| (key, bounded(value)))
-            .collect::<Map<_, _>>()
-            .into(),
-        other => other,
+    }
+    if before.is_empty() {
+        if more > 0 {
+            changed.push(json!({ "more_rows": more }));
+        }
+        return (Some(changed.into()), told.into());
+    }
+    if changed.is_empty() && gone.is_empty() {
+        // Only the order is another.
+        return (None, told.into());
+    }
+    let mut news = json!({ "changed": changed, "gone": gone });
+    if more > 0 {
+        news["more_rows"] = more.into();
+    }
+    (Some(news), told.into())
+}
+
+fn row_time(row: &Value) -> &Value {
+    match &row["updated_at"] {
+        Value::Null => &row["recorded_at"],
+        at => at,
     }
 }
 
-fn told_path(repo: &Path) -> std::path::PathBuf {
-    gwt_core::paths::gwt_project_dir_for_repo_path(repo).join("project-state/pm-round.json")
+/// The rows of a part that holds only news which the PM was not told yet. A
+/// conversation that starts hears of the newest, and of every open blocker,
+/// how long ago it may be; the others are counted.
+fn untold(rows: Value, before: Option<&News>, now: UtcTimestamp) -> (Value, News) {
+    let Value::Array(mut rows) = rows else {
+        return (rows, before.cloned().unwrap_or_default());
+    };
+    let mark = |row: &Value| format!("{} {}", row["id"], row_time(row));
+    let mut marks: BTreeSet<_> = rows.iter().map(mark).collect();
+    let Some(before) = before.filter(|before| before.at.is_some()) else {
+        let recent = rows
+            .iter()
+            .filter(|row| later(row_time(row), Some(now - OVERLAP)))
+            .map(mark)
+            .collect();
+        let mut old = rows.len().saturating_sub(MAX_ROWS);
+        let mut older = 0;
+        rows.retain(|row| {
+            let keep = old == 0 || row["escalation"]["resolved"] == false;
+            old = old.saturating_sub(1);
+            older += usize::from(!keep);
+            keep
+        });
+        if older > 0 {
+            rows.insert(0, json!({ "older_rows": older }));
+        }
+        let told = News {
+            at: Some(now),
+            seen: recent,
+        };
+        return (rows.into(), told);
+    };
+    rows.retain(|row| !before.seen.contains(&mark(row)));
+    let more = rows.len().saturating_sub(MAX_ROWS);
+    for left_out in rows.drain(rows.len() - more..) {
+        marks.remove(&mark(&left_out));
+    }
+    if more > 0 {
+        rows.push(json!({ "more_rows": more }));
+    }
+    let told = News {
+        // The rows left out are looked for again from the same time on.
+        at: if more > 0 { before.at } else { Some(now) },
+        seen: marks,
+    };
+    (rows.into(), told)
+}
+
+/// The conversation keeps it, so that it goes when the conversation is
+/// shortened or starts anew.
+fn told_path(repo: &Path) -> io::Result<PathBuf> {
+    let session = ambient_session_id().unwrap_or_default();
+    let project = gwt_core::paths::gwt_project_dir_for_repo_path(repo);
+    let name = project.file_name().unwrap_or_default();
+    Ok(pm_told::rounds(&session)?.join(name).with_extension("json"))
+}
+
+/// What an answer says that is still on its way to the PM.
+fn on_its_way(told: &Path) -> PathBuf {
+    told.with_extension("next.json")
+}
+
+/// The answer reached the PM: the next round goes on from it. Without this, it
+/// says the same again.
+pub(in crate::cli) fn delivered(repo: &Path) {
+    warn_unsaved(told_path(repo).and_then(|path| std::fs::rename(on_its_way(&path), path)));
+}
+
+fn warn_unsaved(saved: io::Result<()>) {
+    match saved {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            tracing::warn!(%error, "what the rounds told the PM could not be saved");
+        }
+        _ => {}
+    }
 }
 
 /// One part, read by the operation it always had.
@@ -541,51 +663,56 @@ pub(super) fn run<E: CliEnv>(
         )));
     }
     let now = UtcTimestamp::now();
-    let session = ambient_session_id().unwrap_or_default();
-    let path = told_path(&repo);
+    let path = told_path(&repo).map_err(SpecOpsError::LocalIo)?;
     let told: Told = std::fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         // A conversation that was told nothing yet hears everything.
-        .filter(|told: &Told| !round.full && told.session == session)
+        .filter(|_| !round.full)
         .unwrap_or_default();
 
     let mut next = Told {
-        session,
         at: Some(now),
-        parts: BTreeMap::new(),
+        news: told.news.clone(),
+        ..Default::default()
     };
     let mut answer = Map::new();
     let (mut unchanged, mut empty, mut unread) = (Vec::new(), Vec::new(), Map::new());
+    let _deadline = ScopedOperationDeadline::enter(Instant::now() + READ_TIME);
     for part in &PARTS {
-        match read(env, part, &told) {
-            Ok(value) => {
-                let only_news = ONLY_NEWS.contains(&part.name);
-                let news = match told.parts.get(part.name).filter(|_| !only_news) {
-                    Some(before) => difference(before, &value),
-                    None => (!is_nothing(&value)).then(|| value.clone()),
-                };
-                match news {
-                    Some(news) => {
-                        let news = if part.name == "board" {
-                            news
-                        } else {
-                            bounded(news)
-                        };
-                        answer.insert(part.name.into(), news);
-                    }
-                    None if is_nothing(&value) => empty.push(part.name),
-                    None => unchanged.push(part.name),
-                }
-                next.parts.insert(part.name.into(), value);
-            }
+        let value = match read(env, part, &told) {
+            Ok(value) => value,
             Err(error) => {
-                if ONLY_NEWS.contains(&part.name) {
-                    // What came meanwhile is told once it can be read.
-                    next.at = told.at;
+                // What was told of it stays, so its news come once it can be read.
+                if let Some(known) = told.parts.get(part.name) {
+                    next.parts.insert(part.name.into(), known.clone());
                 }
                 unread.insert(part.name.into(), error.into());
+                continue;
             }
+        };
+        let (news, nothing) = if ONLY_NEWS.contains(&part.name) {
+            let (rows, known) = untold(value, told.news.get(part.name), now);
+            next.news.insert(part.name.into(), known);
+            let nothing = is_nothing(&rows);
+            ((!nothing).then_some(rows), nothing)
+        } else {
+            let nothing = is_nothing(&value);
+            let before = told.parts.get(part.name);
+            let (news, known) = tell(before, &value);
+            next.parts.insert(part.name.into(), known);
+            (news.filter(|_| before.is_some() || !nothing), nothing)
+        };
+        match news {
+            // A post is shown whole, because the read counts as the PM's.
+            Some(news) if part.name == "board" => {
+                answer.insert(part.name.into(), news);
+            }
+            Some(news) => {
+                answer.insert(part.name.into(), short(&news));
+            }
+            None if nothing => empty.push(part.name),
+            None => unchanged.push(part.name),
         }
     }
     answer.insert("since".into(), json!(told.at.map(|at| at.to_rfc3339())));
@@ -594,18 +721,20 @@ pub(super) fn run<E: CliEnv>(
     if !unread.is_empty() {
         answer.insert("could_not_read".into(), unread.into());
     }
+    let next_path = on_its_way(&path);
     let saved = serde_json::to_vec(&next)
-        .map_err(std::io::Error::other)
+        .map_err(io::Error::other)
         .and_then(|bytes| {
             if let Some(folder) = path.parent() {
                 std::fs::create_dir_all(folder)?;
             }
-            gwt_core::atomic_file::write_atomic(&path, &bytes)
+            gwt_core::atomic_file::write_atomic(&next_path, &bytes)
         });
-    if let Err(error) = saved {
+    if saved.is_err() {
         // The next round then says more than it has to, never less.
-        tracing::warn!(%error, "what this round told the PM could not be saved");
+        let _ = std::fs::remove_file(&next_path);
     }
+    warn_unsaved(saved);
     out.push_str(&Value::Object(answer).to_string());
     out.push('\n');
     Ok(0)
@@ -615,20 +744,30 @@ pub(super) fn run<E: CliEnv>(
 mod tests {
     use super::*;
 
+    fn difference(before: &Value, now: &Value) -> Option<Value> {
+        tell(Some(before), now).0
+    }
+
     #[test]
     fn a_later_round_names_only_what_differs() {
-        let before = json!({"enabled": true, "incident": {"id": 1},
+        let before = json!({"enabled": true, "incident": {"id": 1}, "queue": [4, 5],
             "rows": [{"issue_number": 4, "state": "launched"}, {"issue_number": 5, "state": "launched"},
                 {"issue_number": 6, "state": "failed"}]});
         assert_eq!(difference(&before, &before), None);
-        let now = json!({"enabled": true,
+        // Where a new one stands in the queue counts, so the queue comes whole.
+        let now = json!({"enabled": true, "queue": [6, 4, 5],
             "rows": [{"issue_number": 5, "state": "failed"}, {"issue_number": 6, "state": "failed"},
                 {"issue_number": 7, "state": "launched"}]});
         assert_eq!(
-            difference(&before, &now).unwrap(),
-            json!({"no_longer": ["incident"], "rows": {"gone": [4],
+            tell(Some(&before), &now),
+            (
+                Some(
+                    json!({"no_longer": ["incident"], "queue": [6, 4, 5], "rows": {"gone": [4],
                 "changed": [{"issue_number": 5, "state": "failed"},
                     {"issue_number": 7, "state": "launched"}]}})
+                ),
+                now
+            )
         );
         assert_eq!(
             difference(&json!([4, 5]), &json!([5, 6])),
@@ -639,6 +778,55 @@ mod tests {
             difference(&json!([{"a": 1}, {"a": 2}]), &json!([{"a": 1}])),
             Some(json!([{"a": 1}]))
         );
+    }
+
+    /// Each round of a long list names the next rows, until all were told.
+    #[test]
+    fn rows_that_are_left_out_come_in_the_next_round() {
+        let row = |id: usize| json!({"id": id, "state": "open"});
+        let now: Value = (0..MAX_ROWS + 7).map(row).collect();
+        let (first, told) = tell(None, &now);
+        let first = first.unwrap();
+        assert_eq!(first.as_array().unwrap().len(), MAX_ROWS + 1);
+        assert_eq!(first[MAX_ROWS], json!({"more_rows": 7}));
+        let (second, told) = tell(Some(&told), &now);
+        let rest: Value = (MAX_ROWS..MAX_ROWS + 7).map(row).collect();
+        assert_eq!(second.unwrap(), json!({"changed": rest, "gone": []}));
+        assert_eq!(tell(Some(&told), &now), (None, now));
+    }
+
+    #[test]
+    fn a_post_is_told_once_however_late_it_was_written() {
+        let now = UtcTimestamp::now();
+        let post = |id: usize, minutes: i64| {
+            let at = now - time::Duration::minutes(minutes);
+            json!({"id": id, "updated_at": at.to_rfc3339()})
+        };
+        let (_, told) = untold(json!([post(1, 5)]), None, now);
+        // Written after that round had read, with an earlier time.
+        let late = json!([post(1, 5), post(2, 6)]);
+        let (news, told) = untold(late.clone(), Some(&told), now);
+        assert_eq!(news, json!([post(2, 6)]));
+        let (news, told) = untold(late, Some(&told), now);
+        assert_eq!(news, json!([]));
+
+        let many: Value = (3..MAX_ROWS + 5).map(|id| post(id, 1)).collect();
+        let (news, told) = untold(many.clone(), Some(&told), now);
+        assert_eq!(news[MAX_ROWS], json!({"more_rows": 2}));
+        let (news, _) = untold(many, Some(&told), now);
+        assert_eq!(news, json!([post(MAX_ROWS + 3, 1), post(MAX_ROWS + 4, 1)]));
+    }
+
+    #[test]
+    fn a_first_round_counts_old_posts_but_shows_an_open_blocker() {
+        let mut posts: Vec<_> = (0..MAX_ROWS + 3)
+            .map(|id| json!({"id": id, "updated_at": "2026-01-01T00:00:00Z"}))
+            .collect();
+        posts[1]["escalation"] = json!({"resolved": false});
+        let (news, _) = untold(posts.clone().into(), None, UtcTimestamp::now());
+        assert_eq!(news[0], json!({"older_rows": 2}));
+        assert_eq!(news[1], posts[1]);
+        assert_eq!(news[2], posts[3]);
     }
 
     #[test]
@@ -676,20 +864,24 @@ mod tests {
         let kept = decisions(&json!({"decisions": [
             {"id": "a", "kind": "product", "question": "Which color?", "issue": 3},
             {"id": "b", "kind": "other", "question": "Which order?"},
+            {"id": "c", "kind": "pm_decision", "question": "Which name?"},
         ]}));
         assert_eq!(
             kept["open"],
             json!([{"id": "a", "kind": "product", "issue": 3},
-                {"id": "b", "kind": "other", "question": "Which order?"}])
+                {"id": "b", "kind": "other", "question": "Which order?"},
+                {"id": "c", "kind": "pm_decision"}])
         );
     }
 
+    /// A change behind the cut is a change, and a command is never cut.
     #[test]
-    fn no_text_and_no_list_floods_a_round() {
-        let cut = short(&json!("あ".repeat(TEXT_CHARS + 5)));
-        assert!(cut.as_str().unwrap().ends_with("… (cut)"));
-        let rows = bounded(json!({ "rows": vec![json!({"n": 1}); MAX_ROWS + 7] }));
-        assert_eq!(rows["rows"].as_array().unwrap().len(), MAX_ROWS + 1);
-        assert_eq!(rows["rows"][MAX_ROWS], json!({"more_rows": 7}));
+    fn a_long_text_is_cut_only_where_it_is_shown() {
+        let long = |end: &str| "あ".repeat(TEXT_CHARS) + end;
+        let row = |end: &str| json!({"id": 1, "summary": long(end), "symptom_measurement": {"command": long(end)}});
+        let news = difference(&json!([row("a")]), &json!([row("b")])).unwrap();
+        let shown = &short(&news)["changed"][0];
+        assert_eq!(shown["summary"], long("… (cut)"));
+        assert_eq!(shown["symptom_measurement"]["command"], long("b"));
     }
 }

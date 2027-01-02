@@ -134,7 +134,8 @@ pub const PM_REQUEST_TASK_WAKE_CLAUSE: &str =
     "Read `pm.request_tasks.read`; absent or unreadable is unresolved.";
 
 /// The same where the round already read them (pm-agent FR-230).
-pub const PM_ROUND_REQUESTS_CLAUSE: &str = "Its `requests` absent or unreadable is unresolved.";
+pub const PM_ROUND_REQUESTS_CLAUSE: &str =
+    "Its `requests` with `state` absent, or in `could_not_read`, is unresolved.";
 
 /// Issue #8526: only the PM's or a person's queueing starts an Issue, so one
 /// whose work failed waits until the PM decides. The Stop-gate continuation carries this; the PTY

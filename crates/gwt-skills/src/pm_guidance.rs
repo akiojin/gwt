@@ -2615,6 +2615,7 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
 - Run only short read-only gwtd operations directly. Set the execution
   tool's outer wall-clock deadline to 5 seconds or less; an operation's
   internal timeout does not replace the outer wall-clock deadline of 5 seconds.
+  `pm.round` is the one exception: it stands for nine reads and gets 30 seconds.
 - Treat batch mutations, repeated `pane.read`, and any operation that has already reached the deadline as long-running or
   hang-risk work. Delegate it to a
   background job or exactly one in-session sub-agent. A background job owns one
@@ -2684,9 +2685,14 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   `pr.list` for you, and names what needs a look. From the second call of a
   conversation on it names only what differs since the last round: `changed`
   rows, and `gone` ones by their number. `unchanged` lists the parts that
-  stayed the same, and `empty` the ones with nothing to do in them. A part in `could_not_read` is unknown, not empty: read its own
-  operation once. `full:true` gives everything again. Give this one call an
-  outer deadline of 60 seconds; it may ask GitHub for the pull requests.
+  stayed the same, and `empty` the ones with nothing to do in them.
+  `more_rows` counts rows that the next `pm.round` names, so call it again when
+  you are through with these. `older_rows` counts posts and errors from before
+  this conversation; read them with their own operation if you need them. A part
+  in `could_not_read` is unknown, not empty: read its own operation once, as a
+  background job when the time ran out. `full:true` gives everything again. Give
+  this one call an outer deadline of 30 seconds; it stops reading after 25 and
+  names what is missing.
 - The sections of this guidance name the single operations. In a round you have
   their answers already, so call one only for a detail that the round left out,
   and fresh before a change that needs its token or revision.
@@ -2758,7 +2764,8 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   or spawn an agent yourself. A missing profile that still blocks intended work
   is an obstacle to resolve, not a no-change success or proof of launch.
 - Explicit Board read receipts are separate from automatic reminder injection.
-  `pm.round` reads the whole Board for you and shows the new bodies whole. Away
+  `pm.round` reads the whole Board for you and shows the new bodies whole, in a
+  new conversation the newest 60 and every blocker that is still open. Away
   from a round, read them with this operation before a lifecycle decision:
 
       {"schema_version":1,"operation":"board.show","params":{"all":true}}

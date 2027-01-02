@@ -572,7 +572,8 @@ fn rules_in_full() -> String {
          {execution_clause} \
          Read `pm.round` once (`full:true` when you need everything again). It holds what differs \
          since your last round, names the parts that are `unchanged` or `empty`, and the ones it \
-         `could_not_read`: those are unknown, not empty. Triage new issues and re-evaluate order. \
+         `could_not_read`: those are unknown, not empty. Where it counts `more_rows`, read it again \
+         when you are through with these. Triage new issues and re-evaluate order. \
          For each row of `pull_requests` act on its `lifecycle` and `default_action`; a row with `default_action_executable` false \
          follows its `fallback` (triage → rerun a flake → fresh-launch a regression → escalate); \
          stale (no update for `stale_after_hours`), SUPERSEDED, owner-Issue-closed, and \
@@ -1308,7 +1309,7 @@ mod tests {
             "a round must reconcile saved requests: {reason}"
         );
         assert!(
-            reason.contains("absent or unreadable is unresolved"),
+            reason.contains("or in `could_not_read`, is unresolved"),
             "a missing task store must not be mistaken for completion: {reason}"
         );
         assert!(

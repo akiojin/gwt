@@ -1468,16 +1468,21 @@ pub(super) mod tests {
         let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         fixture(home.path());
         let repo = home.path().join("repo");
-        let mut env = crate::cli::TestEnv::new(repo.clone());
-        let mut round = |params: serde_json::Value| {
-            let command = crate::cli::json_envelope::parse_operation("pm.round", &params).unwrap();
-            let crate::cli::CliCommand::Pm(command) = command else {
-                unreachable!()
-            };
-            let mut output = String::new();
-            crate::cli::pm::run(&mut env, command, &mut output)
-                .map(|_| serde_json::from_str::<serde_json::Value>(&output).unwrap())
-                .map_err(|error| error.to_string())
+        let env = std::cell::RefCell::new(crate::cli::TestEnv::new(repo.clone()));
+        let round = |params: serde_json::Value| -> Result<serde_json::Value, String> {
+            let input = json!({"schema_version": 1, "operation": "pm.round", "params": params});
+            let mut answer = Vec::new();
+            crate::cli::json_envelope::dispatch_input(
+                &mut *env.borrow_mut(),
+                "gwtd",
+                &input.to_string(),
+                Some(&mut answer),
+            );
+            let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+            match answer["ok"] == true {
+                true => Ok(answer["data"].clone()),
+                false => Err(answer.to_string()),
+            }
         };
         let post = |body: &str| {
             let entry = gwt_core::coordination::BoardEntry::new(
@@ -1514,11 +1519,22 @@ pub(super) mod tests {
         }
 
         post("Done with it.");
+        // An answer that never went out told nothing: the next one says it.
+        let command = crate::cli::json_envelope::parse_operation("pm.round", &json!({})).unwrap();
+        let crate::cli::CliCommand::Pm(command) = command else {
+            unreachable!()
+        };
+        crate::cli::pm::run(&mut *env.borrow_mut(), command, &mut String::new()).unwrap();
         let third = round(json!({})).unwrap();
         assert_eq!(third["board"].as_array().unwrap().len(), 1, "{third}");
         assert_eq!(third["board"][0]["body"], "Done with it.");
         let full = round(json!({"full": true})).unwrap();
         assert_eq!(full["board"].as_array().unwrap().len(), 2, "{full}");
+        // A conversation that was shortened may hold none of it.
+        super::super::pm_told::forget(Some("pm-session"));
+        let again = round(json!({})).unwrap();
+        assert_eq!(again["since"], serde_json::Value::Null, "{again}");
+        assert_eq!(again["board"].as_array().unwrap().len(), 2, "{again}");
 
         // Another conversation was told nothing of it.
         let _other = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "an-agent");
