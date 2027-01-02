@@ -369,6 +369,19 @@ test("a reply that did not go comes back with what it answers, and is not quoted
   assert.equal(sendsOf(shown).at(-1).text, "> It is fine.\n\nReally sure?\r");
 });
 
+test("a reply the PM did not read stays one when it is sent again", async () => {
+  const shown = await talkOf([pmSays("m-1", 1, "It is fine.")], { sent: [{ id: "s-1", text: "> It is fine.\n\nSure?", at: T(2), state: "lost" }] });
+  const { chat, chatHost } = shown;
+  await click(chatHost.querySelector("[data-home-send-again]"));
+  chat.receive({ kind: "pane_send_result", request_id: sendsOf(shown).at(-1).request_id, ok: false, error: "No Project Manager is running for this project." });
+  answer(shown, { conversation: { ...conversation([pmSays("n-1", 3, "I am back.")]), conversation_id: "d" } });
+  await settle();
+  await replyTo(chatHost, "n-1");
+  await click(chatHost.querySelector("[data-home-edit]"));
+  assert.equal(handlers(chatHost.querySelector(".gwt-home__draft")).value, "Sure?");
+  assert.match(chatHost.querySelector("[data-home-replychip]").textContent, /I am back\./);
+});
+
 test("a line in front that the person typed comes back with the rest of it, and is no reply", async () => {
   const typed = "> error: disk full\n\nWhat does this mean?";
   for (const isReplying of [false, true]) {

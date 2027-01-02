@@ -640,7 +640,7 @@ export class ProjectScreen {
   }
 
   /// One that the PM's terminal lost, or that nobody knows to be there.
-  notRead({ text, sent, name, why }) {
+  notRead({ text, sent, name, why, quote }) {
     const words = { lost: "The PM ended before it read this.", unsure: "Not confirmed. If the PM does not answer, send it again.", refused: `Not sent. ${reasonOf(why)}`.trim() }[sent];
     if (!words) return [];
     const { outbox } = this.kept;
@@ -648,7 +648,7 @@ export class ProjectScreen {
       // The person can have done something else with it in the meantime.
       if (!this.view?.messages.some(message => message.name === name && message.sent === sent)) return;
       this.forgetMessage(name);
-      outbox.add(text, [], this.view.messages);
+      outbox.add(text, [], this.view.messages, undefined, { isReply: quote?.isNamed });
       this.redraw();
       this.toEnd();
     };

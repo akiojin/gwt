@@ -1132,6 +1132,17 @@ test("a reply that did not go is not quoted twice when the talk no longer has wh
   }
 });
 
+test("a reply the PM did not read stays one when it is sent again", async () => {
+  const { screen, asked, press, settle } = open({ view: talk(pmSays("p1", 1, "It is fine."), mine("> It is fine.\n\nSure?", "lost", "n1", { passed_on: false })) });
+  press("Send again", screen.log);
+  asked.at(-1).reject(Object.assign(new Error("The PM is away."), { refused: true }));
+  await settle();
+  screen.receive(talk(pmSays("p2", 3, "I am back.")));
+  replyTo(screen, "p2");
+  press("Edit", screen.log);
+  assert.deepEqual([screen.message.value, chip(screen)], ["Sure?", "I am back."]);
+});
+
 test("a line in front that the person typed comes back with the rest of it, and is no reply", async () => {
   const typed = "> error: disk full\n\nWhat does this mean?";
   for (const chosen of [null, "p1"]) {

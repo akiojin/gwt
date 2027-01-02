@@ -1187,7 +1187,7 @@ export function createHomeConversation({
       const { said, name, old } = topic.again;
       if (said === undefined) return outbox.resend(name);
       forget(topic.projectKey, old);
-      sendToPm({ key: topic.projectKey, title: topic.project }, said);
+      sendToPm({ key: topic.projectKey, title: topic.project }, said, [], topic.quote?.isNamed);
     },
     // The person is done with one that did not get there.
     dismiss(id) {
