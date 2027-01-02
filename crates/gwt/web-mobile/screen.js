@@ -54,15 +54,86 @@
     else waiting?.reject(new Error(problem));
   }
 
+  /// What the person wrote or chose in the pages and that did not go yet. It is
+  /// lost with this page, so the page around keeps it. A page empties or closes
+  /// a field once its words went, but also when it shows another task and keeps
+  /// them, and no event tells of either. So the fields are looked at, and only
+  /// what the person sent or took out before is over. Everything else counts
+  /// until this page goes.
+  const unsent = new Set();
+  const FIELDS = 'textarea, input[type="text"], input:not([type])';
+  const LOOK_MS = 1_000;
+  let looking = null;
+  let isTold = false;
+
+  function tell() {
+    if (Boolean(unsent.size) !== isTold) port.postMessage({ writes: (isTold = !isTold) });
+    if (isTold) looking ??= setInterval(look, LOOK_MS);
+    else looking = clearInterval(looking) ?? null;
+  }
+
+  /// Where these words or this file are on the page now. Words that come back
+  /// may stand in a field that was made anew.
+  function nodeOf({ node, words, file }) {
+    if (file) return [...document.querySelectorAll("form [data-file]")].find(row => row.dataset.file === file);
+    const has = field => field?.isConnected && field.value === words;
+    if (has(node)) return node;
+    const taken = new Set([...unsent].map(one => one.node));
+    return [...document.querySelectorAll(FIELDS)].find(field => has(field) && !taken.has(field));
+  }
+
+  const isBusy = node => node.readOnly || node.disabled || Boolean(node.querySelector("button:disabled"));
+
+  function look() {
+    for (const one of unsent) {
+      const node = nodeOf(one);
+      if (!node && one.goes) unsent.delete(one);
+      // What the computer did not take stands there again.
+      else Object.assign(one, { node: node ?? null, goes: one.goes && isBusy(node) });
+    }
+    tell();
+  }
+
+  /// The person sends or takes out what stands in here.
+  function goes(has) {
+    look();
+    for (const one of unsent) if (one.node && has(one.node)) one.goes = true;
+  }
+
+  function wrote({ target }) {
+    if (!target.matches?.(FIELDS)) return;
+    let one = [...unsent].find(({ node }) => node === target);
+    if (!target.value.trim()) unsent.delete(one);
+    else {
+      if (!one) unsent.add((one = { node: target }));
+      Object.assign(one, { words: target.value, goes: false });
+    }
+    tell();
+  }
+
+  function followFields() {
+    // Before the first letter for another task, whose field may be the same one.
+    addEventListener("beforeinput", look, true);
+    addEventListener("input", wrote, true);
+    addEventListener("submit", ({ target }) => goes(node => target.contains(node)), true);
+    // gwt sends by this key without the form.
+    addEventListener("keydown", ({ key, target }) => key === "Enter" && goes(node => node === target), true);
+    addEventListener("click", ({ target }) => goes(node => node.matches("[data-file]") && node.contains(target.closest?.("button"))), true);
+  }
+
   /// In place of gwt's own way over HTTP: see `attachment-upload.js`.
   const upload = ({ file, onProgress, signal }) => new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
+    const name = file.name || "file";
+    // A page may try the same one again.
+    if (![...unsent].some(one => one.file === name)) unsent.add({ file: name });
+    tell();
     sending.set(id, { file, onProgress, resolve, reject });
     signal?.addEventListener("abort", () => {
       port.postMessage({ takeBack: id });
       told({ id, problem: "upload aborted" });
     });
-    port.postMessage({ upload: file, name: file.name || "file", id });
+    port.postMessage({ upload: file, name, id });
   });
 
   class Connection extends EventTarget {
@@ -228,10 +299,7 @@
       go(address);
       return null;
     };
-    // What is written here is lost with this page, so the page around keeps it.
-    addEventListener("input", ({ target }) => {
-      if (target.matches?.('textarea, input[type="text"], input:not([type])') && target.value.trim()) port.postMessage({ writes: true });
-    }, true);
+    followFields();
     // Some browsers tell a page without `allow-forms` nothing of a form that is
     // sent. No form leaves this page, so its own code may as well hear of it.
     addEventListener("click", event => {

@@ -1,7 +1,7 @@
 /* The PM, Needs you and Tasks screens of the phone. */
 .project { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .pane { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.pane[hidden], .project [hidden] { display: none; }
+.pane[hidden], .project[hidden], .project [hidden] { display: none; }
 .pane:not(:has(.terminal-view)) { width: 100%; max-width: 640px; margin: 0 auto; }
 .pane > :is(.list, .tasks) { flex: 1; overflow-y: auto; }
 
@@ -156,7 +156,7 @@
 /* What the person writes into is a hollow, and a list to choose from too. */
 :root:root :is(textarea, input[type="text"]) { background: var(--color-field); }
 :root:root .session-head select {
-  appearance: none; padding: 0 16px 0 var(--space-1); border: 2px solid var(--color-border-strong);
+  appearance: none; padding: 0 14px 0 2px; border: 2px solid var(--color-border-strong);
   background: linear-gradient(currentColor 0 0) calc(100% - 4px) 45% / 10px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 6px) calc(45% + 2px) / 6px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 8px) calc(45% + 4px) / 2px 2px no-repeat, var(--color-field);
 }
 /* Too narrow for the names and the list on one line: the list has a line of its own. */

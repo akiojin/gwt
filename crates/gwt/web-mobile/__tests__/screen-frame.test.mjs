@@ -322,12 +322,16 @@ function gwtFiles() {
   return files;
 }
 
-test("what the person writes in the computer's pages is known until they go", async () => {
+test("what the person writes in the computer's pages is known until it went, or they are gone", async () => {
   const { screens, page, start, heard } = phone();
   await start();
   page({ connect: true });
   await until(() => heard.length);
   assert.equal(screens.writes, false);
+  page({ writes: true });
+  await until(() => screens.writes);
+  page({ writes: false });
+  await until(() => !screens.writes);
   page({ writes: true });
   await until(() => screens.writes);
   screens.drop();
@@ -353,7 +357,8 @@ test("gwt's own pages start in the frame", async () => {
   const parent = {};
   const at = new URL("https://phone.example/0123456789ab/screen.html");
   class HTMLScriptElement { get src() { return ""; } set src(_) {} }
-  const window = { document, history, parent, location: at, URL, Map, Object, Event, EventTarget, MessageEvent, setTimeout, crypto, HTMLScriptElement,
+  // The page looks at its fields for as long as it is there, which would keep the test from its end.
+  const window = { document, history, parent, location: at, setInterval: (...all) => setInterval(...all).unref(), URL, Map, Object, Event, EventTarget, MessageEvent, setTimeout, clearInterval, crypto, HTMLScriptElement,
     CloseEvent: Event, Blob: class { constructor([text]) { this.text = text; } }, addEventListener: (kind, act) => kind === "message" && (begin = act),
     DOMParser: class { parseFromString(text) { return parseHTML(text).document; } } };
   // Another page can show this one in a frame of its own, where it would have

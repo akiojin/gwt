@@ -1,5 +1,8 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { expect, type Page, test } from "@playwright/test";
 
 const ORIGIN = "https://phone.test";
@@ -87,6 +90,11 @@ async function serve(page: Page, script = "", atDesk = false) {
     const file = path.join(CRATE, SHARED[name] ?? `web-mobile/${name}`);
     // Where the style sheet lies on the computer. The build puts it beside it.
     if (name === "site/people.png") return route.fulfill({ contentType: "image/png", body: await readFile(path.join(CRATE, "web/site/people.png")) });
+    // The frame has no origin, so its script stands in the page.
+    if (name === "screen.html") {
+      const { screenPage } = await import(pathToFileURL(path.join(CRATE, "web-mobile/build.mjs")).href);
+      return route.fulfill({ contentType: "text/html", body: await screenPage() });
+    }
     const body = await readFile(file, "utf8").catch(() => null);
     if (body === null) return route.fulfill({ status: 404 });
     return route.fulfill({
@@ -1257,6 +1265,7 @@ test("every tab of the phone stands in the same frame", async ({ page }, info) =
       round: [...document.querySelectorAll("#page *:not(.terminal-view *)")].filter(node => seen(node) && parseFloat(getComputedStyle(node).borderTopLeftRadius) > 0).map(node => node.className || node.tagName),
       native: [...document.querySelectorAll("#page select")].filter(node => seen(node) && getComputedStyle(node).appearance !== "none").length,
       beam: getComputedStyle(document.querySelector(".session-head")!).backgroundImage,
+      above: getComputedStyle(document.querySelector(".tabs")!).borderTopWidth,
       head: ground(document.querySelector(".session-head")),
       rail: ground(document.querySelector(".tabs")),
       flag: { content: flag.content, contrast: contrast(flag.backgroundColor, ground(chosen)), height: parseFloat(flag.height) },
@@ -1280,6 +1289,7 @@ test("every tab of the phone stands in the same frame", async ({ page }, info) =
       expect.soft(seen.round, `${at}: no corner is round`).toEqual([]);
       expect.soft(seen.native, `${at}: no list has the look of the browser`).toBe(0);
       expect.soft(seen.beam, `${at}: a beam below the name of the computer`).toContain("linear-gradient");
+      expect.soft(seen.above, `${at}: a beam above the tabs`).toBe("4px");
       expect.soft(seen.head, `${at}: the head and the tabs are of one frame`).toBe(seen.rail);
       // The flag says where the person is, and is not lost in the beam.
       expect.soft(seen.flag.content, `${at}: the flag`).toBe('""');
@@ -1303,7 +1313,7 @@ test("the names and the list of terminals are whole beside each other", async ({
   await expect(page.locator(".xterm-rows")).toContainText("ready for you");
   await page.evaluate(view => {
     const { receive } = (window as any).phone;
-    receive({ kind: "workspace_state", workspace: { tabs: [{ title: "example", workspace: { windows: [
+    receive({ kind: "workspace_state", workspace: { tabs: [{ title: "frontend-integration", workspace: { windows: [
       { id: "w1", title: "work/issue-412", preset: "agent", status: "running", z_index: 1 },
       { id: "w2", title: "work/issue-415", preset: "agent", status: "running", z_index: 2 },
     ] } }] } });
@@ -1411,6 +1421,215 @@ async function publish(page: Page, first: string) {
   return (next: string) => { now = next; };
 }
 
+/// Pages of a computer that send as gwt's do: a field is read-only meanwhile,
+/// and is empty or gone afterwards. What is written for one task is kept there
+/// while another one is shown.
+const PC_PAGES = {
+  "/": "<!doctype html><html><head></head><body></body></html>",
+  "/frontend-bootstrap.js": `
+    const make = (name, properties = {}, ...children) => {
+      const node = Object.assign(document.createElement(name), properties);
+      node.append(...children);
+      return node;
+    };
+    const button = (text, onclick) => make("button", { type: "button", onclick }, text);
+    let refuses = false;
+    const form = (label, sent) => {
+      const field = make("textarea", { ariaLabel: label });
+      const files = make("ul");
+      const node = make("form", {}, files, field, make("button", { type: "submit" }, "Send"));
+      node.onsubmit = event => {
+        event.preventDefault();
+        const busy = is => {
+          field.readOnly = is;
+          for (const button of files.querySelectorAll("button")) button.disabled = is;
+        };
+        busy(true);
+        setTimeout(() => {
+          busy(false);
+          if (!refuses) sent(node, field, files);
+        }, 1500);
+      };
+      return { node, field, files };
+    };
+    const reply = form("Your reply", (_, field, files) => {
+      field.value = "";
+      files.replaceChildren();
+    });
+    const drafts = { A: "", B: "" };
+    let task = "A";
+    const turn = next => () => {
+      drafts[task] = reply.field.value;
+      task = next;
+      reply.field.value = drafts[task];
+    };
+    const attach = () => {
+      window.__gwtAttachmentUploader({ file: new File(["x"], "shot.png") }).catch(() => {});
+      const row = make("li", {}, "shot.png");
+      row.dataset.file = "shot.png";
+      row.append(button("Remove shot.png", () => row.remove()));
+      reply.files.append(row);
+    };
+    document.body.append(
+      button("Task A", turn("A")), button("Task B", turn("B")), button("Attach", attach),
+      button("It does not", () => document.body.append(form("What does not work?", node => node.remove()).node)),
+      button("Refuse", () => (refuses = true)), button("Take", () => (refuses = false)),
+      reply.node,
+    );
+    const connection = new WebSocket("wss://gwt.test/?repo_hash=1");
+  `,
+};
+
+// mobile-remote-access FR-038
+test("a page of the computer tells for how long something in it did not go", async ({ page }) => {
+  await serve(page, '<script type="module" src="frame-test.js"></script>');
+  await page.route(`${ORIGIN}/frame-test.js`, route => route.fulfill({ contentType: "text/javascript", body: `
+    const frame = document.createElement("iframe");
+    frame.setAttribute("sandbox", "allow-scripts");
+    const { port1, port2 } = new MessageChannel();
+    window.writes = false;
+    port1.onmessage = ({ data }) => "writes" in data && (window.writes = data.writes);
+    frame.onload = () => frame.contentWindow.postMessage({ files: ${JSON.stringify(PC_PAGES)}, place: "/p/0123456789abcdef", dark: false, screens: [] }, "*", [port2]);
+    frame.src = "screen.html";
+    document.getElementById("page").append(frame);
+  ` }));
+  await page.goto(`${ORIGIN}/`);
+  const pages = page.frameLocator("iframe");
+  const press = (name: string) => pages.getByRole("button", { name, exact: true }).click();
+  const send = (label: string) => pages.locator("form", { has: page.getByRole("textbox", { name: label }) }).getByRole("button", { name: "Send" }).click();
+  const reply = pages.getByRole("textbox", { name: "Your reply" });
+  const tells = (writes: boolean, why: string) => expect.poll(() => page.evaluate(() => (window as any).writes), { message: why, timeout: 6_000 }).toBe(writes);
+  /// Longer than the page needs to look at its fields again.
+  const stays = async (why: string) => {
+    await page.waitForTimeout(2_500);
+    expect(await page.evaluate(() => (window as any).writes), why).toBe(true);
+  };
+
+  await reply.fill("Keep the old name");
+  await tells(true, "a reply is written");
+  await reply.fill("");
+  await tells(false, "the person took the words back");
+
+  await reply.fill("Keep the old name");
+  await press("Refuse");
+  await send("Your reply");
+  await stays("the computer did not take it");
+  await press("Take");
+  await send("Your reply");
+  await tells(false, "it went, and the field is empty");
+
+  await press("It does not");
+  const note = pages.getByRole("textbox", { name: "What does not work?" });
+  await note.fill("The list is empty");
+  await tells(true, "a note is written");
+  await send("What does not work?");
+  await expect(note).toHaveCount(0);
+  await tells(false, "it went, and its form is closed");
+
+  // The words for one task wait out of sight while the other one is answered.
+  await reply.fill("For A");
+  await press("Task B");
+  await expect(reply).toHaveValue("");
+  await stays("the words for A are kept");
+  await reply.fill("For B");
+  await send("Your reply");
+  await expect(reply).toHaveValue("");
+  await stays("only the words for B went");
+  await press("Task A");
+  await expect(reply).toHaveValue("For A");
+  await page.waitForTimeout(1_500);
+  await send("Your reply");
+  await tells(false, "those for A went too");
+
+  await press("Attach");
+  await tells(true, "a file is chosen");
+  await press("Remove shot.png");
+  await tells(false, "it was taken out");
+  await press("Attach");
+  await tells(true, "a file is chosen again");
+  await send("Your reply");
+  await tells(false, "the file went");
+});
+
+// mobile-remote-access FR-038, AC-090
+test("a reply in the computer's pages outlives the screens of a lost connection", async ({ page }, info) => {
+  await serveKnown(page);
+  const [old, next] = ["0123456789ab", "ba9876543210"];
+  const publishes = await publish(page, old);
+  await page.setViewportSize({ width: 390, height: 780 });
+  const version = () => page.evaluate(() => document.querySelector("script[src]")!.getAttribute("src")!.split("/")[0]);
+  const receive = (...frames: object[]) => page.evaluate(frames => frames.forEach(frame => (window as any).phone.receive(frame)), frames);
+  const packed = gzipSync(JSON.stringify(PC_PAGES));
+  const start = async () => {
+    await page.waitForFunction(() => (window as any).phone?.receive);
+    await receive({ kind: "computer", name: "example", os: "macos", pm_files: true, pm_once: true, screens: [{ id: "issues" }] },
+      { kind: "mobile_project", ...VIEW, pm: { state: "ready" } });
+  };
+  const tabs = page.getByRole("navigation", { name: "Screens" });
+  const turn = (state: string) => page.evaluate(state => {
+    const { phone } = window as any;
+    delete phone.receive;
+    phone.turn(state);
+  }, state);
+  const answers = (how: string | null) => page.evaluate(how => { (window as any).phone.connect = how; }, how);
+  await page.goto(`${ORIGIN}/`);
+  await start();
+  await tabs.getByRole("button", { name: "Tasks" }).click();
+  await page.waitForFunction(() => (window as any).phone.sent.some(({ type }: { type: string }) => type === "screen_files"));
+  await receive({ type: "screen_files", hash: createHash("sha256").update(packed).digest("hex") },
+    { type: "screen_chunk", id: "files", index: 0, count: 1, gzip: true, data_base64: packed.toString("base64") });
+  const reply = page.frameLocator("iframe").getByRole("textbox", { name: "Your reply" });
+  await reply.fill("Keep the old name");
+
+  // The computer does not answer for a while, and says so on a whole screen.
+  await answers("computer");
+  await turn("failed");
+  const again = page.getByRole("button", { name: "Try again" });
+  await expect(page.getByRole("heading", { name: "did not answer" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+  await expect(reply, "nothing of the computer is seen meanwhile").toBeHidden();
+  const shot = info.outputPath("phone-lost-with-a-reply.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-lost-with-a-reply", { path: shot, contentType: "image/png" });
+  await answers(null);
+  await again.click();
+  await start();
+  await expect(reply, "the reply is there again").toHaveValue("Keep the old name");
+
+  // So it does when the person looks at their computers meanwhile.
+  await page.getByRole("button", { name: "Your computers" }).click();
+  await expect(reply).toBeHidden();
+  await page.getByRole("button", { name: /^Your computer / }).click();
+  await start();
+  await expect(reply).toHaveValue("Keep the old name");
+
+  // A newer page waits for it, and no longer than that.
+  publishes(next);
+  const look = async () => {
+    const see = (state: string) => page.evaluate(state => {
+      Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, state);
+    await see("hidden");
+    await turn("failed");
+    const asked = page.waitForResponse(response => new URL(response.url()).pathname === "/");
+    await see("visible");
+    await asked;
+  };
+  await look();
+  await start();
+  expect(await version(), "the page stays while there is a reply").toBe(old);
+  await expect(reply).toHaveValue("Keep the old name");
+  await page.frameLocator("iframe").getByRole("button", { name: "Send" }).click();
+  await expect(reply).toHaveValue("");
+  // The pages look at their fields again and again.
+  await page.waitForTimeout(1_500);
+  const renewed = page.waitForEvent("load");
+  await look();
+  await renewed;
+  expect(await version()).toBe(next);
+});
+
 // mobile-remote-access FR-038, AC-090
 test("a newer page waits until what the person wrote is sent", async ({ page }) => {
   await serveKnown(page);
@@ -1475,7 +1694,16 @@ test("a newer page waits until what the person wrote is sent", async ({ page }) 
   await expect(answer).toHaveValue("Call it Options");
   const asked = page.locator("article", { hasText: "Which name should the settings page have?" });
   await expect(asked.getByRole("textbox", { name: "Your answer" }), "it stays with its question").toHaveValue("Call it Options");
+
+  // The question they are about to answer, before the first word.
   await answer.fill("");
+  await comeBack();
+  await start();
+  expect(await version(), "the page stays while an answer is open").toBe(old);
+  await expect(asked.getByRole("textbox", { name: "Your answer" })).toHaveValue("");
+  await page.waitForTimeout(800);
+  await asked.getByRole("button", { name: "Cancel" }).click();
+  await expect(asked.getByRole("button", { name: "Answer in your own words" })).toBeVisible();
 
   // A line for a terminal.
   await tab("Terminal");
@@ -1486,6 +1714,12 @@ test("a newer page waits until what the person wrote is sent", async ({ page }) 
   await start();
   expect(await version(), "the page stays while a line is written").toBe(old);
   await expect(line).toHaveValue("cargo te");
+  // The terminal takes empty lines too.
+  await line.fill("\n\n");
+  await comeBack();
+  await start();
+  expect(await version(), "the page stays while there are empty lines").toBe(old);
+  await expect(line).toHaveValue("\n\n");
   await line.fill("");
 
   // Nothing waits any more, so the newer page takes its place.

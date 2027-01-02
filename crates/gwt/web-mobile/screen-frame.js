@@ -129,7 +129,7 @@ export class ScreenFrame {
     this.shown = false;
     this.wanted = false;
     this.opened = false;
-    // The person wrote in the pages that are open.
+    // Something that the person wrote or chose in the pages did not go yet.
     this.writes = false;
     this.starts = [];
     this.arriving = { files: new Parts(), events: new Parts() };
@@ -320,10 +320,8 @@ export class ScreenFrame {
   }
 
   receiveFrom({ upload, name, id, takeBack, started, shows, connect, disconnect, ask, go, link, terminal, questions, later, failed, writes }) {
-    // The pages do not tell when it is sent, so it counts as long as they stay.
-    if (writes || upload) this.writes = true;
-    if (writes) return;
-    if (started) {
+    if (typeof writes === "boolean") this.writes = writes;
+    else if (started) {
       this.running = true;
       if (this.chosen) this.choose(this.chosen);
       this.started();

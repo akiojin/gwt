@@ -46,6 +46,9 @@ let session = null;
 let shown = null;
 // What the person typed and has not sent, for as long as the page is open.
 const kept = new Map();
+// The computers whose own pages hold something of that, by their places. A frame
+// that leaves the page starts anew, so their screens stay in it, out of sight.
+const staying = new Map();
 // Every computer this phone was allowed on, once the storage told them. Each
 // has its own key: nothing of one is ever used for another.
 let computers = null;
@@ -128,7 +131,7 @@ function put(main, actions) {
   });
   settle();
   clear();
-  root.replaceChildren(
+  fill(
     element("header", { className: "brand" }, "gwt"),
     main,
     element("footer", { className: "actions" }, ...buttons),
@@ -259,8 +262,20 @@ function clear() {
   shown = null;
 }
 
+/// What the page shows now, before the screens that only stay in it.
+function fill(...nodes) {
+  for (const [place, { words }] of staying) if (!words.writesInFrame()) staying.delete(place);
+  const stay = new Set([...staying.values()].map(({ project }) => project.node));
+  for (const node of [...root.children]) {
+    if (!nodes.includes(node) && !stay.has(node)) node.remove();
+    node.hidden = !nodes.includes(node);
+  }
+  root.prepend(...nodes.filter(node => !root.contains(node)));
+}
+
 /// The terminals of this computer are not on the screen any more.
 function leave(link) {
+  if (link.words.writesInFrame?.()) staying.set(link.place, link);
   link.view?.dispose();
   link.view?.choose.remove();
   link.view = null;
@@ -630,6 +645,8 @@ function askToRemove(computer) {
           return signal.aborted ? undefined : explain(new LinkFailure("page"));
         }
         together.drop(placeOf(computer));
+        staying.get(placeOf(computer))?.project.node.remove();
+        staying.delete(placeOf(computer));
         forgetFiles(placeOf(computer));
         forgetPictures(placeOf(computer));
         computers = computers.filter(other => !samePlace(other, computer));
@@ -685,7 +702,7 @@ async function openCamera() {
   const video = element("video", { playsInline: true, muted: true });
   const cancel = element("button", { type: "button", className: "quiet" }, "Cancel");
   cancel.onclick = askToScan;
-  root.replaceChildren(
+  fill(
     element("main", { className: "camera" }, video, element("p", {}, "Point the camera at the code")),
     element("footer", { className: "actions" }, cancel),
   );
@@ -1016,7 +1033,7 @@ function present(link, connection, TerminalScreen) {
     clear();
     project.panes.questions.append(project.questions);
     project.briefly(false);
-    root.replaceChildren(project.node);
+    fill(project.node);
     link.view = new TerminalScreen(project.terminal, connection, element, words, atDesk);
     link.view.away = link.away;
     link.view.refused = isLost => {
@@ -1046,6 +1063,11 @@ function present(link, connection, TerminalScreen) {
 /// from, or nowhere.
 function linkTo(computer) {
   const place = placeOf(computer);
+  if (staying.has(place)) {
+    // One that the list may still hold is over: this is a new connection.
+    together.drop(place);
+    return Object.assign(staying.get(place), { computer, ready: null });
+  }
   const words = wordsFor(kept, place);
   const link = { computer, place, words, connection: null, asks: null, uploads: (words.uploads ??= new Uploads()), view: null, away: false, since: 0 };
   link.notice = element("p", { className: "notice", role: "status", hidden: true },
