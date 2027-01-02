@@ -717,7 +717,7 @@ fn handle_at(
          `escalation_due` rows are digest escalations — never auto-close them. \
          Triage every CI-RED, CONFLICTED, READY_TO_PROMOTE, or `escalation_due` open PR; \
          advance one or escalate with the reason. A READY_TO_PROMOTE \
-         row is advanced by running `pr.ready` on it, with no user confirmation. \
+         row that names `pr.ready` is advanced by running it, with no user confirmation. \
          {first_order_clause}{assignment_clause} {request_task_clause} Run `concern.list`, execute the stored measurement for every `open` and `fix_landed` \
          Concern, and submit its structured result and owner progress with `concern.measure`. \
          Build a stalled-item inventory covering `needs_human`, decision waits, ownerless PRs, \

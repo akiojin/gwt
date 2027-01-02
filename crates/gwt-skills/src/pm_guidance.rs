@@ -3008,8 +3008,8 @@ quota:
 ## Promoting an all-green Draft
 
 A Draft PR that meets every machine-checkable promotion condition comes
-back classified `READY_TO_PROMOTE`. When you see one, run `pr.ready` on
-it yourself, without asking the user. Do not wait for the owning agent
+back classified `READY_TO_PROMOTE`. When such a row names `pr.ready` in
+`default_action_operation`, run it yourself, without asking the user. Do not wait for the owning agent
 to come back: the agent that opened the PR is gone, and the branch sits
 at the front of the queue while every other PR it blocks goes `BEHIND`.
 
@@ -3023,6 +3023,15 @@ do not recheck them:
   head,
 - nobody turned it back into a Draft since it was last Ready,
 - the body records `Agent Visual Check: pass` or `n/a (no UI surface)`.
+
+A `READY_TO_PROMOTE` row without `pr.ready` has a `producer_*` `blocker`:
+gwt could not prove the owning Session, its pushed head or its verification,
+so `pr.ready` would refuse. `producer_unmanaged_head`, `producer_unknown` and
+`producer_evidence_missing` mean not established; `producer_mismatch`,
+`producer_head_mismatch` and `producer_evidence_refused` mean established and
+not allowed. Equal commits prove no owner. Do not run `pr.ready` on it; hand
+`fallback` to the owning Session, report it once, and wait until the row names
+`pr.ready`.
 
 Draft PRs are prohibited; do not create one or demote a Ready PR.
 Turning a PR back into a Draft is how a merge is held. Leave such a PR a
@@ -3117,7 +3126,7 @@ measure; never leave a column out and never guess one.
 - `default_action_operation` names the operation that performs
   `default_action` when it needs one: `pr.update_branch` for `BEHIND`,
   only when the base policy requires synchronization, `pr.ready` for
-  `READY_TO_PROMOTE`, and `pr.auto_merge.enable` for a `MERGE-CANDIDATE`
+  `READY_TO_PROMOTE` with a proven producer, and `pr.auto_merge.enable` for a `MERGE-CANDIDATE`
   whose independent review passed. A row with no
   `default_action_operation` is advice you act on, not a call you make.
   Never invent an operation for a row that names none.
@@ -5912,7 +5921,10 @@ mod tests {
         let body = body();
         for phrase in [
             "`READY_TO_PROMOTE`",
-            "run `pr.ready` on it yourself, without asking the user",
+            "names `pr.ready` in `default_action_operation`, run it yourself, without asking the user",
+            "A `READY_TO_PROMOTE` row without `pr.ready` has a `producer_*` `blocker`",
+            "Equal commits prove no owner",
+            "wait until the row names `pr.ready`",
             "Do not wait for the owning agent to come back",
             "deferred (autonomous execution)` is not a refusal",
             "Draft PRs are prohibited",
