@@ -200,7 +200,8 @@ class SyncRelationTests(unittest.TestCase):
         selected, counts = scope(runs, pr)
         self.assertEqual([item["id"] for item in selected], [1, 2])
         self.assertEqual(counts, {"explicit_pr_association": 1,
-                                  "inferred_head_repo_branch_lifetime": 1, "excluded": 4})
+                                  "inferred_head_repo_branch_lifetime": 1,
+                                  "unproven": 0, "excluded": 4})
 
     def test_the_gate_compares_active_runs_and_leaves_the_audit_to_its_command(self):
         # pr-ci-throughput AC-039: 31 cancelled runs of an earlier PR held the
@@ -259,13 +260,62 @@ class SyncRelationTests(unittest.TestCase):
                 report, output = self.gate(event, history(run), 2)
                 self.assertEqual(output, keep)
                 self.assertEqual(report["active_run_comparisons"], [])
+        # Another PR's row is not read, so its bad date is not a failure.
+        with self.subTest("another PR, null date"):
+            report, output = self.gate(event, history(
+                dict(active, pull_requests=[{"number": 8}], created_at=None)), 2)
+            self.assertEqual(output, keep)
+            self.assertEqual(report["active_run_comparisons"], [])
+            self.assertNotIn("run_history", report)
+        # Evidence that fits this PR and another one equally proves neither.
+        for name, run in {
+            "same second as this PR": dict(active, created_at="2026-10-05T17:00:00Z"),
+            "same second, no association": dict(
+                active, created_at="2026-10-05T17:00:00Z", pull_requests=[]),
+            "this PR and another PR": dict(
+                active, pull_requests=[{"number": 8}, {"number": 7}]),
+        }.items():
+            with self.subTest(name):
+                report, output = self.gate(event, history(run), 2)
+                self.assertEqual(output, keep)
+                self.assertEqual(report["active_run_comparisons"], [])
+                self.assertEqual(report["unproven_active_runs"], [1])
         undated = {key: value for key, value in active.items() if key != "created_at"}
         for name, text in {"missing": None, "truncated": '[{"workflow_runs": [',
-                           "undated run": history(undated)}.items():
+                           "undated run": history(undated),
+                           "null date": history(dict(active, created_at=None)),
+                           "date without a zone": history(
+                               dict(active, created_at="2026-10-05T17:01:00")),
+                           "association without a number": history(
+                               dict(active, pull_requests=[{}])),
+                           "null run": history(None),
+                           "null page": "[null]"}.items():
             with self.subTest(name):
                 report, output = self.gate(event, text, 2)
                 self.assertEqual(output, keep)
                 self.assertEqual(report["run_history"]["status"], "unavailable")
+
+    def test_a_run_that_may_be_this_prs_is_not_replaced_as_a_duplicate(self):
+        # pr-ci-throughput AC-039: a Work-only push replaces a run of the same
+        # source. An active run nobody can place may test another tree, and the
+        # replacement would stop it too.
+        (self.repo / ".gwt").mkdir()
+        self.commit(".gwt/event.json", "work event\n")
+        head = self.git("rev-parse", "HEAD")
+        event = {"action": "synchronize", "before": self.before, "pull_request": {
+            "number": 7, "created_at": "2026-10-05T17:00:00Z", "closed_at": None,
+            "head": {"ref": "feature", "sha": head, "repo": {"id": 10}},
+            "base": {"sha": self.original}}}
+        proven = {"id": 2, "head_branch": "feature", "head_repository": {"id": 10},
+                  "head_sha": self.before, "status": "in_progress", "conclusion": None,
+                  "pull_requests": [{"number": 7}], "created_at": "2026-10-05T17:01:00Z"}
+        current = dict(proven, id=3, head_sha=head, created_at="2026-10-05T17:03:00Z")
+        unplaced = dict(proven, id=1, head_sha=self.original, created_at="2026-10-05T17:00:00Z")
+        for status, cancel in [("in_progress", "false"), ("completed", "true")]:
+            with self.subTest(status):
+                _, output = self.gate(event, json.dumps([{"workflow_runs": [
+                    dict(unplaced, status=status), proven, current]}]), 3)
+                self.assertEqual(output, f"base_only=true\ncancel_running={cancel}\n")
 
     def test_same_second_run_order_does_not_cancel_for_a_newer_base_sync(self):
         self.synchronize()
