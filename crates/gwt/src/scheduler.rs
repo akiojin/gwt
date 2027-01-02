@@ -22020,6 +22020,12 @@ impl SchedulerState {
         if let Some(reason) = self.launch_source_exclusion(issue_number) {
             return Some(reason);
         }
+        self.review_stop_reason(issue_number)
+    }
+
+    /// The stop of a person or the PM that a review must respect. Unlike the
+    /// origin of the Issue, an operation outside the scan can read it too.
+    fn review_stop_reason(&self, issue_number: u64) -> Option<String> {
         if let Some(reason) = self.stop_only_reason(issue_number) {
             return Some(format!(
                 "Issue #{issue_number} was stopped (issue.monitor.stop: {reason}); no review is dispatched"
@@ -22327,7 +22333,7 @@ impl SchedulerState {
             || self.review_windows.contains_key(&issue_number)
             || self.failed_issues.contains_key(&issue_number)
             || self.issue_is_closed(issue_number)
-            || self.review_dispatch_exclusion_reason(issue_number).is_some()
+            || self.review_stop_reason(issue_number).is_some()
         {
             return None;
         }
@@ -34291,7 +34297,7 @@ mod tests {
             recommended_worker_limit: 2,
             ..AgentCapacity::default()
         });
-        assert_eq!(monitor.take_pending_review_dispatches(), vec![dispatch]);
+        assert_eq!(requests_of(monitor.take_pending_review_dispatches()), vec![dispatch]);
         assert!(monitor.has_capacity_for_monitor_spawn(41, true));
         assert!(monitor.take_pending_review_dispatches().is_empty());
     }
@@ -34306,12 +34312,12 @@ mod tests {
         monitor.dispatch_review(first.clone(), IDLE_NOW).unwrap();
         monitor.dispatch_review(second.clone(), IDLE_NOW).unwrap();
         monitor.set_max_active_agents(3);
-        assert_eq!(monitor.take_pending_review_dispatches(), vec![first]);
+        assert_eq!(requests_of(monitor.take_pending_review_dispatches()), vec![first]);
         assert!(monitor.has_capacity_for_monitor_spawn(41, true));
         assert!(!monitor.has_capacity_for_monitor_spawn(42, true));
         assert!(monitor.take_pending_review_dispatches().is_empty());
         monitor.close_review_window(41, SchedulerIdleKind::ReviewVerdictPublished);
-        assert_eq!(monitor.take_pending_review_dispatches(), vec![second]);
+        assert_eq!(requests_of(monitor.take_pending_review_dispatches()), vec![second]);
         assert!(monitor.has_capacity_for_monitor_spawn(42, true));
     }
 
@@ -68851,6 +68857,17 @@ mod tests {
     // accounting, separate review-window ledger).
     // ---------------------------------------------------------------------
 
+    /// The requests without the time they were handed out at.
+    fn requests_of(issued: Vec<AutonomousReviewDispatch>) -> Vec<AutonomousReviewDispatch> {
+        issued
+            .into_iter()
+            .map(|dispatch| AutonomousReviewDispatch {
+                issued_at: None,
+                ..dispatch
+            })
+            .collect()
+    }
+
     fn review_dispatch_for(issue_number: u64, pr_number: u64) -> AutonomousReviewDispatch {
         AutonomousReviewDispatch {
             issued_at: None,
@@ -69056,7 +69073,7 @@ mod tests {
 
         monitor.clear_update_drain();
         assert!(monitor.has_capacity_for_monitor_spawn(41, true));
-        assert_eq!(monitor.take_pending_review_dispatches(), vec![dispatch]);
+        assert_eq!(requests_of(monitor.take_pending_review_dispatches()), vec![dispatch]);
         assert_eq!(monitor.autonomous_record(41), Some(&record));
     }
 
@@ -69067,7 +69084,7 @@ mod tests {
         let dispatch = review_dispatch_for(41, 410);
         monitor.dispatch_review(dispatch.clone(), IDLE_NOW).unwrap();
         assert_eq!(
-            monitor.take_pending_review_dispatches(),
+            requests_of(monitor.take_pending_review_dispatches()),
             vec![dispatch.clone()]
         );
         let record = monitor.autonomous_record(41).unwrap().clone();
@@ -69081,7 +69098,7 @@ mod tests {
         assert_eq!(monitor.review_windows(), windows);
         assert_eq!(monitor.prefs().launch_bindings, bindings);
         assert_eq!(
-            monitor.take_pending_review_dispatches(),
+            requests_of(monitor.take_pending_review_dispatches()),
             vec![dispatch.clone()]
         );
 
@@ -69127,7 +69144,7 @@ mod tests {
 
         monitor.clear_update_drain();
         assert_eq!(
-            monitor.take_pending_review_dispatches_at("2026-09-07T04:10:00Z"),
+            requests_of(monitor.take_pending_review_dispatches_at("2026-09-07T04:10:00Z")),
             vec![dispatch]
         );
         monitor.record_window_snapshot(idle_snapshot(
@@ -69159,7 +69176,7 @@ mod tests {
 
         monitor.clear_update_drain();
         assert_eq!(
-            monitor.take_pending_review_dispatches_at("2026-09-07T04:10:00Z"),
+            requests_of(monitor.take_pending_review_dispatches_at("2026-09-07T04:10:00Z")),
             vec![dispatch]
         );
         assert_eq!(monitor.autonomous_record(41), Some(&record));
@@ -69242,7 +69259,7 @@ mod tests {
             .expect("the first one has not opened its window yet");
         assert!(monitor.has_capacity_for_monitor_spawn(41, true));
         assert!(!monitor.has_capacity_for_monitor_spawn(42, true));
-        assert_eq!(monitor.take_pending_review_dispatches(), vec![first]);
+        assert_eq!(requests_of(monitor.take_pending_review_dispatches()), vec![first]);
         assert!(monitor.take_pending_review_dispatches().is_empty());
         assert!(monitor.has_capacity_for_monitor_spawn(41, true));
         assert!(!monitor.has_capacity_for_monitor_spawn(42, true));
@@ -70113,7 +70130,7 @@ mod tests {
         assert_eq!(started, [42]);
         // There is room again: the wait ends by itself, and leaves no reason.
         assert_eq!(
-            monitor.take_pending_review_dispatches_at(&at(241)),
+            requests_of(monitor.take_pending_review_dispatches_at(&at(241))),
             [dispatch]
         );
         assert_eq!(review_hold_of(&monitor, 41), None);
@@ -70158,7 +70175,7 @@ mod tests {
                 assert_eq!(started, [], "{reason}, refused before: {refused}");
                 assert!(hold.is_some_and(|hold| hold.contains(reason)));
                 let (started, hold) = turn(true);
-                assert_eq!(started, [dispatch], "{reason}, refused before: {refused}");
+                assert_eq!(requests_of(started), [dispatch], "{reason}, refused before: {refused}");
                 assert_eq!(hold, None);
                 assert_eq!(review_attempts_of(&monitor, 41), None);
             }
