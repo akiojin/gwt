@@ -392,7 +392,9 @@ const refusedFor = async (host, id) => {
   await edit(host);
   assert.deepEqual([...box(), statusOf(host)], [...before, TAKEN]);
   await click(host.querySelector(".gwt-home__replychip-clear"));
-  assert.notEqual(statusOf(host), TAKEN);
+  await replyTo(host, id);
+  assert.notEqual(statusOf(host), TAKEN, "it was about that time");
+  await click(host.querySelector(".gwt-home__replychip-clear"));
 };
 const typeIn = async (host, value) => {
   handlers(host.querySelector(".gwt-home__draft")).onChange({ target: { value } });

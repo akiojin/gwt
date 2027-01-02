@@ -8446,7 +8446,7 @@ function HomeConversation({ store, actions, drafts, side = null }) {
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
   const [draft, setDraft] = (0, import_react.useState)(restored?.draft ?? "");
   const [chosenProject, setChosenProject] = (0, import_react.useState)("");
-  const [refused, setRefused] = (0, import_react.useState)(null);
+  const [refused, setRefused] = (0, import_react.useState)("");
   const [highlight, setHighlight] = (0, import_react.useState)(null);
   const logRef = (0, import_react.useRef)(null);
   const draftRef = (0, import_react.useRef)(null);
@@ -8551,12 +8551,11 @@ function HomeConversation({ store, actions, drafts, side = null }) {
     actions.reply(id);
     (0, import_focus.focusElement)(draftRef.current);
   };
-  const boxNow = JSON.stringify([draft, composer.replyTo?.id]);
+  (0, import_react.useLayoutEffect)(() => setRefused(""), [draft, composer.replyTo?.id]);
   const edit = (id) => {
     const back = actions.takeBack(id, draft, target?.key);
     if (!back) return;
-    setRefused(back.notice ? { notice: back.notice, box: boxNow } : null);
-    if (back.notice) return;
+    if (back.notice) return setRefused(back.notice);
     if (!draft.trim()) setChosenProject(back.projectKey);
     setDraft((typed) => [typed, back.text].filter(Boolean).join("\n\n"));
     (0, import_focus.focusElement)(draftRef.current);
@@ -8748,7 +8747,7 @@ function HomeConversation({ store, actions, drafts, side = null }) {
           )
         ] })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__composer-status", "aria-live": "polite", children: (composer.offline && written ? COPY.offline : "") || (refused?.box === boxNow ? refused.notice : "") || composer.filesError || composer.status || composer.error || (files.some((file) => file.state === "adding") ? COPY.adding : "") || (needsProject ? COPY.needProject : pmHint) })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__composer-status", "aria-live": "polite", children: (composer.offline && written ? COPY.offline : "") || refused || composer.filesError || composer.status || composer.error || (files.some((file) => file.state === "adding") ? COPY.adding : "") || (needsProject ? COPY.needProject : pmHint) })
     ] })
   ] });
 }

@@ -528,6 +528,21 @@ test("a reply that did not go does not come back below words for another project
   assert.equal(draft().value, "Hello Beta\n\n> Alpha is fine.\n\nSure?");
 });
 
+test("a reply that did not go is not changed into one for another project when its own is closed", async () => {
+  const { app, home, load, sends, socket } = fixture();
+  load([alpha, beta], [project(alpha, []), project(beta, [])]);
+  for (const [index, text] of ["> Alpha is fine.\n\nSure?", "Plain"].entries()) {
+    app.home.actions.submit(text, alpha.project_key);
+    socket.deliver({ kind: "pane_send_result", request_id: sends()[index].request_id, ok: false, error: "No Project Manager is running for this project." });
+    await settle();
+  }
+  const ways = () => own(home).map(one => one.ways);
+  assert.deepEqual(ways(), [["Send again", "Edit", "Dismiss"], ["Send again", "Edit", "Dismiss"]]);
+  load([beta], [project(beta, [])]);
+  await settle();
+  assert.deepEqual(ways(), [["Send again", "Dismiss"], ["Send again", "Edit", "Dismiss"]]);
+});
+
 test("a message that did not go comes back for its own project", async () => {
   const { app, home, load, sends, socket } = fixture();
   load([alpha, beta], [project(alpha, []), project(beta, [])]);
