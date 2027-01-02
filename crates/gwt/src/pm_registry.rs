@@ -106,12 +106,14 @@ pub const PM_PERIODIC_WAKE_INSTRUCTION: &str =
      `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
      (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).";
 
-/// The same where gwt saw no change since the last round. The Stop hook starts
-/// no other round after it.
+/// The same where gwt saw no change since the last round.
 pub const PM_AGAIN_WAKE_INSTRUCTION: &str =
     "[gwt] One supervision round; gwt saw no change since the last: read a fresh \
      `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
      (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close), then stop.";
+
+/// What woke the PM follows this, in parentheses.
+pub const PM_ACTIVITY_WAKE_PREFIX: &str = "[gwt] Monitor activity while the PM was idle (";
 
 /// For open work that stayed the same, while the overall PM is in use.
 pub const PM_STILL_WAKE_INSTRUCTION: &str =
@@ -5691,42 +5693,31 @@ pub fn refresh_pm_worktree_at_safe_boundary(
     })
 }
 
-/// SPEC-3431 FR-012: durable state for the resident-loop driver. Lives beside
+/// SPEC-3431 FR-012: what gwt knows of the PM's turns. Lives beside
 /// `agents.json` so it survives context compaction, crash resume, and session
 /// succession — the PM's own notes do not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PmLoopState {
-    /// Loop continuations since the last user prompt; the cap parks the PM.
-    #[serde(default)]
-    pub consecutive_continuations: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_continued_at: Option<String>,
     /// The last real user prompt. The T-093 wake path treats a recently
     /// prompted PM as busy with a human conversation and defers injection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_user_prompt_at: Option<String>,
-    /// Whether the most recent forced continuation in the current Stop chain
-    /// was the resident loop's own block. Guards the loop against riding a
-    /// `stop_hook_active` chain that a different Stop gate started.
-    #[serde(default)]
-    pub pending_own_block: bool,
-    /// SPEC #4093 FR-008 (Issue #3879): fingerprint of the monitor snapshot
-    /// the previous cycle saw. A cycle that sees the same fingerprint is an
-    /// empty cycle even while launches run — nothing new to supervise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_snapshot_fingerprint: Option<String>,
     /// The last prompt injection by a wake path (delta or periodic). Both
     /// wake flavours stamp it so they cannot double-fire within one quiet
-    /// window, without touching the Stop-gate floor clock.
+    /// window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_wake_at: Option<String>,
     /// Identity of the current activation or scheduled delivery. Resume replaces
     /// it so queued prompts and Stop hooks cannot revive a pre-pause cycle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_wake_id: Option<String>,
-    /// This turn is one round that gwt spaces out, and no other one follows it.
+    /// This turn is a round of supervision that gwt asked for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_one_round: bool,
+    pub in_round: bool,
+    /// The user's words came into a round, and their answer ends the turn
+    /// (pm-agent FR-225). What the round still had to look at is owed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub round_cut_short: bool,
 }
 
 /// `pm-loop.json` path derived from the PM worktree itself. The hook's cwd is
@@ -5891,7 +5882,6 @@ pub fn observed_pm_wake_stall(repo_path: &Path, pm_alive: bool, now: &str) -> Op
     let parse = |instant: &str| gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(instant).ok();
     let since = [
         load_pm_wake_delivered_at(repo_path),
-        loop_state.last_continued_at,
         loop_state.last_user_prompt_at,
         registration.created_at,
     ]

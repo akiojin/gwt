@@ -1612,8 +1612,7 @@ fn scheduled_scan_defer_still_rearms_periodic_wake_for_durable_standing_work() {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            consecutive_continuations: 12,
-            last_continued_at: Some("2026-08-10T00:00:00Z".to_string()),
+            last_user_prompt_at: Some("2026-08-10T00:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )
@@ -1669,8 +1668,7 @@ fn scheduled_scan_reload_error_rearms_periodic_wake_from_the_worker_snapshot() {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            consecutive_continuations: 12,
-            last_continued_at: Some("2026-08-10T00:00:00Z".to_string()),
+            last_user_prompt_at: Some("2026-08-10T00:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )

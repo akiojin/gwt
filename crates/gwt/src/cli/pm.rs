@@ -48,6 +48,10 @@ pub enum PmCommand {
     RequestTasksApply {
         request: Box<gwt_core::pm_request_tasks::Request>,
     },
+    /// What the PM records about the user's messages of this turn, in one call.
+    TurnRecord {
+        record: Box<super::pm_turn::TurnRecord>,
+    },
     RequestTasksCapture {
         request: Box<NativeCaptureRequest>,
     },
@@ -583,6 +587,7 @@ pub(super) fn run<E: CliEnv>(
         PmCommand::RequestTasksApply { request } => {
             request_tasks(env.repo_path(), RequestTasksCall::Apply(&request), out)
         }
+        PmCommand::TurnRecord { record } => super::pm_turn::run(env, *record, out),
         PmCommand::RequestTasksCapture { request } => {
             request_tasks(env.repo_path(), RequestTasksCall::Capture(&request), out)
         }

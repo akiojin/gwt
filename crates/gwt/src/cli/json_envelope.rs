@@ -3100,6 +3100,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 },
             )))
         }
+        "pm.turn.record" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            CliCommand::Pm(crate::cli::pm::PmCommand::TurnRecord {
+                record: Box::new(super::pm_turn::parse(params)?),
+            })
+        }
         "pm.theme.record" => {
             reject_unknown_params(
                 params,
