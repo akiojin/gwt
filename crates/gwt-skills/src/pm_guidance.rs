@@ -2129,6 +2129,10 @@ things:
   out of quota the work is fine and the account is not, and charging
   that to the issue's budget would eventually hand healthy work to a
   human over someone else's billing cycle.
+  When the answer says `runtime_stop: requested`, gwt ends the old agent's
+  process by itself and its slot is free then; closing the pane that is
+  left is only tidying up. With any other value the slot stays taken until
+  you did what `pane_teardown` says.
 
 - `scheduler.launch_now` says **run this next**. It moves the issue
   to the head of `priority_order` and also drops any `retry_hold_reason`

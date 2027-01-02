@@ -13267,6 +13267,8 @@ mod managed_launch_tests;
 #[cfg(test)]
 mod monitor_feedback_tests;
 #[cfg(test)]
+mod next_generation_tests;
+#[cfg(test)]
 mod notice_list_tests;
 #[cfg(test)]
 mod overall_pm_tests;
