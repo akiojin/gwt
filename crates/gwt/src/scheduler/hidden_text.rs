@@ -24,6 +24,17 @@ impl SchedulerState {
             );
         }
         let reason = format!("PR #{pr_number} is not reviewed or merged: {why}");
+        self.hold_review_for_the_agent(issue_number, reason, now);
+    }
+
+    /// The review waits for something that only the agent can do, and the
+    /// agent hears about it once.
+    pub(crate) fn hold_review_for_the_agent(
+        &mut self,
+        issue_number: u64,
+        reason: String,
+        now: &str,
+    ) {
         let standing = self
             .autonomous_record(issue_number)
             .and_then(|record| record.review_dispatch_hold.as_ref())

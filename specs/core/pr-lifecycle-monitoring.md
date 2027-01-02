@@ -2,7 +2,7 @@
 id: pr-lifecycle-monitoring
 title: PR ライフサイクル監視 — 作成からマージまでの状態を PM が一元的に把握する
 area: core
-version: 8
+version: 9
 revision: 1
 status: current
 depends_on: []
@@ -64,10 +64,11 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - **FR-003**: CI 状態は summary だけでなく individual state の集計（SUCCESS / FAILURE / SKIPPED / IN_PROGRESS の件数）を返す。同じ workflow の同じ名前の検査に、より新しい実行があるとき、古い CANCELLED は数えない。一覧・詳細・完了の確かめ・自動の配達の関門で同じ扱いにする。関門は、同じ名前の必須の検査が複数あるとき、1 つでも失敗か未完了なら通さない。
 - **FR-004**: `mergeable` が CONFLICTING の PR について、衝突ファイル一覧と base からの遅れコミット数を返す。
 - **FR-005**: `lifecycle` の `READY_TO_PROMOTE` は CI とレビュー等の条件を満たした Draft の分類とする。分類だけでマージ停止は解除されない。
-- **FR-006**: PM は停止目的の Draft を自動 Ready 化の対象から除外し、停止解除の明示指示を待つ。停止中でない `READY_TO_PROMOTE` の PR は、PM が `pr.ready` を実行する。停止目的の Draft は、一度 Draft に戻され、その後に Ready へ戻っていない PR とする（GitHub の PR の履歴で、最後の切り替えが Draft への変更であること）。`pr.list` はその PR を `READY_TO_PROMOTE` にせず、`ready_to_promote_blocker` に `held_as_draft` を返す。まだ読めていないときは `draft_hold_unknown` とし、停止していないとは見なさない。解除は、人が GitHub で Ready にするか、PM にそう頼むことである。最初から Draft で作られた PR でも、本文、コメント、オーナーの言葉に止める意図があれば、PM は同じに扱う。
+- **FR-006**: PM は停止目的の Draft を自動 Ready 化の対象から除外し、停止解除の明示指示を待つ。停止中でない `READY_TO_PROMOTE` の PR は、行が `pr.ready` を示す時（FR-010）に PM が `pr.ready` を実行する。停止目的の Draft は、一度 Draft に戻され、その後に Ready へ戻っていない PR とする（GitHub の PR の履歴で、最後の切り替えが Draft への変更であること）。`pr.list` はその PR を `READY_TO_PROMOTE` にせず、`ready_to_promote_blocker` に `held_as_draft` を返す。まだ読めていないときは `draft_hold_unknown` とし、停止していないとは見なさない。解除は、人が GitHub で Ready にするか、PM にそう頼むことである。最初から Draft で作られた PR でも、本文、コメント、オーナーの言葉に止める意図があれば、PM は同じに扱う。
 - **FR-007**: conflict 解消と PR の close は PM の自動処置に含めない。分類と根拠を添えた提案までとし、実行はユーザー裁定後とする。
 - **FR-008**: 提案フォーマットを定める。最低限「PR 番号 / owner Issue / 停滞日数 / 衝突ファイル数 / 遅れコミット数 / 推奨」を含める。
 - **FR-009**: base が進んだだけの PR（`BEHIND`）は、base の保護規則が最新の base の取り込みを求める時だけ同期する。`pr.list` の行が `required_status_checks_strict: false` か、`leave:` で始まる `default_action` を返す時は、そのままマージに進む。求めているかが分からない時は同期する。担当へのスキルと案内は、`BEHIND` を衝突（`CONFLICTING`、`DIRTY`）と同じ扱いにしない。
+- **FR-010**: PM が `pr.ready` を実行できるかは、PR を作った担当の証明で決める。証明は、gwt が管理する課題の枝であること、その課題の担当の Session と作業ツリーが分かること、枝と先端が PR と同じで未提出のソースが無いこと、その先端の検証記録と許可がそろっていることである。`pr.list` と `pr.ready` は同じ判定を使う。証明できない `READY_TO_PROMOTE` の行は、分類を変えずに `default_action_executable` を false にし、`default_action_operation` を持たず、`blocker` に理由の種類、`fallback` に理由と担当側の回復方法を返す。`pr.ready` も同じ文で断り、GitHub を変えない。理由の種類は、確かめられない（`producer_unmanaged_head`、`producer_unknown`、`producer_evidence_missing`）と、確かめて合わない（`producer_mismatch`、`producer_head_mismatch`、`producer_evidence_refused`）を分ける。先端の一致だけでは担当の証明にしない。PM は、行が `pr.ready` を示すまで実行も再試行もしない。レビューの未解決の指摘、見えない文字、隔離した失敗の参照先は、実行の直前に `pr.ready` が GitHub を読んで確かめる。
 - **FR-5735**: （Issue #5735: PR inventory freshness）Live inventory uses the current open PR set and excludes rows explicitly marked MERGED/CLOSED. Cached rows lacking a state remain compatible. A budget-throttled snapshot is visibly stale on every row, cannot recommend an executable owner relaunch or PR mutation, and cannot establish that a branch has no open PR. Stale reads do not advance lifecycle history. TTL reuse and existing GitHub budget limits remain unchanged.
 
 ## 受け入れ基準
@@ -90,6 +91,7 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - **AC-016**: `update-branch` は直列化する。1 本マージすると open PR 全部が BEHIND に戻るため、`READY_TO_PROMOTE` に最も近い 1 本から順に処理し、fan-out しない（検証方法：原典 AC-16）。
 - **AC-017**: `default_action_executable` は、実際に呼び出せる operation が存在する場合にのみ true を返す。2026-09-10 時点では `update-branch` に対して true を返すが、該当 operation は存在しない（検証方法：原典 AC-17）。
 - **AC-018**: 担当へのスキル（`gwt-manage-pr`）と生成する案内（`gwt-coordination`）が、`BEHIND` の同期を FR-009 の条件の時だけに指示し、条件の無い base の取り込みを指示しない。求めている時と分からない時は、`BEHIND` を止まっている状態として扱い、同期へ進める。スキルの例のコマンドは、`gwtd` が実際に返す形の応答からこの行き先を選び、衝突を（`BEHIND` と同時でも）push だけに進めず、失敗の応答の時と、PR の状態、開いている PR の競合の値、base に無いコミットの数のどれかを読めない時は、push も PR の作成もせずに止まる。終わった PR の競合の値では行き先を決めない。開いている PR が無い時は、base に無いコミットがあれば作成へ、無ければ作業なしとする（検証方法：`managed_assets_contract_test` の `a_behind_pr_is_synchronized_only_when_the_base_requires_it` と `the_pr_routing_snippets_read_the_response_gwtd_prints`）。
+- **AC-019**: 管理対象外の枝（先端は検証済みのコミットと同じ）、担当が分からない課題の枝、先端が違う枝、先端が読めない行、検証記録が合わない PR の `READY_TO_PROMOTE` の行は、`pr.ready` を示さず、FR-010 の `blocker` と `fallback` を返す。`pr.ready` を実行しても同じ文で断られ、Ready 化もコメントも 0 件である。担当、枝、先端、検証記録がそろった PR の行は `pr.ready` を示し、実行すると Ready になる（検証方法：`cli/pr/mod.rs` の `the_listed_promotion_and_the_pm_ready_gate_agree_on_the_producer` と `registered_pm_readies_a_draft_using_the_producing_sessions_evidence`、PM の案内は `contract_promotes_ready_to_promote_drafts_without_asking`）。
 - **AC-5735-1**: Refresh replaces the old set, removes merged/closed PRs, and includes newly opened PRs.（検証方法：原典 AC-5735-1）
 - **AC-5735-2**: Throttled cache rows expose stale provenance and a non-executable recovery action; lifecycle history is unchanged.（検証方法：原典 AC-5735-2）
 - **AC-5735-3**: Stale inventory reports unlanded branch stocktake as unknown rather than false has_open_pr or zero branches; fresh/cache-within-TTL stocktake remains available.（検証方法：原典 AC-5735-3）
@@ -133,3 +135,4 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - v6 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、廃止または置き換えの印を付けた（AC-006、AC-008）。
 - v7 r1（2027-01-02、#9971）：意味追加。base が進んだだけの PR を同期する条件を定めた（FR-009、AC-018）。`pr.list` と PM の案内は Issue #5169 でこの扱いになっていたが、担当へのスキルは条件を見ずに取り込みを指示していた。直近 25 本の PR の base 同期 38 回のうち、衝突があったのは 5 回だった（Issue #5170 の記録）。
 - v8 r1（2027-01-02、#9971）：意味追加。スキルの例のコマンドが、実際の応答から行き先を選ぶことを加えた（AC-018）。例は `pr.current` の JSON 全体を平文として読んでいて、同期が要る PR も衝突した PR も push だけに進めていた（PR #9981 の独立レビュー）。衝突と `BEHIND` が同時の時、`gwtd` の表示は `BEHIND` だけで、衝突を隠していた。取り込み済みの PR の後の新しいコミットを作業なしと答え、コミットが無いのに作成へ進む例も、スキルの定めに合わせた。
+- v9 r1（2027-01-02、#9983）：意味追加。PM が `pr.ready` を実行できるかを、担当の証明で決めることにした（FR-010、AC-019、FR-006）。`pr.list` は CI とレビューだけを見て `pr.ready` を勧め、`pr.ready` は担当を証明できず断っていたので、見回りのたびに同じ操作が勧められていた（PR #9865、#9862、#9860）。
