@@ -481,6 +481,17 @@ test("a message stands in the chat at once and says what became of it, also afte
     await settle();
     assert.deepEqual(own(at.home).map(({ text, mark }) => [text, mark]).sort(), [["One", "read"], ["Three", "arrived"], ["Two", "arrived"]]);
   }
+  // All are read, and the answer is not there yet: that is no lost message.
+  const sign = at => at.home().querySelector("[data-home-replying]");
+  const all = [0, 1, 2].map(index => ({ id: `u-${index + 1}`, role: "user", text: ["One", "Two", "Three"][index], timestamp: `2026-12-31T05:23:0${index}Z` }));
+  const taken = { pm_working: true, sent: [], names: Object.fromEntries(all.map(({ id }, index) => [id, sends()[index].name])), conversation: { messages: all } };
+  show(again, taken);
+  await settle();
+  assert.match(sign(again).textContent, /It read your message and is at work\. The answer comes next\./);
+  show(again, { ...taken, conversation: { messages: [...all, { id: "a-1", role: "assistant", text: "All three run.", timestamp: "2026-12-31T05:24:00Z" }] } });
+  await settle();
+  assert.equal(sign(again).textContent, "");
+  assert.equal(sign(again).getAttribute("aria-label"), "The Project Manager is thinking");
 });
 
 test("the same words twice are two messages, whatever the PM's record held before", async () => {
