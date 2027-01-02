@@ -11783,6 +11783,7 @@ impl AppRuntime {
             })
         });
         let proxy = self.proxy.clone();
+        let supervisor = self.daemon_supervisor.clone();
         self.update_drain_scan_in_flight = true;
         let spawn = self.blocking_tasks.try_spawn_reading(move || {
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
@@ -11801,13 +11802,15 @@ impl AppRuntime {
                 // retaining admitted restores until their launch completes.
                 if drains.iter().any(|(_, drain)| drain.is_some()) {
                     let folders: Vec<_> = worktrees.iter().map(|it| it.path.clone()).collect();
-                    startup::reap_defunct_active_generations(
-                        &sessions_dir,
-                        &folders,
-                        &[],
-                        &restoring_session_ids,
-                        startup::GenerationReaperFailureLog::Debug,
-                    );
+                    supervisor.reap_before_update(|| {
+                        startup::reap_defunct_active_generations(
+                            &sessions_dir,
+                            &folders,
+                            &[],
+                            &restoring_session_ids,
+                            startup::GenerationReaperFailureLog::Debug,
+                        );
+                    });
                 }
                 // They are the same for every project of this tick.
                 let host_read = drain_shown || drains.iter().any(|(_, drain)| drain.is_some());

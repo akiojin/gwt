@@ -12392,8 +12392,7 @@ fn seed_quiet_standing_supervision(repo: &Path) {
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
         &gwt::pm_registry::PmLoopState {
-            consecutive_continuations: 12,
-            last_continued_at: Some("2026-08-10T00:00:00Z".to_string()),
+            last_user_prompt_at: Some("2026-08-10T00:00:00Z".to_string()),
             ..gwt::pm_registry::PmLoopState::default()
         },
     )

@@ -419,6 +419,9 @@ fn refresh_pm_runtime_assets(
             &[],
         )?;
         gwt_skills::materialize_managed_git_hooks(worktree)?;
+        if targets.contains(&ManagedAssetTarget::ClaudeCode) {
+            crate::pm_skills::write_claude_settings(&runtime)?;
+        }
         Ok(ManagedAssetMaterialization {
             hook_bin,
             lock_wait: Duration::ZERO,
@@ -2447,7 +2450,10 @@ mod tests {
         );
         assert!(!runtime.join("AGENTS.md").exists());
         assert!(!runtime.join(".claude/skills/project").exists());
-        assert!(!runtime.join(".claude/settings.json").exists());
+        // Only what gwt says there itself (pm-agent FR-228).
+        let settings = std::fs::read_to_string(runtime.join(".claude/settings.json")).unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+        assert_eq!(settings, serde_json::json!({"skillOverrides": {}}));
         for relative in ["src/main.rs", "README.md", "AGENTS.md"] {
             assert_eq!(
                 std::fs::read_to_string(worktree.join(relative)).unwrap(),
@@ -2458,8 +2464,12 @@ mod tests {
         // Every tool that can be the PM finds the skill where it looks.
         for target in gwt_skills::ManagedAssetTarget::ALL {
             let skills = runtime.join(target.skills_root());
-            for name in ["gwt-pm", "gwt-coordination", "gwt-discussion"] {
+            for name in ["gwt-pm", "gwt-coordination", "gwt-search"] {
                 assert!(skills.join(name).join("SKILL.md").is_file(), "{skills:?}");
+            }
+            // AC-152: it hands planning and building on.
+            for name in ["gwt-plan-spec", "gwt-discussion", "gwt-register-issue"] {
+                assert!(!skills.join(name).exists(), "{skills:?}: {name}");
             }
         }
         let openclaw: serde_json::Value = serde_json::from_slice(
@@ -2600,7 +2610,7 @@ mod tests {
             skills.join("gwt-pm/references/resident-loop.md"),
             skills.join("gwt-pm/references/project-policy.md"),
             skills.join("gwt-coordination/SKILL.md"),
-            skills.join("gwt-discussion/SKILL.md"),
+            skills.join("gwt-search/SKILL.md"),
             task.join(".claude/skills/gwt-coordination/SKILL.md"),
             task.join(".claude/skills/gwt-execute/SKILL.md"),
         ]
@@ -2610,7 +2620,7 @@ mod tests {
         });
         // Each refresh has these to put back, as after an update of gwt.
         let older = [
-            skills.join("gwt-discussion/SKILL.md"),
+            skills.join("gwt-search/SKILL.md"),
             task.join(".claude/skills/gwt-execute/SKILL.md"),
         ];
         struct StopReader<'a>(&'a std::sync::atomic::AtomicBool);
