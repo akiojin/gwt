@@ -252,6 +252,7 @@ define("../web/time-format.js", (module, require) => {
 var time_format_exports = {};
 __export(time_format_exports, {
   clockOf: () => clockOf,
+  clockTime: () => clockTime,
   dateAndClock: () => dateAndClock,
   dateOf: () => dateOf,
   formatClockTime: () => formatClockTime,
@@ -305,6 +306,10 @@ function dateOf(value) {
 function dateAndClock(value, now = /* @__PURE__ */ new Date()) {
   const date = momentOf(value), at = date && parts(date);
   return at ? `${at.month} ${at.day}${at.year === parts(now).year ? "" : `, ${at.year}`}, ${at.hour}:${at.minute}` : "";
+}
+function clockTime(value) {
+  if (!value) return "";
+  return new Date(value).toDateString() === (/* @__PURE__ */ new Date()).toDateString() ? clockOf(value) : dateAndClock(value);
 }
 function formatElapsed(value, now = /* @__PURE__ */ new Date()) {
   const time = typeof value === "string" && value ? Date.parse(value) : NaN;
@@ -7918,6 +7923,7 @@ var import_useFileDrop = require("src/hosts/useFileDrop.js");
 var import_useSteadyPress = require("src/hosts/useSteadyPress.js");
 var import_scroll = require("src/hosts/scroll.js");
 var import_time_labels = require("src/surfaces/time-labels.js");
+var import_time_format = require("../web/time-format.js");
 var import_MarkdownTree = require("src/hosts/MarkdownTree.jsx");
 var import_Pixel = require("src/components/Pixel.jsx");
 const selectView = (state) => state;
@@ -7998,6 +8004,10 @@ function Time({ iso }) {
   const label = (0, import_time_labels.relativeTimeLabel)(iso);
   if (!label) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: iso, title: (0, import_time_labels.localTimeLabel)(iso) ?? void 0, children: label });
+}
+function SaidAt({ iso }) {
+  const label = (0, import_time_format.clockTime)(iso);
+  return label ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: iso, title: (0, import_time_labels.localTimeLabel)(iso), children: label }) : null;
 }
 function PmFace({ avatar, stance, told }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__face", "aria-hidden": "true", children: avatar.imageUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", { className: "agent-avatar-image", src: avatar.imageUrl, alt: "" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Site.PmFigure, { stance, told }) });
@@ -8113,9 +8123,9 @@ function Message({ side = "pm", avatar, name, about = null, at = null, tools = n
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-home__meta", children: [
             continued ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__meta-name", children: name }),
-              about,
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: at })
+              about
             ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SaidAt, { iso: at }),
             tools ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__tools", children: tools }) : null
           ] }),
           quote,
@@ -8277,8 +8287,9 @@ function Question({ topic, view, highlighted, place, actions, onReply }) {
         view.overall && !topic.pm ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: topic.project }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskLink, { topic, actions }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__chip gwt-home__chip--waiting", children: COPY.asks[topic.asks] }),
-        waiting ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { title: (0, import_time_labels.localTimeLabel)(topic.createdAt) ?? void 0, children: COPY.waitingFor(waiting) }) : null
+        waiting ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: COPY.waitingFor(waiting) }) : null
       ] }),
+      at: topic.createdAt,
       tools: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ReplyButton, { id: topic.id, label: COPY.reply, onReply }),
       words: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         lines.map((line, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: line === topic.subject ? "gwt-home__question" : void 0, children: line }, index)),
@@ -8306,7 +8317,7 @@ function NothingNew({ topic, view, highlighted, place, actions, onReply }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("summary", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: COPY.nothingNew(topic.said.length) }),
       view.inProject ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: names.join(", ") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: topic.sortAt ?? topic.createdAt })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SaidAt, { iso: topic.createdAt })
     ] }),
     topic.said.map((said, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Said, { topic: said, view, continued: continues(topic.said[index - 1], said), highlighted: false, actions, onReply }, said.id))
   ] });
@@ -8389,13 +8400,13 @@ function Ended({ topic, named, busy, highlighted, place, actions }) {
         " ",
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: topic.answer }),
         " ",
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: topic.answeredAt })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SaidAt, { iso: topic.answeredAt })
       ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
         COPY.withdrawn,
         " ",
         topic.reason,
         " ",
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: topic.withdrawnAt })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SaidAt, { iso: topic.withdrawnAt })
       ] }),
       topic.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status", role: "status", children: topic.status }) : null,
       topic.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status gwt-home__status--error", role: "alert", children: topic.error }) : null
