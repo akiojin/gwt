@@ -1,12 +1,13 @@
 // The quotes that came back into the box with a message that did not go, and the
 // project each is from (pm-conversation-home FR-046). A quote is known by where
 // it stands, not by its words: it can be changed, and a line of the person's own
-// can look like one. `spots` are those in the box now, `known` are all that ever
-// were, so that one that is cut and put back is found again.
+// can look like one. `spots` are those in the box now. `known` are the lines with
+// one that came back or were cut, so that one that is put back is found again.
 
 export const NO_QUOTES = Object.freeze({ text: "", spots: [], known: [] });
 
 const QUOTE = /^> .*\S.*$/gm;
+const LINE = /^.+$/gm;
 const isQuote = words => /> +\S/.test(words);
 
 // What changed between two texts, as one piece: `from` to `end` of the old one,
@@ -37,10 +38,16 @@ export function followQuotes(quotes, text) {
     const start = isBefore || spot.from < from ? spot.from : isAfter ? spot.from + more : end + more;
     const stop = isBefore ? spot.to : isAfter || spot.to > end ? spot.to + more : from;
     if (isQuote(text.slice(start, Math.max(start, stop)))) spots.push({ ...spot, from: start, to: stop });
-    else known.push({ projectKey: spot.projectKey, words: quotes.text.slice(spot.from, spot.to) });
+    else if (from <= spot.from && end >= spot.to) {
+      // Gone at once, as when it is cut. What is taken out letter by letter
+      // leaves nothing that a line of the person's own could be taken for.
+      for (const { 0: words, index } of quotes.text.matchAll(LINE)) {
+        if (index < spot.to && index + words.length > spot.from && isQuote(words)) known.push({ projectKey: spot.projectKey, words });
+      }
+    }
   }
-  for (const { 0: words, index } of text.matchAll(QUOTE)) {
-    const again = known.find(one => one.words === words);
+  for (const { 0: words, index } of text.matchAll(LINE)) {
+    const again = known.findLast(one => one.words === words);
     if (again && !spots.some(spot => spot.from < index + words.length && spot.to > index)) {
       spots.push({ projectKey: again.projectKey, from: index, to: index + words.length });
     }

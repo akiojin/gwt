@@ -720,6 +720,8 @@ test("a quote that came back stays with its project however the box is edited", 
     "shortened": [`> **Me:** Keep\n\n${answer}`],
     "changed, then typed in front of": [`> **Me:** Kept it\n\n${answer}`, `H> **Me:** Kept it\n\n${answer}`, `Hi\n> **Me:** Kept it\n\n${answer}`],
     "changed, then cut and put back": [`> **Me:** Keep\n\n${answer}`, answer, `${answer}\n\n> **Me:** Keep`],
+    "made longer, then cut and put back": [`${quote} now\n\n${answer}`, answer, `${answer}\n\n${quote} now`],
+    "joined to a line, then cut and put back": [`H${quote}\n\n${answer}`, "", `H${quote}\n\n${answer}`],
     "without its sign for a moment": [`${quote.slice(2)}\n\n${answer}`, `${quote}\n\n${answer}`],
   };
   for (const [how, steps] of Object.entries(edits)) {
@@ -748,6 +750,7 @@ test("only the quote that came back holds the box, not a line of one's own besid
     "in its place": [own],
     "the same end of a line": ["", `step =${quote}`],
     "written over": ["> ", "> mine"],
+    "taken out letter by letter": ["> **Me:** Keep it", "> **Me:** K", "> **Me:** ", "> *", "> ", ">", "", "> *", "> *Known bug?"],
   };
   for (const [how, steps] of Object.entries(edits)) {
     const page = await replying("user", "Keep it");
@@ -759,6 +762,28 @@ test("only the quote that came back holds the box, not a line of one's own besid
     await page.send();
     assert.deepEqual(page.told().slice(1), [[beta.project_key, `${steps.at(-1)}\r`]], how);
   }
+});
+
+test("the same words from two projects go with the one that came back last", async () => {
+  const page = await replying("assistant", "Beta is done"), quote = "> Beta is done\n\nSure?";
+  for (const [source, id] of [[alpha, "x-1"], [beta, "y-1"]]) {
+    await page.reply(source, id);
+    await page.type("Sure?");
+    await page.send();
+    await page.refuse();
+  }
+  for (const source of [alpha, beta]) {
+    await page.type("");
+    await page.pick(source);
+    await page.type("Hello");
+    await page.press("[data-home-edit]");
+    assert.equal(page.draft(), `Hello\n\n${quote}`);
+  }
+  await page.type("Hello");
+  await page.pick(alpha);
+  await page.type(`Hello\n\n${quote}`);
+  await page.send();
+  assert.deepEqual(page.told().slice(2), [[beta.project_key, `Hello\n\n${quote}\r`]]);
 });
 
 test("without the quote that came back, the project can be chosen again", async () => {

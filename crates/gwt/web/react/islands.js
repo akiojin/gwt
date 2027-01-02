@@ -22435,6 +22435,7 @@ __export(quotes_in_box_exports, {
 module.exports = __toCommonJS(quotes_in_box_exports);
 const NO_QUOTES = Object.freeze({ text: "", spots: [], known: [] });
 const QUOTE = /^> .*\S.*$/gm;
+const LINE = /^.+$/gm;
 const isQuote = (words) => /> +\S/.test(words);
 function changeOf(old, text) {
   const most = Math.min(old.length, text.length), more = text.length - old.length;
@@ -22459,10 +22460,14 @@ function followQuotes(quotes, text) {
     const start = isBefore || spot.from < from ? spot.from : isAfter ? spot.from + more : end + more;
     const stop = isBefore ? spot.to : isAfter || spot.to > end ? spot.to + more : from;
     if (isQuote(text.slice(start, Math.max(start, stop)))) spots.push({ ...spot, from: start, to: stop });
-    else known.push({ projectKey: spot.projectKey, words: quotes.text.slice(spot.from, spot.to) });
+    else if (from <= spot.from && end >= spot.to) {
+      for (const { 0: words, index } of quotes.text.matchAll(LINE)) {
+        if (index < spot.to && index + words.length > spot.from && isQuote(words)) known.push({ projectKey: spot.projectKey, words });
+      }
+    }
   }
-  for (const { 0: words, index } of text.matchAll(QUOTE)) {
-    const again = known.find((one) => one.words === words);
+  for (const { 0: words, index } of text.matchAll(LINE)) {
+    const again = known.findLast((one) => one.words === words);
     if (again && !spots.some((spot) => spot.from < index + words.length && spot.to > index)) {
       spots.push({ projectKey: again.projectKey, from: index, to: index + words.length });
     }
