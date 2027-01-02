@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { mountIsland } from "../react/islands.js";
+import { taskOf } from "../task-sessions.js";
+import { standingView } from "../task-standing.js";
 import { createTaskConversation } from "../task-conversation.js";
 import { capturePresses } from "./fixtures/pointer.mjs";
 
@@ -429,7 +431,7 @@ test("a stuck task says what it waits for under the conversation, unless a quest
   assert.equal(page.container.textContent.includes("No agent has worked"), false);
   assert.deepEqual(said({ stuck: { kind: null, label: "", reason: "Written before kinds." } }), ["StuckWritten before kinds."]);
   assert.deepEqual(said(), []);
-  assert.deepEqual(said({ stuck, question: { id: "d1", question: "Keep them?", options: ["Yes", "No"], busy: false } }), []);
+  assert.deepEqual(said({ stuck, question: { id: "d1", question: "Keep them?", options: ["Yes", "No"], balance: [], facts: [], busy: false } }), []);
   page.close();
 });
 
@@ -807,4 +809,53 @@ test("a running agent's terminal takes a paste, and says how text is selected in
   page.history("a", [], { running: false, output: "b2s=" });
   assert.deepEqual(page.text(".task-talk__tools > *"), ["Copy"], "nothing can be pasted into what an ended agent left");
   page.close();
+});
+
+test("a waiting task never replaces a masked provider failure with raw window output", () => {
+  const window = { id: "w1", session_id: "s1", linked_issue_number: 7, agent_id: "codex", status: "waiting" };
+  const catalog = { appState: { tabs: [{ project_key: "p", workspace: { windows: [window] } }] }, waitingDetails: {} };
+  for (const header of ["Provider API error", "Turn stopped"]) {
+    catalog.waitingDetails.w1 = header + ": user@example.invalid";
+    const sources = { projectKey: "p", catalog, activity: {}, inbox: {} };
+    assert.equal(taskOf(7, sources).sessions[0].reason, header);
+    for (const state of [{ state: "needs_you" }, { state: "stuck", pause: "waits" }]) {
+      const reason = header + ": [masked]";
+      const task = taskOf(7, { ...sources, standingOf: () => standingView({ ...state, reason }) });
+      assert.equal(task.sessions[0].reason, reason);
+    }
+    const halted = { ...catalog, runtimeStates: { w1: "error" }, haltDetails: catalog.waitingDetails };
+    const reason = header + ": [masked]";
+    assert.equal(taskOf(7, { ...sources, catalog: halted, standingOf: () => standingView({ state: "error", reason }) }).sessions[0].reason, reason);
+  }
+});
+
+test("a live wait keeps a previous failure in history without offering a retry", t => {
+  const windows = ["error", "waiting"].map((status, i) => ({
+    id: `w${i}`, session_id: `s${i}`, linked_issue_number: 7, agent_id: "codex", status,
+  }));
+  const launches = [{ window_id: "w0", failure: "Old failure", stage: "worktree" }];
+  const history = [{ issue_number: 7, session_id: "s0", provider: "codex", started_at: at(1) }];
+  const sources = {
+    projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows, launches } }] } },
+    activity: { agents: [] }, roster: { members: [{ history }] }, inbox: {}, telemetry: {},
+    standingOf: () => standingView({ state: "stuck", pause: "waits", next: "gwt", reason: "Usage limit reached." }),
+  };
+  const page = screen(taskOf(7, sources), { onRetry: () => assert.fail("no retry during a wait") });
+  t.after(page.close);
+  for (const state of ["launched", "agent_failed"]) {
+    sources.inbox[7] = { state, issue: { state: "open" }, error_message: "Old failure" };
+    const current = taskOf(7, sources);
+    page.model.show(current);
+    assert.deepEqual(current.earlier.map(session => session.id), ["s0"]);
+    assert.deepEqual(page.text("[data-task-failure], [data-action=retry]"), []);
+    page.model.actions.retry();
+  }
+  const reason = page.text("[data-reason]");
+  page.model.show(taskOf(7, { ...sources, standingOf: () => standingView({ state: "needs_you", next: "person", reason: "Which file?" }) }));
+  assert.deepEqual(page.text("[data-task-failure], [data-action=retry]"), []);
+  page.model.actions.retry();
+  assert.deepEqual(page.text("[data-reason]"), ["Which file?"]);
+  assert.deepEqual(reason, ["Usage limit reached."]);
+  const failed = taskOf(7, { ...sources, standingOf: () => standingView({ state: "error", reason: "Old failure" }) });
+  assert.equal(failed.failure.reason, "Old failure");
 });

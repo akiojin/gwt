@@ -16,6 +16,7 @@ import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
+import { withStandings } from "./task-standings.mjs";
 import { createAgentActivityModel } from "../agent-activity-model.js";
 import { openTasksMenu } from "./knowledge-surface-module.mjs";
 import { createUiStateStore } from "../ui-state-store.js";
@@ -82,7 +83,7 @@ async function makeFixture(t, { workspaceWindows = [], projection = null } = {})
       runtime_incarnation: 1, issue_number: target.linked_issue_number ?? target.placement?.issue_number,
       is_pm: false })) });
   const replies = createUiStateStore(null);
-  const surface = mod.createKnowledgeKanbanSurface({
+  const surface = withStandings(mod.createKnowledgeKanbanSurface({
     taskReplies: replies,
     agentActivityModel: activity.model,
     scheduleFrame: run => { run(); return () => {}; },
@@ -113,7 +114,8 @@ async function makeFixture(t, { workspaceWindows = [], projection = null } = {})
     windowActivityDetail: (windowData) => windowData?.dynamic_title_detail || "",
     windowRuntimeStateSince: (id) => stateSince.get(id) ?? null,
     getActiveWorkProjection: () => projection,
-  });
+  }), number => ({ agents: (activity.model.read().byIssue[number] ?? [])
+    .map(agent => workspaceWindows.find(item => item.id === agent.window_id)?.status ?? "running") }), [activity.model]);
   surface.mountKnowledgeWindow(issueWindow, body);
   // The mounted surface keeps a 60s auto-refresh interval alive; clearing the
   // bridge state releases it so the test runner can exit.

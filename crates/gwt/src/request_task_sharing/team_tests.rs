@@ -58,10 +58,11 @@ fn working(branch: &str) -> ClaimWork {
 #[test]
 fn a_team_sees_who_works_on_what_from_github_alone() {
     let home = tempfile::tempdir().unwrap();
-    let cache = Cache::new(home.path().to_path_buf());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let cache = Cache::new(home.path().join("issues"));
     let client = FakeIssueClient::new();
     for snapshot in [
-        issue(7, &claim(7, "mio-mac:mio:11"), "mio", "COLLABORATOR"),
+        issue(7, &claim(7, "pc-aabbccdd11223344:gwt:11"), "mio", "COLLABORATOR"),
         issue(8, &claim(8, "sota-desk:sota:12"), "sota", "MEMBER"),
         // Anyone can write a comment that looks like a claim.
         issue(9, &claim(9, "elsewhere:guest:13"), "guest", "NONE"),
@@ -74,7 +75,7 @@ fn a_team_sees_who_works_on_what_from_github_alone() {
         &client,
         IssueNumber(7),
         "claim-7",
-        "mio-mac:mio:11",
+        "pc-aabbccdd11223344:gwt:11",
         "2026-12-25T01:20:00Z",
         "2026-12-25T01:50:00Z",
         Some(&working("work/issue-7")),
@@ -100,7 +101,7 @@ fn a_team_sees_who_works_on_what_from_github_alone() {
     assert_eq!(
         shown,
         [
-            (7, Some("mio"), "mio-mac", false, Some(&mio)),
+            (7, Some("mio"), "Computer 3344", false, Some(&mio)),
             (8, Some("sota"), "sota-desk", false, None),
         ]
     );

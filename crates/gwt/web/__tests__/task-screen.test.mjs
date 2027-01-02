@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { createTaskScreen } from "../task-screen.js";
 import { createUiStateStore } from "../ui-state-store.js";
+import { standingView } from "../task-standing.js";
+import { standingFor } from "./task-standings.mjs";
 
 const { window, document } = parseHTML("<html><body></body></html>");
 globalThis.window ??= window;
@@ -16,10 +18,16 @@ function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer
   const flush = () => { for (const run of [...frames]) { frames.delete(run); run(); } };
   const model = createUiStateStore({ windows, launches, inbox }, { scheduleFrame: run => { frames.add(run); return () => frames.delete(run); } });
   const sent = [], terminals = [], calls = [];
+  // What gwt says of the task. `asked` is what only gwt knows of it.
+  const standingOf = number => {
+    const { inbox, status, windows, asked = null } = model.read(), row = inbox[number], live = windows.filter(item => !["stopped", "error"].includes(item.status));
+    return standingView(standingFor({ ...row, state: row?.issue?.state, monitor_state: row?.state }, { asked, agents: live.map(item => item.status),
+      queued: Boolean(status?.terminal_queue?.some(entry => entry.number === number)) }));
+  };
   const screen = createTaskScreen({
     document, project: "p",
     read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows, launches: model.read().launches } }] } },
-      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status, finishedTaskOf: number => finished[number] && { landed_at: finished[number], pr_number: merged }, works: model.read().works, askedOf: () => model.read().asked ?? null, githubStop: model.read().githubStop }),
+      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status, finishedTaskOf: number => finished[number] && { landed_at: finished[number], pr_number: merged }, works: model.read().works, standingOf, githubStop: model.read().githubStop }),
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },

@@ -379,6 +379,7 @@ mod tests {
                 hold_reason: None,
                 last_output_at: Some(now.clone()),
                 session_id: None,
+                task_agent: None,
             }],
         };
         for expected in 1..=2 {

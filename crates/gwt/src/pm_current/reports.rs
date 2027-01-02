@@ -522,6 +522,97 @@ pub fn waiting_queue(repo: &Path) -> Option<WaitingQueue> {
     Some(count)
 }
 
+type BlockedTasks = std::collections::BTreeMap<u64, crate::task_state::BlockedPost>;
+
+/// What the agents of `repo` said that they cannot go on without, by the task
+/// it is about, as long as they did not report other work after it; `None` when
+/// it cannot be read. Read only after it changed, like
+/// [`waiting_queue`].
+pub fn blocked_tasks(repo: &Path) -> Option<BlockedTasks> {
+    type Read = std::collections::HashMap<PathBuf, (Vec<SourceStamp>, BlockedTasks)>;
+    static READ: std::sync::OnceLock<std::sync::Mutex<Read>> = std::sync::OnceLock::new();
+    let read = || {
+        READ.get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let path = gwt_core::coordination::coordination_escalations_path(repo);
+    // A read of a missing index makes one, and this only looks.
+    if !path.exists() {
+        return Some(BlockedTasks::new());
+    }
+    let mut stamps = Vec::new();
+    // Before the read: a write during it is read by the next call.
+    stamp(&path, &mut stamps).ok()?;
+    if let Some((_, blocked)) = read().get(repo).filter(|(seen, _)| *seen == stamps) {
+        return Some(blocked.clone());
+    }
+    let store = gwt_core::coordination::load_escalation_store(repo)
+        .inspect_err(|error| tracing::warn!(%error, "the open blocked posts could not be read"))
+        .ok()?;
+    let mut blocked = BlockedTasks::new();
+    for post in store.open().filter(|post| post.went_on_at.is_none()) {
+        let reason = crate::task_state::BlockedPost {
+            stuck: gwt_core::stuck_reason::StuckReason::from_blocked_body(&post.body),
+            at_ms: u64::try_from(post.created_at.timestamp_millis()).unwrap_or(0),
+        };
+        for number in post.owner_issue_numbers() {
+            blocked.insert(number, reason.clone());
+        }
+    }
+    read().insert(repo.to_owned(), (stamps, blocked.clone()));
+    Some(blocked)
+}
+
+/// Where the Issues of `repo` are kept. Finding it can start Git, and every
+/// visible page has the notes read each few seconds.
+fn issues_of(repo: &Path) -> Option<PathBuf> {
+    type Known = std::collections::HashMap<PathBuf, PathBuf>;
+    static KNOWN: std::sync::OnceLock<std::sync::Mutex<Known>> = std::sync::OnceLock::new();
+    let known = || {
+        KNOWN
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some(cache) = known().get(repo) {
+        return Some(cache.clone());
+    }
+    let cache = crate::issue_cache::issue_cache_root_for_repo_path(repo)?;
+    known().insert(repo.to_owned(), cache.clone());
+    Some(cache)
+}
+
+/// What is written about the tasks of `repo` beside its queue. A part that
+/// cannot be read now is what it was `before`. `asked` are tasks out of the
+/// queue that would ask for a look, unless their Issue is closed.
+pub fn task_notes(
+    repo: &Path,
+    before: Option<&crate::task_state::TaskNotes>,
+    asked: &std::collections::BTreeSet<u64>,
+) -> crate::task_state::TaskNotes {
+    let queue = waiting_queue(repo).map(|queue| queue.issues);
+    let was = || before.cloned().unwrap_or_default();
+    let mut notes = crate::task_state::TaskNotes {
+        decisions: queue.unwrap_or_else(|| was().decisions),
+        blocked: blocked_tasks(repo).unwrap_or_else(|| was().blocked),
+        closed: Default::default(),
+    };
+    let named: std::collections::BTreeSet<_> = (asked.iter())
+        .chain(&notes.decisions)
+        .chain(notes.blocked.keys())
+        .copied()
+        .collect();
+    if let Some(cache) = (!named.is_empty()).then(|| issues_of(repo)).flatten() {
+        let is_open = |number| crate::issue_cache::issue_is_open_in_cache(&cache, number);
+        notes.closed = named
+            .into_iter()
+            .filter(|it| is_open(*it) == Some(false))
+            .collect();
+    }
+    notes
+}
+
 /// Issue #8121: the bridge decodes the whole report journal, and every page
 /// asks for the decision counts each five seconds. Its outcome depends only
 /// on the report journal and the queue, so it is skipped while both files are

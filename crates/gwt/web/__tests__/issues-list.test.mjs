@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
+import { withStandings } from "./task-standings.mjs";
 import { shownIn, typeInto } from "./type-into.mjs";
 
 const url = path => new URL(path, import.meta.url).href;
@@ -14,7 +15,8 @@ const issue = (number, monitor_state = null, extra = {}) => ({ number, title: `I
   labels: [], is_spec: false, monitor_state, queue_position: null, related_work_refs: [], ...extra });
 const agent = (id, number, extra = {}) => ({ id, preset: "agent", session_id: `s-${id}`, linked_issue_number: number, status: "running", ...extra });
 
-async function mount({ windows = [], surface: extra = {} } = {}) {
+// `asked` says for a task what only gwt knows of it (task-standings.mjs).
+async function mount({ windows = [], asked = () => null, detail, blocked = {}, surface: extra = {} } = {}) {
   const { createKnowledgeKanbanSurface } = await importSurface();
   const { document, window } = parseHTML("<!doctype html><html><body><div id='issues'></div></body></html>");
   globalThis.document = document;
@@ -24,7 +26,7 @@ async function mount({ windows = [], surface: extra = {} } = {}) {
   const sent = [];
   const byIssue = {};
   for (const item of windows) (byIssue[item.linked_issue_number] ??= []).push({ window_id: item.id, session_id: item.session_id });
-  const surface = createKnowledgeKanbanSurface({
+  const surface = withStandings(createKnowledgeKanbanSurface({
     scheduleFrame: run => { run(); return () => {}; },
     send: message => { sent.push(message); }, sendKnowledgeSemanticSearchNow: () => true,
     createNode: (tag, className, text) => {
@@ -39,7 +41,7 @@ async function mount({ windows = [], surface: extra = {} } = {}) {
     startByHand() {}, launchPending: {},
     agentActivityModel: createUiStateStore({ snapshot: { host_id: "host", observed_at: "2026-12-24T00:00:00Z" }, byIssue, agents: [], count: windows.length, issueCount: 0, pmCount: 0 }),
     windowDisplayTitle: item => item.id, windowRoleBadgeLabel: () => "Codex", ...extra,
-  });
+  }), number => ({ asked: asked(number), detail, blocked: blocked[number], agents: windows.filter(item => item.linked_issue_number === number).map(item => item.status) }));
   surface.mountKnowledgeWindow(win, body);
   const load = sent.find(message => message.kind === "load_knowledge_bridge");
   const show = entries => surface.applyKnowledgeReceiveEvent({ kind: "knowledge_entries", id: win.id, knowledge_kind: "issue",
@@ -59,7 +61,7 @@ async function mount({ windows = [], surface: extra = {} } = {}) {
 }
 
 // A question about every task is registered.
-const ASKED = { of: () => "waiting", subscribe: null };
+const ASKED = () => "waiting";
 
 test("AC-039: every issue is listed once, in the order a person looks", async t => {
   const page = await mount({ windows: [agent("run", 3), agent("ask", 8, { status: "waiting" }), agent("broken", 9, { status: "error" })] });
@@ -74,21 +76,19 @@ test("AC-039: every issue is listed once, in the order a person looks", async t 
 // project-per-browser-tab FR-051: the list, the navigation and the numbers say the same.
 test("a failure that nothing goes on with any more is stopped, not an error", async t => {
   const page = await mount({ windows: [agent("broken", 9, { status: "error" })],
-    surface: { taskAsked: { of: number => ({ 2: "stopped", 3: "error", 9: "stopped" })[number] ?? null, subscribe: null } } });
+    asked: number => ({ 2: "stopped", 3: "error", 9: "stopped" })[number] ?? null });
   t.after(page.close);
   page.show([issue(2, "launch_failed", { error_message: "no such tool" }), issue(3, "agent_failed", { error_message: "it ended" }), issue(9, "agent_failed", { error_message: "it broke" })]);
   assert.deepEqual(page.rows(), [[3, "Error"], [9, "Stopped"], [2, "Stopped"]]);
-  assert.match(page.body.querySelector('.knowledge-row[data-issue-number="2"]').textContent, /Launch failed/);
+  assert.match(page.body.querySelector('.knowledge-row[data-issue-number="2"]').textContent, /no such tool/);
 });
 
 // FR-061, decision-queue FR-019: the navigation knows whom a waiting agent waits for.
 test("only what the person answers needs them, and a task says who stopped it", async t => {
   const asked = { 3: "paused", 4: "waiting", 5: "running", 6: "waiting" };
-  let changed = null;
   const windows = [agent("limit", 3, { status: "waiting" }), agent("asks", 4, { status: "waiting" }), agent("both", 5), agent("both-2", 5, { status: "waiting" }), agent("goes-on", 6)];
-  const page = await mount({ windows,
-    surface: { taskAsked: { of: number => asked[number] ?? null, subscribe: change => { changed = change; return () => {}; } },
-      windowCatalogModel: createUiStateStore({ catalog: { appState: { tabs: [{ workspace: { windows: [{ id: "win-1", preset: "issue" }, ...windows] } }] }, runtimeStates: {}, waitingDetails: { limit: "claude usage limit reached — reset time unknown" } } }) } });
+  const page = await mount({ windows, asked: number => asked[number] ?? null, detail: "claude usage limit reached — reset time unknown",
+    surface: { windowCatalogModel: createUiStateStore({ catalog: { appState: { tabs: [{ workspace: { windows: [{ id: "win-1", preset: "issue" }, ...windows] } }] }, runtimeStates: {}, waitingDetails: { limit: "claude usage limit reached — reset time unknown" } } }) } });
   t.after(page.close);
   const status = stops => page.surface.applySchedulerStatus({ enabled: true, state: "active", active_count: 4, max_active_agents: 8, terminal_queue: [], ...stops });
   status({ task_stops: [{ issue_number: 7, state: "stopped", by: "person", at: "2026-12-25T05:30:00Z", reason: "" }] });
@@ -112,7 +112,7 @@ test("only what the person answers needs them, and a task says who stopped it", 
   assert.deepEqual([told(3)[1], told(4)[1]], [false, false]);
   page.show([issue(3, "launched"), issue(4, "launched"), issue(5, "launched"), issue(6, "launched"), issue(7)]);
   asked[3] = "running";
-  changed();
+  page.surface.tellStandings();
   assert.deepEqual(page.rows().find(([number]) => number === 3), [3, "Running"]);
   // An empty list is left out on the way here; the last one must not stay.
   status({});
@@ -265,7 +265,7 @@ test("one-off agents that stopped, or ended days ago, stand behind one button th
   const works = [{ id: "w", agents: [], works: [{ id: "w-1", agents: [{ session_id: "s-1", sessions: [{ started_at: new Date(2026, 0, 2, 14, 2).toISOString() }] }] }] }];
   const page = await mount({ windows: [agent("idle", undefined, { status: "idle", title: "Try a font" }), agent("stopped", undefined, { status: "stopped", title: "Codex", session_id: "s-1" }),
     agent("pm", undefined, { status: "stopped", title: "pm/resident" })],
-    surface: { getActiveWorkProjection: () => ({ active_works: works }), taskAsked: { of: () => null, subscribe: null, past: number => number === 7, pastAgent: id => id === "idle" } } });
+    surface: { getActiveWorkProjection: () => ({ active_works: works }), taskAsked: { subscribe: null, past: number => number === 7, pastAgent: id => id === "idle" } } });
   t.after(page.close);
   page.show([]);
   const button = () => page.action("show-stopped-agents"), names = () => [...page.body.querySelectorAll('[data-task-section="one-off"] .task-row__title')].map(node => node.textContent);
@@ -282,7 +282,7 @@ test("one-off agents that stopped, or ended days ago, stand behind one button th
 // project-per-browser-tab FR-052.
 test("a task whose agent rests since days ago is not among the active ones", async t => {
   const page = await mount({ windows: [agent("old", 7, { status: "idle" }), agent("new", 8, { status: "idle" })],
-    surface: { taskAsked: { of: () => null, subscribe: null, past: number => number === 7, pastAgent: () => false } } });
+    surface: { taskAsked: { subscribe: null, past: number => number === 7, pastAgent: () => false } } });
   t.after(page.close);
   page.show([issue(7, "launched"), issue(8, "launched"), issue(9)]);
   assert.deepEqual(page.rows().map(([number]) => number), [8, 9]);
@@ -313,25 +313,23 @@ test("the Tasks screen says that gwt cannot write to GitHub, and which task it c
 });
 
 test("AC-067: a stuck task says what it waits for, in its row and in its Issue", async t => {
-  const works = [{ id: "w-7", status_category: "blocked", agents: [{ session_id: "s-7", stuck: { kind: "external", reason: "The vendor has not answered." } }] },
-    { id: "w-8", status_category: "blocked", agents: [{ session_id: "s-8", stuck: { kind: null, reason: "Written before kinds." } }] }];
-  const page = await mount({ surface: { getActiveWorkProjection: () => ({ active_works: works }) } });
+  const blocked = { 7: { kind: "external", reason: "The vendor has not answered." }, 8: { kind: null, reason: "Written before kinds." } };
+  const page = await mount({ blocked });
   t.after(page.close);
-  const work = id => ({ related_work_refs: [{ id }] });
   const claimed = issue(4, "blocked_by_claim", { blocked_by_owner: "other-mac", stuck: { kind: "conflict", reason: "Another gwt works on this task: other-mac." } });
   page.show([claimed, issue(5, "blocked_by_dependency", { exclusion_reason: "Waiting for #4.", stuck: { kind: "dependency", reason: "Waits until #4 is done." } }),
     issue(6, "needs_human", { error_message: "Which format?", stuck: { kind: "decision", reason: "Which format?" } }),
-    issue(7, null, work("w-7")), issue(8, null, work("w-8")), issue(9, "awaiting_verification", { stuck: { kind: "weather", reason: "Rain" } }), issue(10, "awaiting_measurement")]);
+    issue(7), issue(8), issue(9, "awaiting_verification", { stuck: { kind: "weather", reason: "Rain" } }), issue(10, "awaiting_measurement", { stuck: { kind: "information", reason: "The change is in. Its measured results are not there yet." } })]);
   const said = number => { const row = page.body.querySelector(`[data-issue-number="${number}"]`);
     return [row.querySelector(".task-row__state").textContent, ...["stuck", "elsewhere", "reason"].map(key => row.querySelector(`small [data-key="${key}"]`)?.textContent ?? "")]; };
   assert.deepEqual([4, 5, 6, 7, 8, 9, 10].map(said), [
     ["Stuck", "Waits for other work", "", "Another gwt works on this task: other-mac."],
-    ["Stuck", "Waits for another task", "", "Waiting for #4."],
+    ["Stuck", "Waits for another task", "", "Waits until #4 is done."],
     ["Stuck", "Waits for a decision", "", "Which format?"],
     ["Stuck", "Waits for someone outside the project", "", "The vendor has not answered."],
     ["Stuck", "", "", "Written before kinds."],
     ["Stuck", "", "", "Rain"],
-    ["Stuck", "", "", "Awaiting measurement"],
+    ["Stuck", "Waits for information", "", "The change is in. Its measured results are not there yet."],
   ]);
   assert.equal(page.openDetail(claimed).querySelector('.issue-detail-status [data-key="reason"]').textContent,
     "Waits for other work: Another gwt works on this task: other-mac.");
@@ -483,7 +481,7 @@ test("what came of a queue change is said on the task where it was pressed, with
 
 test("a task nobody worked on yet shows its question, answered there, and what is on record (FR-076)", async t => {
   const replies = createUiStateStore(null), begun = new Set([2]);
-  const page = await mount({ surface: { taskReplies: replies, projectKey: "p", openTask: number => begun.has(number), taskAsked: ASKED } });
+  const page = await mount({ asked: ASKED, surface: { taskReplies: replies, projectKey: "p", openTask: number => begun.has(number) } });
   t.after(page.close);
   const entries = [issue(1, "needs_human"), issue(2)];
   page.show(entries);
@@ -644,6 +642,18 @@ test("AC-042: a failed issue says what happened, its impact and the next step wi
   assert.doesNotMatch(page.body.textContent, /issue\.monitor\.|workspace\./);
 });
 
+test("a question supersedes the previous failure in the list and detail", async t => {
+  const page = await mount({ windows: [agent("asks", 4, { status: "waiting" })] });
+  t.after(page.close);
+  const entry = issue(4, "agent_failed", { error_message: "Old failure" });
+  page.surface.applySchedulerInbox([{ issue: { number: 4, state: "open" }, state: "agent_failed", error_message: entry.error_message }]);
+  page.show([entry]);
+  assert.deepEqual(page.rows(), [[4, "Needs you"]]);
+  const pane = page.openDetail(entry);
+  assert.equal(Boolean(pane.querySelector(".issue-detail-failure")), false);
+  assert.doesNotMatch(page.body.textContent, /Old failure|return the issue to the queue/i);
+});
+
 test("a merged task is done although its agent's window is still open", async t => {
   const page = await mount({ windows: [agent("a", 3, { status: "idle" }), agent("b", 4, { status: "running" }), agent("c", 5, { status: "idle" })] });
   t.after(page.close);
@@ -702,7 +712,7 @@ test("a task's details stand between its theme and its spec, in words for a task
 
 test("AC-043: the detail leads to Home and to the theme; nothing is sent from here", async t => {
   const calls = [];
-  const page = await mount({ surface: { taskAsked: ASKED,
+  const page = await mount({ asked: ASKED, surface: {
     openDecisions: () => calls.push("decisions"), askProjectManager: value => calls.push(value), openTheme: number => calls.push(number),
     parentThemeForIssue: () => ({ number: 90, title: "Checkout", url: "https://example.test/90", total: 2, completed: 1 }),
   } });
@@ -1112,6 +1122,20 @@ test("an issue that closed is not in line, although the queue still lists it", a
   assert.match(pane.textContent, /This issue is closed/);
   assert.match(pane.textContent, /Finished/);
   assert.doesNotMatch(pane.textContent, /Queued|Next to start|Launch now/);
+});
+
+test("a newer standing after reopening supersedes the old closed detail", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const entry = issue(6);
+  page.show([entry]);
+  const pane = page.openDetail({ ...entry, state: "closed" });
+  page.surface.applySchedulerInbox([{ issue: entry, state: "queued" }]);
+  page.surface.applySchedulerStatus({ enabled: true, terminal_queue: [{ number: 6 }] });
+  page.surface.renderKnowledgeBridge("win-1");
+  assert.deepEqual(page.rows(), [[6, "Queued · 1"]]);
+  assert.match(pane.querySelector(".issue-detail-status").textContent, /Queued/);
+  assert.doesNotMatch(pane.querySelector(".issue-detail-status").textContent, /Finished|Closed/);
 });
 
 test("a pull request that was open when the task ended is not said to be open", async t => {

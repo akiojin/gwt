@@ -2188,7 +2188,10 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             // permission, rate-limit and other GraphQL failures stay intact.
             if matches!(
                 query,
-                FETCH_ISSUE_QUERY | FETCH_ISSUE_UPDATED_AT_QUERY | FETCH_ISSUE_PLACEMENT_QUERY
+                FETCH_ISSUE_QUERY
+                    | FETCH_ISSUE_UPDATED_AT_QUERY
+                    | FETCH_ISSUE_PLACEMENT_QUERY
+                    | ISSUE_UPDATE_PERMISSION_QUERY
             ) && errs.as_array().is_some_and(|errors| {
                 !errors.is_empty()
                     && errors.iter().all(|error| {
@@ -3630,6 +3633,15 @@ query($owner:String!,$repo:String!,$number:Int!,$after:String){
 }
 "#;
 
+const ISSUE_UPDATE_PERMISSION_QUERY: &str = r#"
+query($owner:String!, $repo:String!, $number:Int!) {
+  repository(owner:$owner, name:$repo) {
+    issue(number:$number) { __typename viewerCanUpdate }
+  }
+  rateLimit { cost remaining resetAt nodeCount }
+}
+"#;
+
 const FETCH_ISSUE_UPDATED_AT_QUERY: &str = r#"
 query($owner:String!,$repo:String!,$number:Int!){
   rateLimit{cost remaining resetAt nodeCount}
@@ -3731,6 +3743,88 @@ query($owner:String!,$repo:String!,$number:Int!){
 }
 "#;
 
+impl<T: HttpTransport> HttpIssueClient<T> {
+    fn fetch_issue_pages(
+        &self,
+        number: IssueNumber,
+        compare_page_revisions: bool,
+    ) -> Result<IssueSnapshot, ApiError> {
+        let operation = "fetch issue comments";
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = HashSet::new();
+        let mut completed_pages = 0;
+        let mut snapshot: Option<IssueSnapshot> = None;
+        loop {
+            let value = self.graphql(
+                FETCH_ISSUE_QUERY,
+                json!({
+                    "owner": self.owner,
+                    "repo": self.repo,
+                    "number": number.0,
+                    "after": cursor,
+                }),
+            )?;
+            let issue = value
+                .pointer("/data/repository/issue")
+                .filter(|issue| !issue.is_null())
+                .ok_or(ApiError::NotFound(number))?;
+            if issue["__typename"] == "PullRequest" {
+                return Err(ApiError::PullRequestInsteadOfIssue(number));
+            }
+            let (_, has_next, next_cursor) = page_connection(issue, &["comments"], operation)
+                .map_err(|error| remap_partial_page(error, completed_pages))?;
+            let page = parse_graphql_issue(issue)?;
+            if compare_page_revisions {
+                let problem = if page.number != number {
+                    Some("Issue number differs from the requested Issue")
+                } else if issue["body"].as_str().is_none() {
+                    Some("Issue body is missing")
+                } else if page.updated_at.0.trim().is_empty() {
+                    Some("Issue update time is missing")
+                } else if let Some(first) = &snapshot {
+                    if first.body != page.body {
+                        Some("Issue body differs from the first comment page")
+                    } else if first.updated_at != page.updated_at {
+                        Some("Issue update time differs from the first comment page")
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(problem) = problem {
+                    return Err(ApiError::Parse {
+                        operation: operation.into(),
+                        message: format!("comment page {}: {problem}", completed_pages + 1),
+                    });
+                }
+            }
+            if let Some(snapshot) = &mut snapshot {
+                snapshot.comments.extend(page.comments);
+            } else {
+                snapshot = Some(page);
+            }
+            completed_pages += 1;
+            if !has_next {
+                return Ok(snapshot.expect("first page parsed"));
+            }
+            let next_cursor = next_cursor
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| ApiError::PartialPage {
+                    operation: operation.to_string(),
+                    completed_pages,
+                })?;
+            if !seen_cursors.insert(next_cursor.to_string()) {
+                return Err(ApiError::PartialPage {
+                    operation: operation.to_string(),
+                    completed_pages,
+                });
+            }
+            cursor = Some(next_cursor.to_string());
+        }
+    }
+}
+
 impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
     fn fetch(
         &self,
@@ -3766,54 +3860,11 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
             }
         }
 
-        let operation = "fetch issue comments";
-        let mut cursor: Option<String> = None;
-        let mut seen_cursors = HashSet::new();
-        let mut completed_pages = 0;
-        let mut snapshot: Option<IssueSnapshot> = None;
-        loop {
-            let value = self.graphql(
-                FETCH_ISSUE_QUERY,
-                json!({
-                    "owner": self.owner,
-                    "repo": self.repo,
-                    "number": number.0,
-                    "after": cursor,
-                }),
-            )?;
-            let issue = value
-                .pointer("/data/repository/issue")
-                .filter(|issue| !issue.is_null())
-                .ok_or(ApiError::NotFound(number))?;
-            if issue["__typename"] == "PullRequest" {
-                return Err(ApiError::PullRequestInsteadOfIssue(number));
-            }
-            let (_, has_next, next_cursor) = page_connection(issue, &["comments"], operation)
-                .map_err(|error| remap_partial_page(error, completed_pages))?;
-            let page = parse_graphql_issue(issue)?;
-            if let Some(snapshot) = &mut snapshot {
-                snapshot.comments.extend(page.comments);
-            } else {
-                snapshot = Some(page);
-            }
-            completed_pages += 1;
-            if !has_next {
-                return Ok(FetchResult::Updated(snapshot.expect("first page parsed")));
-            }
-            let next_cursor = next_cursor
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| ApiError::PartialPage {
-                    operation: operation.to_string(),
-                    completed_pages,
-                })?;
-            if !seen_cursors.insert(next_cursor.to_string()) {
-                return Err(ApiError::PartialPage {
-                    operation: operation.to_string(),
-                    completed_pages,
-                });
-            }
-            cursor = Some(next_cursor.to_string());
-        }
+        self.fetch_issue_pages(number, false).map(FetchResult::Updated)
+    }
+
+    fn fetch_for_staged_cleanup(&self, number: IssueNumber) -> Result<IssueSnapshot, ApiError> {
+        self.fetch_issue_pages(number, true)
     }
 
     fn authenticated_login(&self) -> Result<Option<String>, ApiError> {
@@ -3929,6 +3980,25 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
                 return Ok(latest.and_then(|(_, assignment)| assignment));
             }
         }
+    }
+
+    fn viewer_can_update_issue(&self, number: IssueNumber) -> Result<bool, ApiError> {
+        let result = self.graphql(
+            ISSUE_UPDATE_PERMISSION_QUERY,
+            json!({"owner": self.owner, "repo": self.repo, "number": number.0}),
+        )?;
+        let issue = result
+            .pointer("/data/repository/issue")
+            .filter(|issue| !issue.is_null())
+            .ok_or(ApiError::NotFound(number))?;
+        if issue["__typename"] != "Issue" {
+            return Err(ApiError::Unexpected(
+                "Issue update permission returned an unexpected resource".into(),
+            ));
+        }
+        issue["viewerCanUpdate"].as_bool().ok_or_else(|| {
+            ApiError::Unexpected("GitHub did not report Issue body update permission".into())
+        })
     }
 
     fn patch_body(&self, number: IssueNumber, new_body: &str) -> Result<IssueSnapshot, ApiError> {

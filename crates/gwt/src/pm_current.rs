@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 mod reports;
 mod tasks;
 pub use reports::{
-    load_decisions, load_decisions_with, waiting_queue, PmReportsReader, WaitingQueue,
+    blocked_tasks, load_decisions, load_decisions_with, task_notes, waiting_queue, PmReportsReader,
+    WaitingQueue,
 };
 pub use tasks::{task_detail, PmTaskDetail, PmTaskOverview};
 

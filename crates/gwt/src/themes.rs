@@ -8,8 +8,8 @@
 //!
 //! The PM records themes from the Home conversation (Issue #7644, SPEC #7007
 //! T-026): a new theme is an Issue with [`THEME_LABEL`], a later decision is a
-//! comment on it, and both name the conversation turn they came from in a
-//! hidden marker so the theme leads back to it.
+//! comment on it. The published marker supports retries, and the project-local
+//! record links the theme to the conversation turn.
 
 use gwt_core::timestamp::UtcTimestamp;
 use gwt_github::client::THEME_LABEL;
@@ -86,6 +86,43 @@ pub struct ThemeSource {
     pub recorded_at: String,
 }
 
+/// A reference for retries of one publication. The conversation ids remain
+/// in the PM's project-local record.
+#[derive(Serialize, Deserialize)]
+struct PublishedThemeSource {
+    reference: String,
+    recorded_at: String,
+}
+
+impl PublishedThemeSource {
+    fn new(
+        source: &ThemeSource,
+        machine: &gwt_core::sharing::MachineId,
+        destination: &str,
+    ) -> Self {
+        let reference = gwt_core::public_identity::marker(
+            machine,
+            &format!(
+                "gwt published theme\n{destination}\n{}\n{}",
+                source.session_id, source.message_id,
+            ),
+        );
+        Self {
+            reference,
+            recorded_at: source.recorded_at.clone(),
+        }
+    }
+
+    fn matches(&self, body: &str, legacy: &ThemeSource) -> bool {
+        if let Some(publication) = theme_source_marker::<Self>(body) {
+            return publication.reference == self.reference;
+        }
+        parse_theme_source(body).is_some_and(|old| {
+            old.session_id == legacy.session_id && old.message_id == legacy.message_id
+        })
+    }
+}
+
 /// What the PM decided about one human turn (Issue #7644).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThemeDecision {
@@ -122,6 +159,12 @@ pub struct ThemeIssueView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemeRefusal(pub String);
 
+impl From<std::io::Error> for ThemeRefusal {
+    fn from(error: std::io::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
 impl From<ApiError> for ThemeRefusal {
     fn from(error: ApiError) -> Self {
         Self(match error {
@@ -142,6 +185,23 @@ pub fn load_themes_view(
     now: UtcTimestamp,
 ) -> Result<ThemesView, ThemeRefusal> {
     Ok(themes_view(client.list_themes()?, now))
+}
+
+/// Restore the conversation link from this project's local theme decisions.
+pub fn attach_local_theme_sources(view: &mut ThemesView, repo: &std::path::Path) -> std::io::Result<()> {
+    let entries = view.themes.iter_mut().chain(&mut view.ended);
+    let missing = entries
+        .filter(|theme| theme.recorded_from.is_none())
+        .collect::<Vec<_>>();
+    let numbers = missing.iter().map(|theme| theme.number).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut sources = crate::cli::hook::pm_reporting::local_theme_sources(repo, &numbers)?;
+    for theme in missing {
+        theme.recorded_from = sources.remove(&theme.number);
+    }
+    Ok(())
 }
 
 /// Delete one theme and answer with the themes that remain. The number must
@@ -242,7 +302,16 @@ pub fn record_theme(
     client: &dyn IssueClient,
     decision: &ThemeDecision,
     source: &ThemeSource,
+    machine: Option<&gwt_core::sharing::MachineId>,
+    project: &str,
 ) -> Result<Option<u64>, ThemeRefusal> {
+    let publication = |destination: &str| {
+        machine
+            .map(|machine| {
+                PublishedThemeSource::new(source, machine, &format!("{project}\n{destination}"))
+            })
+            .ok_or_else(|| ThemeRefusal("The local theme publication identity is unavailable.".into()))
+    };
     match decision {
         ThemeDecision::Create {
             title,
@@ -250,22 +319,21 @@ pub fn record_theme(
             done_when,
         } => {
             let done_when = checked_done_when(done_when)?;
+            let title = crate::process::public_text(title.trim())?;
+            let publication = publication(&format!("create:{title}"))?;
             // A create whose reply was lost, or whose local record failed, is
             // run again: the theme it left behind is the answer.
             let recorded = client.list_recent_open_issues()?.into_iter().find(|issue| {
-                issue.title.trim() == title.trim()
+                issue.title.trim() == title
                     && issue.labels.iter().any(|label| label == THEME_LABEL)
-                    && parse_theme_source(&issue.body).is_some_and(|recorded| {
-                        recorded.session_id == source.session_id
-                            && recorded.message_id == source.message_id
-                    })
+                    && publication.matches(&issue.body, source)
             });
             if let Some(theme) = recorded {
                 return Ok(Some(theme.number.0));
             }
             let issue = client.create_issue(
-                title,
-                &recorded_theme_body(summary, &done_when, source),
+                &title,
+                &crate::process::public_text(&recorded_theme_body(summary, &done_when, &publication))?,
                 &[THEME_LABEL.to_string()],
             )?;
             Ok(Some(issue.number.0))
@@ -281,7 +349,21 @@ pub fn record_theme(
                     "Issue #{number} is not a theme of this project, so nothing was recorded on it."
                 )));
             }
-            client.create_comment(IssueNumber(*number), &recorded_note(note, source))?;
+            let publication = publication(&format!("update:{number}"))?;
+            let gwt_github::FetchResult::Updated(theme) = client.fetch(IssueNumber(*number), None)?
+            else {
+                return Err(ThemeRefusal(
+                    "The theme could not be read before adding its note.".into(),
+                ));
+            };
+            if !theme
+                .comments
+                .iter()
+                .any(|comment| publication.matches(&comment.body, source))
+            {
+                let note = crate::process::public_text(&recorded_note(note, &publication))?;
+                client.create_comment(IssueNumber(*number), &note)?;
+            }
             Ok(Some(*number))
         }
         ThemeDecision::None { .. } | ThemeDecision::Declined { .. } => Ok(None),
@@ -291,7 +373,7 @@ pub fn record_theme(
 /// The body of a theme recorded from the conversation: the summary first, so
 /// the screen's description is the summary, then where it came from, then what
 /// the theme is done when.
-pub fn recorded_theme_body(summary: &str, done_when: &[String], source: &ThemeSource) -> String {
+fn recorded_theme_body(summary: &str, done_when: &[String], source: &PublishedThemeSource) -> String {
     let mut body = recorded_note(summary, source);
     let section = ending::done_when_section(done_when);
     if !section.is_empty() {
@@ -301,7 +383,7 @@ pub fn recorded_theme_body(summary: &str, done_when: &[String], source: &ThemeSo
     body
 }
 
-fn recorded_note(text: &str, source: &ThemeSource) -> String {
+fn recorded_note(text: &str, source: &PublishedThemeSource) -> String {
     let marker = serde_json::to_string(source).unwrap_or_default();
     format!(
         "{}\n\nRecorded automatically from the PM conversation on Home ({}).\n\n{SOURCE_MARKER}{} -->\n",
@@ -314,6 +396,10 @@ fn recorded_note(text: &str, source: &ThemeSource) -> String {
 
 /// The conversation turn named in a theme body or comment, if any.
 pub fn parse_theme_source(body: &str) -> Option<ThemeSource> {
+    theme_source_marker(body)
+}
+
+fn theme_source_marker<T: serde::de::DeserializeOwned>(body: &str) -> Option<T> {
     let (_, rest) = body.split_once(SOURCE_MARKER)?;
     let (json, _) = rest.split_once("-->")?;
     serde_json::from_str(json.trim()).ok()
@@ -493,6 +579,10 @@ mod tests {
         }
     }
 
+    fn fixture_machine() -> gwt_core::sharing::MachineId {
+        "fixture-installation".to_string().try_into().unwrap()
+    }
+
     #[test]
     fn a_created_theme_is_a_labelled_issue_that_names_its_conversation() {
         let client = FakeIssueClient::new();
@@ -505,6 +595,8 @@ mod tests {
                 done_when: vec!["- The PM answers on Home".into(), " ".into()],
             },
             &source(),
+            Some(&fixture_machine()),
+            "fixture-project",
         )
         .unwrap()
         .expect("a created theme has a number");
@@ -523,7 +615,9 @@ mod tests {
             theme_summary(&issue.body),
             "Make Home the place to talk to the PM."
         );
-        assert_eq!(parse_theme_source(&issue.body), Some(source()));
+        assert!(parse_theme_source(&issue.body).is_none());
+        assert!(!issue.body.contains("pm-session"));
+        assert!(!issue.body.contains("native-turn"));
         assert!(issue.body.contains("PM conversation"));
         assert_eq!(
             theme_words(&issue.body).done_when,
@@ -540,15 +634,17 @@ mod tests {
             done_when: Vec::new(),
         };
         client.fail_next_create_issue_reply(ApiError::Network("reset".into()));
-        assert!(record_theme(&client, &create("Rebuild the GUI"), &source()).is_err());
+        assert!(record_theme(&client, &create("Rebuild /Users/example-fixture/work/gui"), &source(), Some(&fixture_machine()), "fixture-project").is_err());
 
-        let again = record_theme(&client, &create("Rebuild the GUI"), &source()).unwrap();
+        let again = record_theme(&client, &create("Rebuild /Users/example-fixture/work/gui"), &source(), Some(&fixture_machine()), "fixture-project").unwrap();
 
-        assert_eq!(client.list_themes().unwrap().themes.len(), 1);
+        let themes = client.list_themes().unwrap().themes;
+        assert_eq!(themes.len(), 1);
+        assert_eq!(themes[0].title, "Rebuild ~/work/gui");
         assert_eq!(again, Some(1));
         // Another theme of the same message is no repeat.
         assert_eq!(
-            record_theme(&client, &create("Search"), &source()).unwrap(),
+            record_theme(&client, &create("Search"), &source(), Some(&fixture_machine()), "fixture-project").unwrap(),
             Some(2)
         );
     }
@@ -565,7 +661,7 @@ mod tests {
         };
 
         assert_eq!(
-            record_theme(&client, &update(7), &source()).unwrap(),
+            record_theme(&client, &update(7), &source(), Some(&fixture_machine()), "fixture-project").unwrap(),
             Some(7)
         );
         let comments = client.comments(IssueNumber(7));
@@ -573,9 +669,13 @@ mod tests {
         assert!(comments[0]
             .body
             .starts_with("Decided: the PM view is removed."));
-        assert_eq!(parse_theme_source(&comments[0].body), Some(source()));
+        assert!(parse_theme_source(&comments[0].body).is_none());
+        assert!(!comments[0].body.contains("pm-session"));
+        assert!(!comments[0].body.contains("native-turn"));
+        assert_eq!(record_theme(&client, &update(7), &source(), Some(&fixture_machine()), "fixture-project").unwrap(), Some(7));
+        assert_eq!(client.comments(IssueNumber(7)).len(), 1);
 
-        let refusal = record_theme(&client, &update(8), &source()).unwrap_err();
+        let refusal = record_theme(&client, &update(8), &source(), Some(&fixture_machine()), "fixture-project").unwrap_err();
         assert!(refusal.0.contains("#8"), "{}", refusal.0);
         assert!(client.comments(IssueNumber(8)).is_empty());
     }
@@ -591,7 +691,7 @@ mod tests {
                 reason: "The user said not to make this a theme.".into(),
             },
         ] {
-            assert_eq!(record_theme(&client, &decision, &source()).unwrap(), None);
+            assert_eq!(record_theme(&client, &decision, &source(), Some(&fixture_machine()), "fixture-project").unwrap(), None);
         }
         assert!(client.call_log().is_empty());
     }
@@ -599,7 +699,10 @@ mod tests {
     #[test]
     fn the_view_says_which_conversation_recorded_a_theme() {
         let mut recorded = theme(7, &[]);
-        recorded.body = recorded_theme_body("Make Home the place to talk.", &[], &source());
+        recorded.body = format!(
+            "Make Home the place to talk.\n\n{SOURCE_MARKER}{} -->\n",
+            serde_json::to_string(&source()).unwrap(),
+        );
         let client = FakeIssueClient::new();
         client.seed_themes(vec![recorded, theme(9, &[(8, IssueState::Open)])]);
 

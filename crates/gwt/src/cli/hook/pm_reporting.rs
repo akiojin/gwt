@@ -793,6 +793,44 @@ pub(crate) fn theme_decisions_path(repo: &Path) -> PathBuf {
     project_store(repo).join("project-state/pm-theme-decisions.jsonl")
 }
 
+/// Read the recent locally recorded theme sources without using a public
+/// Issue or comment as proof of which private conversation created it.
+pub(crate) fn local_theme_sources(
+    repo: &Path,
+    numbers: &std::collections::BTreeSet<u64>,
+) -> io::Result<std::collections::BTreeMap<u64, crate::themes::ThemeSource>> {
+    use std::io::{BufRead, Read, Seek, SeekFrom};
+
+    const MAX_RECENT_BYTES: u64 = 1024 * 1024;
+    let mut file = match fs::File::open(theme_decisions_path(repo)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => return Err(error),
+    };
+    let start = file.metadata()?.len().saturating_sub(MAX_RECENT_BYTES);
+    file.seek(SeekFrom::Start(start))?;
+    let mut reader = io::BufReader::new(file.take(MAX_RECENT_BYTES));
+    if start > 0 {
+        // The tail can start in the middle of a record.
+        reader.read_until(b'\n', &mut Vec::new())?;
+    }
+    let mut sources = std::collections::BTreeMap::new();
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        if !line.ends_with(b"\n") {
+            break; // An append can still be in progress.
+        }
+        let record: ThemeDecisionRecord = serde_json::from_slice(&line).map_err(io::Error::other)?;
+        line.clear();
+        if record.decision == "create" {
+            if let Some(number) = record.number.filter(|number| numbers.contains(number)) {
+                sources.insert(number, record.source);
+            }
+        }
+    }
+    Ok(sources)
+}
+
 /// Keep the decision and settle the turn's theme obligation. Called after the
 /// GitHub side of the decision succeeded.
 pub(crate) fn record_theme_decision(
@@ -1157,11 +1195,12 @@ mod tests {
             issue.labels,
             vec![gwt_github::client::THEME_LABEL.to_string()]
         );
-        let source = crate::themes::parse_theme_source(&issue.body).unwrap();
-        assert_eq!(
-            (source.session_id.as_str(), source.message_id.as_str()),
-            ("pm-session", "native-qa-turn")
-        );
+        assert!(crate::themes::parse_theme_source(&issue.body).is_none());
+        assert!(!issue.body.contains("pm-session"));
+        assert!(!issue.body.contains("native-qa-turn"));
+        let sources = local_theme_sources(&worktree, &[number].into_iter().collect()).unwrap();
+        let source = &sources[&number];
+        assert_eq!((source.session_id.as_str(), source.message_id.as_str()), ("pm-session", "native-qa-turn"));
         assert!(
             read_receipt(&worktree, "pm-session")
                 .unwrap()
@@ -2392,6 +2431,10 @@ mod tests {
         let delta = format!("[gwt] Monitor activity while the PM was idle (new needs_human). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).{suffix}");
         let idle = "[gwt] Agent idle: 修正担当 (#3932) | [gwt] Agent idle: 次の担当 (#5349). Reconcile pane.list and issue.monitor.status; steer the idle agents.";
         let escalations = " UNRESOLVED BLOCKED ESCALATIONS (1) — decide fresh launch / spec ruling / tool fix for each, then post the resolution with params.resolves: #2338 params.resolves:[\"blocked-entry\"] 依頼: fresh launch を手配してほしい";
+        let left = format!(
+            "[gwt] Agent idle: 修正担当 (#3932) still waits after 10 min, reminder 1 of 3{}",
+            crate::pm_registry::PM_AGENT_LEFT_WAKE_SUFFIX
+        );
         let long_idle = format!("[gwt] Agent idle: {}. Reconcile pane.list and issue.monitor.status; steer the idle agents.", "担当".repeat(120));
         let mut truncated_idle = format!("{long_idle}{escalations}");
         // Match the physical idle-delivery cap, including a partially delivered escalation tail.
@@ -2407,6 +2450,8 @@ mod tests {
             format!("{tick}{escalations} quoted: UNRESOLVED BLOCKED ESCALATIONS (1)\r"),
             format!("{idle}\r"),
             format!("{idle}{escalations}\r"),
+            format!("{left}\r"),
+            format!("{left}{escalations}\r"),
             format!(
                 "{}{escalations}\r",
                 idle.replace("修正担当", "UNRESOLVED BLOCKED ESCALATIONS (1) 修正担当")

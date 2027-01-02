@@ -4046,6 +4046,10 @@ pub struct SchedulerWindowObservation {
     /// Issue #4905: lets the daemon read delivery health while the GUI stalls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// What the agent does for its task (work-item-model-unification FR-018).
+    /// Missing from an older observer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_agent: Option<crate::task_state::TaskAgent<'static>>,
 }
 
 /// Issue #4084: the complete set of agent windows on one project tab at
@@ -4441,7 +4445,7 @@ pub struct SchedulerClearedRetryHold {
 /// SPEC-3431 FR-033: marks an inbox error as a deliberate stop rather than a
 /// failure, so FR-031 diagnostics can tell "the PM stopped this" apart from
 /// "this ran out of retries".
-const STOP_ONLY_REASON_PREFIX: &str = "stopped: ";
+pub(crate) const STOP_ONLY_REASON_PREFIX: &str = "stopped: ";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerLaunchRequest {
@@ -5113,6 +5117,10 @@ pub struct SchedulerAgentStatus {
     /// only a live monitor could have written.
     #[serde(default)]
     pub source: SchedulerStatusSource,
+    /// The agents of each task, as their windows were seen last
+    /// (work-item-model-unification FR-018). Missing while nobody sees them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_agents: Option<BTreeMap<u64, Vec<crate::task_state::TaskAgent<'static>>>>,
     pub queue: Vec<u64>,
     /// Issue #8526: queued Issues that wait for the PM's assignment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -7762,7 +7770,7 @@ pub(crate) fn wait_cap_has_time(wait: &AutonomousWaitDeclaration, now: &str) -> 
 }
 
 /// Whether `record`'s wait declaration still suspends stuck detection at `now`.
-fn autonomous_wait_in_force(record: &AutonomousIssueRecord, now: &str) -> bool {
+pub(crate) fn autonomous_wait_in_force(record: &AutonomousIssueRecord, now: &str) -> bool {
     !record
         .wait_control
         .as_ref()
@@ -18959,6 +18967,22 @@ impl SchedulerState {
         gwt_core::repo_hash::with_repo_identity_memo(|_| self.agent_status_projection_at(now))
     }
 
+    /// The agents that a window was seen of, by the Issue they work on. `None`
+    /// while no window was seen lately, or an older gwt saw them.
+    fn task_agents_at(
+        &self,
+        now: &str,
+    ) -> Option<BTreeMap<u64, Vec<crate::task_state::TaskAgent<'static>>>> {
+        let mut agents = BTreeMap::<_, Vec<_>>::new();
+        for window in &self.fresh_window_snapshot(now)?.windows {
+            if let Some(issue) = window.issue_number {
+                let agent = window.task_agent.clone()?;
+                agents.entry(issue).or_default().push(agent);
+            }
+        }
+        Some(agents)
+    }
+
     /// Open Issues that wait for something they lack. A theme only groups
     /// Issues, so it is never one that gets ready.
     fn not_ready_count(&self) -> usize {
@@ -18988,6 +19012,7 @@ impl SchedulerState {
             // Issue #4413: this is the live driver talking about itself. Only
             // a reader that failed to reach one may downgrade the provenance.
             source: SchedulerStatusSource::Daemon,
+            task_agents: self.task_agents_at(now),
             queue: self.queued_issue_numbers(),
             active_launches: self.active_issue_numbers(),
             occupied_slot_count: Some(self.occupied_slot_count()),
@@ -20631,14 +20656,14 @@ impl SchedulerState {
         diagnostic
     }
 
-    fn record_claim_update_success(&mut self, claim: &ClaimComment, now: &str) {
+    fn record_claim_update_success(&mut self, claim: &ClaimComment, owner: &str, now: &str) {
         let diagnostic = self
             .claim_diagnostics
             .entry(claim.issue_number)
             .or_default();
         diagnostic.state = SchedulerClaimHealth::Active;
         diagnostic.claim_id = Some(claim.claim_id.clone());
-        diagnostic.owner = Some(claim.owner.clone());
+        diagnostic.owner = Some(owner.to_string());
         diagnostic.expires_at = Some(claim.expires_at.clone());
         diagnostic.last_attempt_at = Some(now.to_string());
         diagnostic.last_success_at = Some(now.to_string());
@@ -20679,7 +20704,7 @@ impl SchedulerState {
         };
         match result {
             Ok(ClaimAcquireOutcome::Acquired(claim)) => {
-                self.record_claim_update_success(claim, now)
+                self.record_claim_update_success(claim, &claim.owner, now)
             }
             Ok(ClaimAcquireOutcome::Blocked(claim))
             | Ok(ClaimAcquireOutcome::Lost {
@@ -20730,7 +20755,9 @@ impl SchedulerState {
                 claim,
                 conflicting_claims,
             }) => {
-                self.record_claim_update_success(claim, now);
+                // The public owner may have been migrated. The pending
+                // release still uses the exact identity saved by the scheduler.
+                self.record_claim_update_success(claim, owner, now);
                 conflicting_claims
             }
             Ok(ClaimRenewOutcome::NotRenewed {
@@ -25175,7 +25202,7 @@ impl SchedulerState {
                             &effect.effect_id,
                             now,
                         ) {
-                            self.record_claim_update_success(&claim, now);
+                            self.record_claim_update_success(&claim, &claim.owner, now);
                             launches.extend(
                                 self.launch_request_for(&format!("launch:{}", effect.effect_id)),
                             );
@@ -30872,6 +30899,7 @@ impl SchedulerState {
                 snapshot.observed_at.clear();
                 for window in &mut snapshot.windows {
                     window.last_output_at = None;
+                    window.task_agent = None;
                 }
                 snapshot
                     .windows
@@ -35210,6 +35238,7 @@ mod tests {
                 unconfirmed_departures: Vec::new(),
                 source: SchedulerStatusSource::Daemon,
                 active_launches_incomplete: false,
+                task_agents: Default::default(),
                 queue: Vec::new(),
                 active_launches: Vec::new(),
                 occupied_slot_count: Some(0),
@@ -36875,6 +36904,7 @@ mod tests {
             hold_reason: None,
             last_output_at: None,
             session_id: None,
+            task_agent: None,
         }
     }
 
@@ -50861,6 +50891,7 @@ mod tests {
                     hold_reason: None,
                     last_output_at: None,
                     session_id: None,
+                    task_agent: None,
                 }],
             });
             scan_queued_candidates(&mut monitor, &[issue(42)], now);
@@ -50912,6 +50943,7 @@ mod tests {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             })
             .collect(),
         });
@@ -56936,6 +56968,7 @@ mod tests {
                 hold_reason: hold_reason.map(str::to_string),
                 last_output_at: last_output_at.map(str::to_string),
                 session_id: None,
+                task_agent: None,
             }],
         }
     }
@@ -66188,6 +66221,7 @@ mod tests {
             hold_reason: None,
             last_output_at: None,
             session_id: None,
+            task_agent: None,
         }
     }
 
@@ -66648,6 +66682,7 @@ mod tests {
                     ),
                     last_output_at: None,
                     session_id: None,
+                    task_agent: None,
                 },
                 idle_observation("tab-1::healthy-42", Some(42), WindowState::Running, false),
             ],

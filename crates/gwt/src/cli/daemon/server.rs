@@ -7758,6 +7758,7 @@ fn wait_refresh_preserves_an_accepted_idle_release() {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             }],
         });
     }
@@ -10622,6 +10623,8 @@ fn execute_scheduler_effect(
     };
     use gwt_github::IssueNumber;
 
+    // What an earlier version left to do ends under this computer's marker.
+    crate::process::current_claim_owner();
     match &effect.payload {
         crate::SchedulerEffectPayload::Unreadable { .. } => SchedulerEffectOutcome::VolatileDenied,
         crate::SchedulerEffectPayload::RerunFailedCi { target, .. } => {
@@ -11028,6 +11031,21 @@ fn verify_merged_evidence_grant(
     let Ok((client, repository)) = scheduler_http_client_with_repository(scope) else {
         return false;
     };
+    if !crate::merged_evidence_grant::confirms(
+        &crate::merged_evidence_grant::path(&scope.project_root),
+        &crate::merged_evidence_grant::ReviewTarget {
+            repository: repository.to_string(),
+            issue_number: dispatch.issue_number,
+            pr_number: dispatch.pr_number,
+            reviewed_sha: dispatch.reviewed_sha.clone(),
+            evidence_revision: revision.to_string(),
+            pm_session: resident_pm_session.to_string(),
+        },
+        comment_id,
+        gwt_core::timestamp::UtcTimestamp::now().timestamp(),
+    ) {
+        return false;
+    }
     let Ok(FetchResult::Updated(issue)) =
         client.fetch(gwt_github::IssueNumber(dispatch.issue_number), None)
     else {
@@ -11042,10 +11060,7 @@ fn verify_merged_evidence_grant(
         && issue.comments.iter().any(|comment| {
             comment.id.0 == comment_id
                 && comment.body.lines().next() == Some(expected.as_str())
-                && crate::session_launch::github_body_is_stamped_by_pm(
-                    &comment.body,
-                    resident_pm_session,
-                )
+
         })
         && matches!(
             fetch_pr_auto_merge_remote_state_in_repository(
@@ -13958,6 +13973,7 @@ mod agent_failure_source_contract_tests {
                     hold_reason: None,
                     last_output_at: None,
                     session_id: None,
+                    task_agent: None,
                 }],
             };
             monitor.record_window_snapshot(snapshot(if snapshot_first {
@@ -14250,6 +14266,7 @@ fn issue_4783_scan_commit_does_not_restore_a_binding_removed_by_verified_ownersh
             hold_reason: None,
             last_output_at: None,
             session_id: Some(session.id),
+            task_agent: None,
         }],
     });
     crate::scheduler_worker::reconcile_verified_live_launch_bindings(&mut scanned, &repo, &now);
@@ -29135,6 +29152,7 @@ exit 1
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             }],
         });
         assert_eq!(canonical.execution_settlement_issue_numbers(), vec![42]);

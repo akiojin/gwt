@@ -12,6 +12,7 @@ import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
+import { withStandings } from "./task-standings.mjs";
 import { createAgentActivityModel } from "../agent-activity-model.js";
 import {
   attentionForWorkspace,
@@ -62,10 +63,9 @@ test("Issue #4499 source exclusions and legacy states show triage with their act
 });
 
 test("Issue #4862 a deliberate stop stays Stopped despite stale window activity", async () => {
-  const { issueQueueColumn, issueRowStateModel } = await importSurfaceModule();
+  const { issueRowStateModel } = await importSurfaceModule();
   const entry = knowledgeEntry(4862, { monitor_state: "needs_human", error_message: "stopped: PM paused for investigation",
     readiness_diagnosis: "SessionStart readiness pending: stale warning" });
-  assert.equal(issueQueueColumn(entry, workRow()), "backlog");
   for (const status of ["running", "error"]) {
     const context = { entry, work: workRow(), inlineWindow: agentWindow("agent-1", 4862, { status }) };
     const model = issueRowStateModel(context);
@@ -78,10 +78,9 @@ test("Issue #4862 a deliberate stop stays Stopped despite stale window activity"
 });
 
 test("Issue #6994 measurement waits stay in Backlog and offer an explicit return to queue", async () => {
-  const { issueQueueColumn, issueRowStateModel } = await importSurfaceModule();
+  const { issueRowStateModel } = await importSurfaceModule();
   const entry = knowledgeEntry(6994, { monitor_state: "awaiting_measurement", queue_position: 1,
     exclusion_reason: "Waiting for one day of production observations: AC-4" });
-  assert.equal(issueQueueColumn(entry), "backlog", "queue membership must not relaunch a measurement wait");
   const model = issueRowStateModel({ entry });
   assert.deepEqual(model.primary, { key: "monitor:awaiting_measurement", label: "Awaiting measurement", tone: "idle" });
   assert.equal(model.secondary[0].label, entry.exclusion_reason);
@@ -89,10 +88,9 @@ test("Issue #6994 measurement waits stay in Backlog and offer an explicit return
 });
 
 test("Issue #7536 external verification waits stay in Backlog without a human decision", async () => {
-  const { issueQueueColumn, issueRowStateModel } = await importSurfaceModule();
+  const { issueRowStateModel } = await importSurfaceModule();
   const entry = knowledgeEntry(7536, { monitor_state: "awaiting_verification", queue_position: 1,
     exclusion_reason: "Only release, main or another host verification remains: AC-4" });
-  assert.equal(issueQueueColumn(entry), "backlog");
   const model = issueRowStateModel({ entry });
   assert.deepEqual(model.primary, { key: "monitor:awaiting_verification", label: "Awaiting verification", tone: "idle" });
   assert.equal(model.secondary[0].label, entry.exclusion_reason);
@@ -100,7 +98,7 @@ test("Issue #7536 external verification waits stay in Backlog without a human de
 });
 
 test("Issue #4862 launch diagnoses retain the cause and say what to do next in plain words", async () => {
-  const { issueQueueColumn, issueRowStateModel } = await importSurfaceModule();
+  const { issueRowStateModel } = await importSurfaceModule();
   for (const [monitor_state, error_message, recovery] of [
     ["launch_failed", "cannot launch successor of Work work-42: successor work-42-next has invalid lineage", "The branch belongs to older work. Close that work under Related Work, then return the issue to the queue."],
     ["agent_failed", "cannot launch successor of Work work-43: owner or execution container mismatch", "Another piece of work owns this branch. Check Related Work before starting again."],
@@ -111,34 +109,19 @@ test("Issue #4862 launch diagnoses retain the cause and say what to do next in p
   ]) {
     const model = issueRowStateModel({ entry: knowledgeEntry(4862, { monitor_state, error_message }) });
     assert.deepEqual(model.secondary.map(item => [item.key, item.label]), [["reason", error_message], ["recovery", recovery]]);
-    if (monitor_state === "needs_human") {
-      assert.equal(issueQueueColumn(knowledgeEntry(4862, { monitor_state, error_message }), workRow()), "backlog");
-    }
   }
 });
 
 test("Issue #6141 closed issues keep live sessions in Active until cleanup", async () => {
-  const { issueQueueColumn, issueRowStateModel } = await importSurfaceModule();
+  const { issueRowStateModel } = await importSurfaceModule();
   const entry = knowledgeEntry(6141, { state: "closed", monitor_state: "released" });
   const live = agentWindow("live", 6141);
-  assert.equal(issueQueueColumn(entry, null, true), "active");
-  assert.equal(issueQueueColumn(entry, workRow()), "done");
-  assert.equal(issueQueueColumn({ ...entry, monitor_state: "launched" }), "done");
-  assert.equal(issueQueueColumn(entry, null, { ...live, status: "stopped" }), "done");
-  assert.equal(issueQueueColumn(entry, null, { ...live, status: "error" }), "done");
   const model = issueRowStateModel({ entry, inlineWindow: live, localLive: true });
   assert.deepEqual(model.secondary.map(item => item.label), ["Closed", "Session cleanup pending"]);
 });
 
 test("AC34 recorded Work, launching and stale windows cannot prove a local live agent", async () => {
-  const { issueQueueColumn, issueRowStateModel } = await importSurfaceModule();
-  for (const monitor_state of [null, "launching", "launched"]) {
-    const entry = knowledgeEntry(4777, { monitor_state });
-    assert.equal(issueQueueColumn(entry, workRow({ active_agents: 18 })), "backlog");
-    assert.equal(issueQueueColumn(entry, null, agentWindow("stale", 4777)), "backlog");
-    assert.equal(issueQueueColumn(entry, null, true), "active", "only canonical local membership counts");
-  }
-  assert.equal(issueQueueColumn(knowledgeEntry(4777, { state: "closed" }), workRow()), "done");
+  const { issueRowStateModel } = await importSurfaceModule();
   const recorded = issueRowStateModel({ entry: knowledgeEntry(4777), work: workRow(),
     attention: { lane: "running" }, inlineWindow: agentWindow("stale", 4777), localLive: false });
   assert.equal(recorded.primary.label, "Recorded work");
@@ -218,15 +201,8 @@ test("Issue #6141 the Running count follows the displayed cards and errors expla
 });
 
 test("Issue #5491 judgment holds outrank stale Work activity but preserve live agents", async () => {
-  const { issueQueueColumn, issueRowStateModel } = await importSurfaceModule();
+  const { issueRowStateModel } = await importSurfaceModule();
   const reason = "Choose the publication scope before work can continue";
-  for (const monitor_state of ["needs_human", "blocked_by_claim"]) {
-    const entry = knowledgeEntry(5491, { monitor_state, queue_position: 2, error_message: reason });
-    assert.equal(issueQueueColumn(entry, workRow()), "backlog");
-    assert.equal(issueQueueColumn(entry, workRow(), true), "active");
-  }
-  assert.equal(issueQueueColumn(knowledgeEntry(5491), workRow({ status_category: "blocked" })), "backlog");
-  assert.equal(issueQueueColumn(knowledgeEntry(5491, { monitor_state: "launching" }), workRow({ status_category: "blocked" })), "backlog");
   const model = issueRowStateModel({ entry: knowledgeEntry(5491, { monitor_state: "needs_human", error_message: reason }) });
   assert.equal(model.primary.label, "Cannot go on by itself");
   assert.equal(model.secondary[0].label, reason);
@@ -318,7 +294,7 @@ async function makeFixture({ workspaceWindows = [], otherProjectWindows = [], pr
       issue_number: target.linked_issue_number ?? target.placement?.issue_number ?? null })),
   });
   setLiveAgents(localAgents);
-  const surface = mod.createKnowledgeKanbanSurface({
+  const surface = withStandings(mod.createKnowledgeKanbanSurface({
     scheduleFrame: run => { run(); return () => {}; },
     agentActivityModel: activity.model,
     send: (message) => sent.push(message),
@@ -358,7 +334,8 @@ async function makeFixture({ workspaceWindows = [], otherProjectWindows = [], pr
       return true;
     },
     openWorkspaceCleanup: (candidate, windowId) => calls.cleaned.push({ candidate, windowId }),
-  });
+  }), number => ({ agents: (activity.model.read().byIssue[number] ?? [])
+    .map(agent => runtimeStates[agent.window_id] ?? windows.find(item => item.id === agent.window_id)?.status ?? "running") }), [activity.model]);
   surface.mountKnowledgeWindow(issueWindow, body);
   const load = sent.find((message) => message.kind === "load_knowledge_bridge");
   assert.ok(load, "Issue surface requests its cache-backed rows");
@@ -806,7 +783,7 @@ test("a task's row says its state, what holds it and which pull request it has",
       related_work_refs: [{ id: "work-3671", branch: "work/issue-3671" }],
     }),
     knowledgeEntry(47, {
-      monitor_state: "needs_human",
+      monitor_state: "needs_human", stuck: { kind: "decision", reason: "Resolve blocker" },
       related_work_refs: [{ id: "work-47", branch: "work/issue-47" }],
     }),
     knowledgeEntry(50, {
