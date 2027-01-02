@@ -107,7 +107,7 @@ pub(super) fn admit<E: CliEnv>(
     let candidates = env
         .fetch_completion_pr_candidates(explicit_pr)
         .map_err(|error| match explicit_pr {
-            Some(number) => format!("PR #{number} read failed: {error}. Restore the read and retry completion."),
+            Some(number) => format!("PR #{number} read failed: {error}. Check the number, restore the read, and retry completion."),
             None => format!("owner PR read failed: {error}. Restore the read, or name the delivered PR through {selector}, and retry completion."),
         })?;
     let candidates: Vec<_> = candidates
@@ -1103,7 +1103,9 @@ mod tests {
             let code = super::super::build::run(&mut env, action, &mut out).unwrap();
             assert_eq!(code, 0, "{spec}: {out}");
             assert_eq!(
-                out.contains("still active") && out.contains("execution.complete with params.pr"),
+                out.contains("still active")
+                    && out.contains("through execution.complete; name the PR")
+                    && out.contains("params.pr:<number> only when"),
                 told,
                 "{spec}: {out}"
             );

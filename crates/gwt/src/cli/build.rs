@@ -791,7 +791,7 @@ fn note_active_execution(
 ) {
     if active_execution_of(worktree, session_id, owner) {
         out.push_str(&format!(
-            "{VERB}: the execution of #{owner} is still active; settle it through execution.complete with params.pr:<number>\n"
+            "{VERB}: the execution of #{owner} is still active; settle it through execution.complete; name the PR as params.pr:<number> only when that operation asks for it\n"
         ));
     }
 }
