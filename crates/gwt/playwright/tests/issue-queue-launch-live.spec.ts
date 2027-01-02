@@ -2778,7 +2778,7 @@ request.catch(() => {});
       }, { timeout: 90_000 }).toBe(true);
       expect(await preferences()).toMatchObject({ enabled: true, autonomous_mode: true });
       const foreignRow = issues.locator('[data-issue-number="44"]');
-      await expect(foreignRow).toContainText("Another gwt is working on this issue.");
+      await expect(foreignRow).toContainText("Another gwt works on this task: foreign-host/foreign-session.");
       await expect(foreignRow.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
       await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(1);
       await expect(issues.locator('[data-group="active"][data-issue-number="45"]')).toBeVisible();
