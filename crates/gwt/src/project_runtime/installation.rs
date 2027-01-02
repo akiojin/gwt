@@ -5222,9 +5222,8 @@ pub fn workspace_resume_context_for_work_item(
         Some(item) => WorkspaceResumeContext {
             title: super::workspace::non_empty_workspace_text(Some(&item.title)),
             owner: super::workspace::non_empty_workspace_text(item.owner.as_deref()),
-            summary: super::workspace::non_empty_workspace_text(item.summary.as_deref())
-                .or_else(|| super::workspace::non_empty_workspace_text(item.intent.as_deref())),
-            next_action: item.latest_next_action().map(str::to_string),
+            summary: super::workspace::non_empty_workspace_text(item.words_for_now()),
+            next_action: item.next_action_for_now().map(str::to_string),
         },
         None => WorkspaceResumeContext {
             title: None,

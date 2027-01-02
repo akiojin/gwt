@@ -977,30 +977,21 @@ fn handle_stop(
     run_value(event, "pm-request-intake", || {
         super::pm_request_intake::settle(IntentBoundaryEvent::Stop, worktree_root, current_session)
     });
+    run_value(event, "pm-answer-note", || {
+        super::pm_reporting::note_answer(worktree_root, current_session, input)
+    });
     // Every check runs once and one response names everything that holds this
     // Stop, so settling one reason never uncovers the next one.
-    let stop_checks: [(&str, StopCheck<'_>); 12] = [
+    let stop_checks: [(&str, StopCheck<'_>); 10] = [
+        // Issue #7644: each human PM turn ends with its Q&A report and a theme
+        // decision.
         (
             "pm-reporting-stop-check",
-            Box::new(|| super::pm_reporting::handle_stop(worktree_root, current_session)),
-        ),
-        // Issue #7644: each human PM turn ends with a theme decision.
-        (
-            "pm-theme-stop-check",
-            Box::new(|| super::pm_reporting::handle_theme_stop(worktree_root, current_session)),
+            Box::new(|| super::pm_reporting::handle_record_stop(worktree_root, current_session)),
         ),
         (
             "board-read-stop-check",
             Box::new(|| crate::board_read_receipts::pm_stop_check(worktree_root, current_session)),
-        ),
-        // SPEC-3431 FR-012: after the reporting obligation, the PM loop runs — for the
-        // PM every other stop gate is either exempt (FR-029) or fail-open, and
-        // the loop continuation must not be shadowed by one of them.
-        (
-            "pm-loop-stop-check",
-            Box::new(|| {
-                pm_loop_stop_check::handle_with_input(worktree_root, input, current_session)
-            }),
         ),
         // agent-seat-and-conversation FR-041: whoever called this agent into a
         // discussion waits for it.
@@ -1087,11 +1078,6 @@ fn handle_stop(
     let mut stop_warnings = Vec::new();
     let mut stop_reasons = Vec::new();
     for (handler, check) in stop_checks {
-        // The PM loop continues a turn that has nothing left to settle, and
-        // counts that continuation. It never joins another reason.
-        if handler == "pm-loop-stop-check" && !stop_reasons.is_empty() {
-            continue;
-        }
         match run_value(event, handler, check) {
             HookOutput::SystemMessage(warning) => stop_warnings.push(warning),
             HookOutput::StopBlock { reason } => stop_reasons.push(reason),
@@ -1131,6 +1117,9 @@ fn handle_stop(
             stop_warnings,
         ));
     }
+    run_value(event, "pm-turn-end", || {
+        pm_loop_stop_check::handle_stop(worktree_root, current_session)
+    });
     // Only a turn that really ends is announced on the Board and gets the
     // reminder: a held one goes on, and its reminder would never be shown.
     run_step(event, "coordination-event", || {

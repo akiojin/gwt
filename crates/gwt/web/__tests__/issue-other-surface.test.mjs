@@ -624,6 +624,24 @@ test("Workspace detail renders structured body sections without preformatted dum
   assert.match(text, /board-claim-1/);
 });
 
+// Issue #9839: what a work set out to do is no state of it once it is closed.
+test("a closed work tells its result, once, and neither its plan nor its next step", () => {
+  const standsOf = change => {
+    const fixture = createFixture(), projection = sampleProjection();
+    Object.assign(projection.works[0], { intent: "Wait for the check", next_action: "Ask again tomorrow",
+      summary: "Delivered in PR 8805", progress_summary: "Delivered in PR 8805", blocked_reason: "", ...change });
+    createSurface(fixture, projection).renderInto(fixture.body, fixture.windowData.id);
+    return [...fixture.body.querySelectorAll(".workspace-overview-detail-pane .workspace-detail-section")]
+      .find(section => section.querySelector(".workspace-detail-section-title")?.textContent === "Where it stands").textContent;
+  };
+  assert.match(standsOf({}), /Wait for the check.*Ask again tomorrow/);
+  for (const status_category of ["done", "discarded"]) {
+    const closed = standsOf({ status_category });
+    assert.doesNotMatch(closed, /Wait for the check|Ask again tomorrow/);
+    assert.equal(closed.split("Delivered in PR 8805").length, 2, closed);
+  }
+});
+
 // Issue #3697 AC-7: the Work event producer now carries pr_number / pr_url /
 // pr_state, but Linked Work printed the number as plain text and dropped the
 // URL, so the PR the Work is linked to was not reachable from the detail pane.

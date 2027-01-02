@@ -565,6 +565,62 @@ impl WorkItem {
         })
     }
 
+    /// When this Work closed, if its closing event tells. Without one nobody
+    /// knows whether its words came before or after the close.
+    fn told_closed_at(&self) -> Option<UtcTimestamp> {
+        self.current_terminal_event().map(|event| event.updated_at)
+    }
+
+    /// The summary that still holds (Issue #9839).
+    ///
+    /// The latest words of an open Work are a passing state, such as waiting
+    /// for a check. A close rarely brings words of its own, so what was said
+    /// before it must not go on as the state of a closed Work, nor become the
+    /// first words of the next one. A closed Work says what was reported at or
+    /// after its close, or else the result it recorded.
+    pub fn summary_for_now(&self) -> Option<&str> {
+        let Some(closed_at) = self.told_closed_at() else {
+            return said(&self.summary);
+        };
+        self.events
+            .iter()
+            .rev()
+            // A pause repeats what the Work said before it.
+            .filter(|event| event.kind != WorkEventKind::Pause && event.updated_at >= closed_at)
+            .find_map(|event| said(&event.summary))
+            .or_else(|| self.progress_for_now())
+    }
+
+    /// [`Self::summary_for_now`], or what an open Work set out to do.
+    pub fn words_for_now(&self) -> Option<&str> {
+        self.summary_for_now()
+            .or_else(|| said(&self.intent).filter(|_| self.told_closed_at().is_none()))
+    }
+
+    /// The progress an open Work made, or the result a closed one recorded. A
+    /// progress put together from passing words is no result.
+    pub fn progress_for_now(&self) -> Option<&str> {
+        if self.told_closed_at().is_none() {
+            return said(&self.progress_summary);
+        }
+        self.events
+            .iter()
+            .rev()
+            .find_map(|event| said(&event.progress_summary))
+    }
+
+    /// The next step, unless the Work closed after it was named.
+    pub fn next_action_for_now(&self) -> Option<&str> {
+        let Some(closed_at) = self.told_closed_at() else {
+            return self.latest_next_action();
+        };
+        self.events
+            .iter()
+            .rev()
+            .filter(|event| event.updated_at >= closed_at)
+            .find_map(|event| said(&event.next_action))
+    }
+
     /// #3065: the most recent non-empty `next_action` across this Work's
     /// events. Used to build a per-work-item resume context instead of
     /// reading the repo-shared current projection.
@@ -577,6 +633,10 @@ impl WorkItem {
                 .filter(|value| !value.is_empty())
         })
     }
+}
+
+fn said(words: &Option<String>) -> Option<&str> {
+    words.as_deref().filter(|words| !words.trim().is_empty())
 }
 
 /// Materialized collection of all Work items for one project, rebuilt by
@@ -688,6 +748,15 @@ impl WorkItemsProjection {
             return WorkEventApplyOutcome::RejectedSessionConflict;
         }
 
+        // Issue #9838: a PR record is stamped with the status its Work had on
+        // the host that made it, which may have closed the Work for itself
+        // alone. It says which PR belongs to the Work, never where it stands.
+        let new_status = match workspace_work_event_status(&event) {
+            WorkspaceStatusCategory::Done if event.kind == WorkEventKind::Pr => {
+                WorkspaceStatusCategory::Idle
+            }
+            status => status,
+        };
         let index = existing_index.unwrap_or_else(|| {
             self.work_items.push(WorkItem {
                 id: event.work_item_id.clone(),
@@ -699,7 +768,7 @@ impl WorkItemsProjection {
                 intent: event.intent.clone(),
                 summary: event.summary.clone(),
                 progress_summary: event.progress_summary.clone(),
-                status_category: workspace_work_event_status(&event),
+                status_category: new_status,
                 owner: event.owner.clone(),
                 created_at: event.updated_at,
                 updated_at: event.updated_at,
@@ -766,16 +835,18 @@ impl WorkItemsProjection {
         // Once a Work is discarded, subsequent events (heartbeat updates without
         // an explicit status_category) must not regress its runtime status; the
         // `discarded` flag is monotonic and never reset.
-        let new_status = workspace_work_event_status(&event);
         let explicit_done_resume = item.status_category == WorkspaceStatusCategory::Done
             && event.kind == WorkEventKind::Resume
             && event.status_category.is_some();
         let preserve_terminal = item.discarded
             || (item.status_category == WorkspaceStatusCategory::Done && !explicit_done_resume);
-        let preserve_sparse_update_status = existing_index.is_some()
-            && event.kind == WorkEventKind::Update
-            && event.status_category.is_none();
-        if !preserve_terminal && !preserve_sparse_update_status {
+        let preserve_reported_status = existing_index.is_some()
+            && match event.kind {
+                WorkEventKind::Update => event.status_category.is_none(),
+                WorkEventKind::Pr => true,
+                _ => false,
+            };
+        if !preserve_terminal && !preserve_reported_status {
             item.status_category = new_status;
         }
         if event.kind == WorkEventKind::Discard
@@ -1870,6 +1941,166 @@ mod tests {
             Some("MERGED"),
             "an older snapshot for the same PR must preserve its merge"
         );
+    }
+
+    /// Issue #9838: another host's PR record says how the Work stood there.
+    #[test]
+    fn pr_metadata_never_moves_a_work_to_another_status() {
+        let at = |hour: u32| {
+            format!("2026-12-21T{hour:02}:00:00Z")
+                .parse::<UtcTimestamp>()
+                .unwrap()
+        };
+        let pr_event = |hour, status| {
+            let mut pr = WorkEvent::new(WorkEventKind::Pr, "work-remote-pr", at(hour));
+            pr.status_category = status;
+            pr.execution_container = Some(WorkspaceExecutionContainerRef {
+                branch: Some("work/issue-9838".to_string()),
+                worktree_path: None,
+                pr_number: Some(8852),
+                pr_url: Some("https://example.test/pull/8852".to_string()),
+                pr_state: Some("OPEN".to_string()),
+            });
+            pr
+        };
+        for (now, reported) in [
+            (
+                WorkspaceStatusCategory::Active,
+                Some(WorkspaceStatusCategory::Done),
+            ),
+            (WorkspaceStatusCategory::Idle, None),
+            (
+                WorkspaceStatusCategory::Blocked,
+                Some(WorkspaceStatusCategory::Active),
+            ),
+        ] {
+            let mut projection = WorkItemsProjection::empty(at(9));
+            let mut start = WorkEvent::new(WorkEventKind::Start, "work-remote-pr", at(9));
+            start.status_category = Some(now);
+            start.execution_container = Some(WorkspaceExecutionContainerRef {
+                branch: Some("work/issue-9838".to_string()),
+                worktree_path: None,
+                pr_number: None,
+                pr_url: None,
+                pr_state: None,
+            });
+            projection.apply_event(start);
+            let recorded = pr_event(10, reported);
+            projection.apply_event(recorded.clone());
+
+            let item = &projection.work_items[0];
+            assert_eq!(item.status_category, now, "reported {reported:?}");
+            assert_eq!(item.completed_at, None);
+            let [container] = item.execution_containers.as_slice() else {
+                panic!("one container: {:?}", item.execution_containers);
+            };
+            assert_eq!(container.pr_number, Some(8852));
+            assert_eq!(container.pr_state.as_deref(), Some("OPEN"));
+            assert_eq!(
+                item.events.last(),
+                Some(&recorded),
+                "the record stays as it is"
+            );
+        }
+
+        // Closed here stays closed. A Work known from its PR alone is not closed
+        // by it, and starts when it starts here.
+        let mut projection = WorkItemsProjection::empty(at(9));
+        projection.apply_event(WorkEvent::new(WorkEventKind::Done, "work-remote-pr", at(9)));
+        projection.apply_event(pr_event(10, Some(WorkspaceStatusCategory::Active)));
+        assert_eq!(projection.work_items[0].completed_at, Some(at(9)));
+        assert!(projection.work_items[0].is_terminal());
+        let mut projection = WorkItemsProjection::empty(at(9));
+        projection.apply_event(pr_event(10, Some(WorkspaceStatusCategory::Done)));
+        assert!(!projection.work_items[0].is_terminal());
+        projection.apply_event(WorkEvent::new(
+            WorkEventKind::Start,
+            "work-remote-pr",
+            at(11),
+        ));
+        assert_eq!(
+            projection.work_items[0].status_category,
+            WorkspaceStatusCategory::Active
+        );
+    }
+
+    /// Issue #9839: waiting is a state of an open Work alone.
+    #[test]
+    fn a_finished_work_does_not_go_on_waiting() {
+        let at = |hour: u32| {
+            format!("2026-12-20T{hour:02}:00:00Z")
+                .parse::<UtcTimestamp>()
+                .unwrap()
+        };
+        let event = |kind, hour| WorkEvent::new(kind, "work-finished", at(hour));
+        let mut projection = WorkItemsProjection::empty(at(8));
+        let mut waiting = event(WorkEventKind::Update, 9);
+        waiting.intent = Some("Waiting for the check".to_string());
+        waiting.summary = Some("The check waits for its turn".to_string());
+        waiting.next_action = Some("Wait for the check".to_string());
+        projection.apply_event(event(WorkEventKind::Start, 8));
+        projection.apply_event(waiting.clone());
+        let work = |projection: &WorkItemsProjection| projection.work_items[0].clone();
+        assert_eq!(
+            work(&projection).words_for_now(),
+            Some("The check waits for its turn")
+        );
+
+        assert_eq!(
+            work(&projection).next_action_for_now(),
+            Some("Wait for the check")
+        );
+
+        for close in [WorkEventKind::Done, WorkEventKind::Discard] {
+            let mut without_result = projection.clone();
+            without_result.apply_event(event(close, 10));
+            // The stop of its agent repeats what the Work said last.
+            let mut stopped = event(WorkEventKind::Pause, 11);
+            stopped.summary = waiting.summary.clone();
+            without_result.apply_event(stopped);
+            let closed = work(&without_result);
+            assert_eq!(closed.words_for_now(), None, "neither words nor plan");
+            assert_eq!(closed.progress_for_now(), None, "no result was recorded");
+            assert_eq!(closed.next_action_for_now(), None);
+            assert!(
+                closed.events.contains(&waiting),
+                "the history keeps what was said"
+            );
+        }
+
+        let mut result = event(WorkEventKind::Update, 9);
+        result.progress_summary = Some("Delivered in PR 8805".to_string());
+        projection.apply_event(result);
+        let mut close = event(WorkEventKind::Done, 10);
+        close.status_category = Some(WorkspaceStatusCategory::Done);
+        projection.apply_event(close);
+        assert_eq!(
+            work(&projection).words_for_now(),
+            Some("Delivered in PR 8805")
+        );
+        let mut last = event(WorkEventKind::Update, 12);
+        last.summary = Some("Merged and released".to_string());
+        last.next_action = Some("Tell the owner".to_string());
+        projection.apply_event(last);
+        assert_eq!(
+            work(&projection).words_for_now(),
+            Some("Merged and released")
+        );
+        assert_eq!(
+            work(&projection).progress_for_now(),
+            Some("Delivered in PR 8805")
+        );
+        assert_eq!(
+            work(&projection).next_action_for_now(),
+            Some("Tell the owner")
+        );
+
+        // Opened again, it speaks for itself.
+        let mut resumed = event(WorkEventKind::Resume, 13);
+        resumed.status_category = Some(WorkspaceStatusCategory::Active);
+        resumed.summary = Some("Codex is running".to_string());
+        projection.apply_event(resumed);
+        assert_eq!(work(&projection).words_for_now(), Some("Codex is running"));
     }
 
     #[test]

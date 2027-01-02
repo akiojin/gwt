@@ -1208,7 +1208,7 @@ fn single_internal_prompt(text: &str) -> bool {
         {
             return !names.is_empty() && !names.contains(['\r', '\n']);
         }
-        if let Some(reasons) = body.strip_prefix("[gwt] Monitor activity while the PM was idle (")
+        if let Some(reasons) = body.strip_prefix(crate::pm_registry::PM_ACTIVITY_WAKE_PREFIX)
             .and_then(|body| body.strip_suffix("). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).")) {
             return !reasons.is_empty() && !reasons.contains(['\r', '\n']);
         }

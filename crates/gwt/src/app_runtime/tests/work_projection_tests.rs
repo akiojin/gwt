@@ -756,6 +756,44 @@ fn workspace_resume_context_prefers_work_item_over_shared_projection() {
     assert_eq!(context.owner.as_deref(), Some("Issue #42"));
     assert_eq!(context.next_action.as_deref(), Some("own next action"));
 
+    // Issue #9839: what the finished Work waited for does not open the next one.
+    let work_id = gwt_core::workspace_projection::canonical_work_id(
+        &project_state_root,
+        Some("work/foo"),
+        Some(&worktree),
+    )
+    .expect("canonical id");
+    let mut waiting = gwt_core::workspace_projection::WorkEvent::new(
+        gwt_core::workspace_projection::WorkEventKind::Update,
+        work_id.clone(),
+        now + time::Duration::seconds(1),
+    );
+    waiting.summary = Some("The check waits for its turn".to_string());
+    waiting.next_action = Some("Wait for the check".to_string());
+    let said = |event| {
+        record_legacy_workspace_work_event_for_test(&project_state_root, event)
+            .expect("record work event");
+        let context = super::super::workspace_resume_context_for_work_item(
+            &project_state_root,
+            Some("work/foo"),
+            &worktree,
+        );
+        (context.summary, context.next_action)
+    };
+    assert_eq!(
+        said(waiting),
+        (
+            Some("The check waits for its turn".to_string()),
+            Some("Wait for the check".to_string())
+        )
+    );
+    let done = gwt_core::workspace_projection::WorkEvent::new(
+        gwt_core::workspace_projection::WorkEventKind::Done,
+        work_id,
+        now + time::Duration::seconds(2),
+    );
+    assert_eq!(said(done), (None, None));
+
     // Unknown container: neutral context — never the shared identity.
     let fallback = super::super::workspace_resume_context_for_work_item(
         &project_state_root,
