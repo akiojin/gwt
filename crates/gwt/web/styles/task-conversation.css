@@ -60,6 +60,35 @@
   font-size: var(--type-xs);
 }
 .task-talk__agents button[aria-pressed="true"] { border-color: var(--color-focus-ring); background: var(--color-accent-soft); }
+/* Who worked on it before: one line, and a list that scrolls in itself. */
+.task-talk__history { flex: none; padding: var(--space-1) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-xs); }
+.task-talk__history ul { max-height: min(18rem, 40vh); margin: var(--space-1) 0; padding: 0; overflow-y: auto; list-style: none; }
+.task-talk__history li > button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-0-5) var(--space-3);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 32px;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+  background: none;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.task-talk__history li > button:hover { background: var(--color-surface-elevated); }
+.task-talk__history li > button[aria-current] { background: var(--color-accent-soft); }
+.task-talk__history :focus-visible { outline-offset: -2px; }
+.task-talk__history b { font-weight: 500; }
+.task-talk__when { min-width: 11rem; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.task-talk__about { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
+.task-talk__reading { display: flex; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-1) var(--space-2); }
+.task-talk__reading p { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: var(--space-0-5) var(--space-3); min-width: 0; }
+.task-talk__reading button { flex: none; }
 /* The theme and what the agent runs on, in one line that wraps. */
 .task-talk__glance {
   display: flex;
@@ -425,6 +454,9 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__composer p { grid-column: 1 / -1; padding-inline: var(--space-2); font-size: var(--type-xs); }
 
 @container (max-width: 760px) {
+  .task-talk__history { padding-inline: var(--space-1); }
+  .task-talk__history li > button { min-height: 44px; }
+  .task-talk__about { flex-basis: 100%; }
   .task-talk__head,
   .task-talk__agents,
   .task-talk > :is([data-reason], [data-together]),

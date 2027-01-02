@@ -17,6 +17,8 @@ import { notResumed } from "./task-sessions.js";
 //   { key, number, title,
 //     sessions: [{ id, name, tool, windowId, running, state, stateLabel, reason, facts, launch }],
 //     earlier: the same for those who worked on it before, the last one first,
+//     past: everyone who is not at work on it now, the last one first, also those
+//     in `sessions`, each with `worked`: { at, when, about },
 //     theme: { number, title } | null,
 //     tokens: what the whole task used, { reading, error, facts } | null,
 //     stop: { state, line, detail, busy, error } | null,
@@ -42,10 +44,12 @@ const EMPTY_SESSION = Object.freeze({
 });
 // What is written in a finished task becomes a new task that follows it.
 const NO_FOLLOW_UP = Object.freeze({ draft: "", asked: null, error: "", made: null });
-// `reached` counts the earlier agents whose conversation was asked for.
+// `reached` counts the earlier agents whose conversation was asked for. `past`
+// is the one picked in the work history: it is read alone, and who is selected
+// among the agents of now stays as it was (FR-091).
 // `sessions` and `followUps` (by task) also hold what a person wrote for tasks
 // that are not on the screen. `added` is the last task that was made.
-const EMPTY = Object.freeze({ task: null, writing: 0, reached: 0, selected: null, tab: null, sessions: {}, retrying: false, retryError: "", followUps: {}, added: null });
+const EMPTY = Object.freeze({ task: null, writing: 0, reached: 0, past: null, selected: null, tab: null, sessions: {}, retrying: false, retryError: "", followUps: {}, added: null });
 
 const LOST = "Not connected to gwt. Your text is kept; send it again when the connection is back.";
 const FOLLOW_UP_LOST = "The connection to gwt was lost. Your text is kept; sending it again does not make a second task.";
@@ -240,7 +244,17 @@ function withFilesReply(session, event) {
 }
 
 // Whose conversations stand on the screen.
-const shownSessions = ({ task, reached }) => task ? [...task.sessions, ...(task.earlier || []).slice(0, reached)] : [];
+const joinedSessions = ({ task, reached }) => task ? [...task.sessions, ...(task.earlier || []).slice(0, reached)] : [];
+function pastOf({ task, past }) {
+  const own = past ? task?.past?.find(({ id }) => id === past) : null;
+  return own ? joinedSessions({ task }).find(({ id }) => id === past) ?? own : null;
+}
+const shownSessions = state => { const past = pastOf(state); return past ? [past] : joinedSessions(state); };
+// Whose conversations are read and kept: also those a past one stands in front of.
+function keptSessions(state) {
+  const joined = joinedSessions(state), past = pastOf(state);
+  return past && !joined.some(({ id }) => id === past.id) ? [...joined, past] : joined;
+}
 
 function feedOf(task, shown, sessions, selected) {
   const several = shown.length > 1;
@@ -264,10 +278,17 @@ function feedOf(task, shown, sessions, selected) {
   return items;
 }
 
+// What stands at the end of a task's conversation now. It says nothing about an
+// agent of before, so it is left out while one of those is read.
+const NOTHING_NOW = Object.freeze({ notes: [], answers: [], failure: null, waits: [], place: null, stuck: null, githubStop: null, question: null, checks: null, answered: null,
+  finishedAt: "", result: null, decided: null });
+
 function taskConversationView(state) {
-  const { task } = state;
-  if (!task) return null;
-  const selected = task.sessions.find(session => session.id === state.selected) ?? task.sessions[0] ?? null;
+  const { task: now } = state;
+  if (!now) return null;
+  const past = pastOf(state), task = past ? { ...now, ...NOTHING_NOW, sessions: [past], earlier: [] } : now;
+  const current = now.sessions.find(session => session.id === state.selected) ?? now.sessions[0] ?? null, selected = past ?? current;
+  const working = now.sessions.filter(session => session.running);
   const own = selected && (state.sessions[selected.id] ?? EMPTY_SESSION);
   const shown = shownSessions(state), several = shown.length > 1;
   const running = Boolean(own?.record ? own.record.running : selected?.running);
@@ -311,9 +332,9 @@ function taskConversationView(state) {
     key: task.key, number: task.number ?? null, title: task.title, tab, several,
     tabs: readable && selected ? ["conversation", "terminal"] : [],
     // An agent without a window says why it did not go on in its record.
-    sessions: task.sessions, selected: selected && !selected.reason && !running ? { ...selected, reason: notResumed(own?.record?.not_resumed) || "" } : selected,
+    sessions: task.sessions, current, working: working.length > 1 ? working : [], history: now.past ?? [], past, selected: selected && !selected.reason && !running ? { ...selected, reason: notResumed(own?.record?.not_resumed) || "" } : selected,
     unreadable: Boolean(selected && unsupported(own)),
-    writing: state.writing, items, typing, notes: task.notes || [],
+    writing: state.writing, items, typing, notes: now.notes || [],
     loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, tokens: task.tokens ?? null, stop: task.stop ?? null, site: task.site ?? null, status: task.status ?? null, finishedAt: task.finishedAt || "", result: task.result ?? null, decided: task.decided ?? null, answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set([...reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
@@ -325,7 +346,8 @@ function taskConversationView(state) {
     output: running ? { state: "live" } : own?.output ?? { state: "loading" },
     asking,
     followUp: followUp && { draft: followUp.draft, busy: followUp.asked !== null, error: followUp.error, made: followUp.made },
-    composer: !selected || followUp ? null : {
+    // Only who is there now takes a text (FR-025).
+    composer: !selected || followUp || !now.sessions.includes(selected) ? null : {
       sessionId: selected.id, name: selected.name, draft: own.draft, sending: own.sending !== null, error: own.sendError,
       // What is written while it asks one thing is the answer to that.
       answers: Boolean(question?.onePress),
@@ -406,7 +428,8 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
   }
   // What the state still lacks is asked for here, one read at a time each. A
   // change that arrives during a read is read once more after it.
-  function followUp({ task, reached, tab, selected, sessions }) {
+  function followUp(current) {
+    const { tab, sessions } = current, selected = pastOf(current)?.id ?? current.selected;
     // Its files have their places, so the message goes now, once, also when
     // the person looks at another task meanwhile.
     const placed = Object.keys(sessions).find(id => sessions[id].sending?.placed);
@@ -415,7 +438,7 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       deliver(placed);
       return;
     }
-    for (const identity of shownSessions({ task, reached })) {
+    for (const identity of keptSessions(current)) {
       const session = sessions[identity.id] ?? EMPTY_SESSION;
       // The last output is large, so it is read when its terminal is looked at.
       const looked = (tab === "terminal" || unsupported(session)) && selected === identity.id;
@@ -447,16 +470,17 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     state.update(current => {
       const base = same ? current : leaveTask(current);
       if (!task) return base;
-      const shown = new Map(shownSessions(base).map(session => [session.id, session]));
+      const shown = new Map(joinedSessions(base).map(session => [session.id, session])), known = new Map(keptSessions(base).map(session => [session.id, session]));
       // Who left keeps the place in the conversation when another agent starts.
       const reached = Math.max(0, ...(task.earlier || []).map(({ id }, index) => shown.has(id) ? index + 1 : 0));
-      const sessions = Object.fromEntries(shownSessions({ task, reached }).map(session => {
-        const own = base.sessions[session.id] ?? EMPTY_SESSION, before = shown.get(session.id);
+      const past = pastOf({ task, past: base.past })?.id ?? null;
+      const sessions = Object.fromEntries(keptSessions({ task, reached, past }).map(session => {
+        const own = base.sessions[session.id] ?? EMPTY_SESSION, before = known.get(session.id);
         return [session.id, before && (before.running !== session.running || before.state !== session.state) ? { ...own, stale: true } : own];
       }));
       // A retry is over when the reason to retry changed.
       const retried = JSON.stringify(base.task?.failure ?? null) !== JSON.stringify(task.failure ?? null);
-      return { ...base, sessions: { ...writtenFor(base.sessions), ...sessions }, reached, task: { ...task, sessions: task.sessions.map(session => kept(shown.get(session.id), session)),
+      return { ...base, sessions: { ...writtenFor(base.sessions), ...sessions }, reached, past, task: { ...task, sessions: task.sessions.map(session => kept(shown.get(session.id), session)),
         notes: (task.notes || []).map((note, index) => kept(base.task?.notes[index], note)) },
         selected: task.sessions.some(({ id }) => id === base.selected) ? base.selected : task.sessions[0]?.id ?? null,
         retrying: base.retrying && !retried, retryError: retried ? "" : base.retryError };
@@ -471,14 +495,16 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
 
   function look(change) {
     state.update(current => {
-      const next = { ...current, ...change }, session = next.sessions[next.selected];
-      return session?.output?.state === "error" ? withSession(next, next.selected, { ...session, output: null }) : next;
+      const next = { ...current, ...change }, id = pastOf(next)?.id ?? next.selected, session = next.sessions[id];
+      return session?.output?.state === "error" ? withSession(next, id, { ...session, output: null }) : next;
     });
   }
   const actions = {
     openTab(tab) { look({ tab }); },
-    select(id, tab) { look(tab ? { selected: id, tab } : { selected: id }); },
-    showTerminal(sessionId) { look({ selected: sessionId, tab: "terminal" }); },
+    select(id, tab) { look({ selected: id, past: null, ...(tab ? { tab } : {}) }); },
+    showTerminal(sessionId) { look({ selected: sessionId, past: null, tab: "terminal" }); },
+    // One of the work history, or null to go back to the task as it is now.
+    readPast(id) { look({ past: id }); },
     // A text that was begun elsewhere goes on in the box, after what stands there.
     continueDraft(text) {
       const { followUp, composer } = store.read() ?? {}, joined = before => [before, text].filter(Boolean).join(before && !/\s$/.test(before) ? "\n" : "");
@@ -533,7 +559,7 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       state.update(current => withFollowUp(current, task.key, { asked: asked ? sequence : null, error: asked ? "" : LOST }));
     },
     loadOlder() {
-      const { task, reached, sessions } = state.read(), shown = shownSessions({ task, reached });
+      const { task, reached, sessions } = state.read(), shown = shownSessions(state.read()), past = pastOf(state.read());
       let any = false;
       for (const { id } of shown) {
         const session = sessions[id];
@@ -543,7 +569,7 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
         any ||= asked;
       }
       // Nothing older is left of these, so the one who worked before follows.
-      if (!shown.some(({ id }) => sessions[id]?.hasOlder) && reached < (task?.earlier?.length ?? 0)) {
+      if (!past && !shown.some(({ id }) => sessions[id]?.hasOlder) && reached < (task?.earlier?.length ?? 0)) {
         state.update(current => ({ ...current, reached: reached + 1 }));
         any = true;
       }

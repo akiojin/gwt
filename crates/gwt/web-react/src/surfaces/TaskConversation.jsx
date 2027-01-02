@@ -402,6 +402,28 @@ function TaskTokens({ tokens }) {
 
 // What matters of the agent at a glance; the rest is behind "Session".
 const SHOWN_FACTS = ["Level", "Kind", "Reasoning", "Model", "Context left"];
+// Everyone who worked on the task before, in one line that opens (FR-091). Who
+// is picked is read alone, and the task as it is now is one press away.
+function WorkHistory({ view, actions }) {
+  const { history, past } = view, [open, setOpen] = useState(false), line = useRef(null);
+  if (!history.length) return null;
+  const worked = ({ name, state, stateLabel, worked: { when, about } }) => <>
+    <span className="task-talk__when">{when || "Time not recorded"}</span><b>{name}</b>
+    {["error", "interrupted"].includes(state) ? <Status session={{ state, stateLabel }} /> : null}
+    <span className="task-talk__about">{about || "Work not recorded"}</span></>;
+  return (
+    <div className="task-talk__history">
+      <button type="button" className="task-talk__line" data-action="work-history" aria-expanded={open} ref={line} onClick={() => setOpen(!open)}>
+        <b>Work history</b><span>{history.length}</span><span className="task-talk__mark" aria-hidden="true">{open ? "▴" : "▾"}</span></button>
+      {open ? <ul aria-label="Who worked on this task before">{history.map(session => <li key={session.id}>
+        <button type="button" data-past={session.id} aria-current={session.id === past?.id || undefined}
+          onClick={() => { focusElement(line.current); setOpen(false); actions.readPast(session.id); }}>{worked(session)}</button></li>)}</ul> : null}
+      {past ? <div className="task-talk__reading" role="status" data-reading-past={past.id}><p>{worked(past)}</p>
+        <button type="button" className="wizard-button is-compact" data-action="leave-past" onClick={() => { focusElement(line.current); actions.readPast(null); }}>Back to the task</button></div> : null}
+    </div>
+  );
+}
+
 function Glance({ view, actions }) {
   const facts = SHOWN_FACTS.map(name => view.selected?.facts?.find(([label]) => label === name)).filter(Boolean);
   if (!facts.length && !view.theme) return null;
@@ -616,7 +638,8 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
   const takesFiles = view?.tab === "conversation" && view.composer && !view.composer.blocked && !view.composer.sending && !view.composer.answers;
   const drop = useFileDrop(takesFiles ? actions.addFiles : null);
   if (!view) return null;
-  const { selected } = view;
+  // What the task does now is told and stopped here, whoever is read below.
+  const { selected, current } = view;
   // Where the screen is narrow the details lie over the conversation, so a
   // press on a tab puts them away.
   const openTab = tab => {
@@ -629,31 +652,32 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
       <header className="task-talk__head">
         {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>‹<span> Tasks</span></button> : null}
         <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
-        {view.status ? <Status session={view.status} /> : view.sessions.length < 2 && selected?.stateLabel ? <Status session={selected} /> : null}
+        {view.status ? <Status session={view.status} /> : !view.working.length && current?.stateLabel ? <Status session={current} /> : null}
         {view.tabs.length || (view.number && actions.openIssue) ? <div className="settings-segment task-talk__tabs" role="group" aria-label="View" ref={tabs}>
           {view.tabs.map(tab => <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => openTab(tab)}>{TABS[tab]}</button>)}
           {view.number && actions.openIssue ? <button type="button" data-action="open-issue" aria-pressed={false} title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Details</button> : null}
         </div> : null}
         {selected?.facts?.length ? <button type="button" className="text-button" data-action="facts" aria-expanded={facts} onClick={() => setFacts(!facts)}>Session</button> : null}
-        {selected?.running && selected.windowId && !["saving", "not_saved"].includes(view.stop?.state) ? <button type="button" className="wizard-button is-compact" data-action="stop" ref={stopButton} aria-expanded={stopping === selected.id}
-          onClick={() => { setStopping(selected.id); setAfterStop(undefined); }}>Stop…</button> : null}
+        {current?.running && current.windowId && !["saving", "not_saved"].includes(view.stop?.state) ? <button type="button" className="wizard-button is-compact" data-action="stop" ref={stopButton} aria-expanded={stopping === current.id}
+          onClick={() => { setStopping(current.id); setAfterStop(undefined); }}>Stop…</button> : null}
       </header>
       {view.site && view.tab === "conversation" ? <Site site={view.site} /> : null}
       <Glance view={view} actions={actions} />
       {view.followUp ? null : <Progress session={selected} />}
       {view.stop && (view.stop.line || view.stop.busy || view.stop.error) ? <StopState stop={view.stop} actions={actions} /> : null}
-      {selected?.running && stopping === selected.id ? <Stop key={selected.id} first={afterStop} session={selected} number={view.number} actions={actions} onClose={() => { focusElement(stopButton.current); setStopping(null); }} /> : null}
-      {view.sessions.length > 1 ? <div className="task-talk__agents" role="group" aria-label="Agents on this task">{view.sessions.map(session => (
+      {current?.running && stopping === current.id ? <Stop key={current.id} first={afterStop} session={current} number={view.number} actions={actions} onClose={() => { focusElement(stopButton.current); setStopping(null); }} /> : null}
+      {view.working.length ? <div className="task-talk__agents" role="group" aria-label="Agents on this task">{view.working.map(session => (
         <button type="button" key={session.id} data-session={session.id} aria-pressed={session.id === selected.id} onClick={() => actions.select(session.id)}>
           <b>{session.name}</b>
           <Status session={session} /></button>))}</div> : null}
+      <WorkHistory key={view.key} view={view} actions={actions} />
       {selected?.paused ? <Paused asked={selected.paused} /> : null}
       {view.together?.length ? <p className="task-talk__quiet" data-together="">One agent does this task together with {view.together.map((other, index) => <span key={other}>{index ? ", " : ""}
         <button type="button" className="text-button" onClick={() => actions.openTask(other)}>#{other}</button></span>)}.</p> : null}
       <Stalled notes={view.notes} />
       {selected?.reason && !view.asking.some(({ sessionId }) => sessionId === selected.id) ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">
-        {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} reading={readIn === scene} onRead={() => setReadIn(scene)} askToStop={(id, next) => { actions.select(id); setStopping(id); setAfterStop(next); }} />}
+        {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={`${view.key} ${view.past?.id ?? ""}`} view={view} actions={actions} reading={readIn === scene} onRead={() => setReadIn(scene)} askToStop={(id, next) => { actions.select(id); setStopping(id); setAfterStop(next); }} />}
         {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><Glance view={view} actions={actions} /><SessionFacts facts={selected.facts} open={selected.open} openFact={actions.openFact} />
           {view.number && view.tokens ? <TaskTokens tokens={view.tokens} /> : null}</aside> : null}
       </div>

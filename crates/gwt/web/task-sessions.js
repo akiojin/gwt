@@ -3,7 +3,7 @@ import { clockTime, givenUp, issueRecord, sharedAgentOf, startWaitHelp, startWai
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
 import { standingView, waitingNow } from "./task-standing.js";
-import { waitInWords } from "./time-format.js";
+import { clockOf, dateAndClock, dateOf, waitInWords } from "./time-format.js";
 
 // One task as its screen needs it, from what the page already holds: the
 // windows and agents of the project, the roster's records and the issue's own
@@ -145,6 +145,17 @@ function lastActionOf(value) {
   return at ? `${starting(kind)} at ${clockTime(at)}` : value;
 }
 const plain = value => starting(String(value || "").replaceAll("_", " ").trim());
+
+// When an agent worked on the task and on what, as gwt recorded it
+// (task-conversation-screen FR-091). What nobody recorded stays empty.
+function workedOf(sessionId, record, startedAt, works) {
+  const began = record?.started_at ?? startedAt, ended = record?.ended_at, from = clockTime(began);
+  const until = dateOf(began) === dateOf(ended) ? clockOf(ended) : dateAndClock(ended);
+  const { row, child } = workOf(sessionId, works);
+  const own = [child, row].flatMap(work => work?.agents || []).find(agent => agent.session_id === sessionId && text(agent.title_summary));
+  return { at: Date.parse(began) || 0, when: from && until ? `${from} – ${until}` : from ? `Started ${from}` : until ? `Ended ${clockTime(ended)}` : "",
+    about: text(record?.title) || text(own?.title_summary) };
+}
 
 // What an agent's record still lacks: why its work is not finished.
 // The place an agent works in, and its own work there.
@@ -350,22 +361,24 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
       standsIn: running && !launch ? standInOf(telemetry?.by_window?.[window.id]) : null,
       unwatched: running && !launch ? unwatchedOf(sessionId, works) : null,
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
+      worked: running ? null : workedOf(sessionId, record, telemetry?.by_window?.[window.id]?.started_at, works),
       review, commits: telemetry?.by_window?.[window.id]?.ahead_of_base ?? null,
       facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId, check: check.fact }),
       open: openOf(sessionId, works, review ? null : automatic, check.open), progress: [...WAITS_FOR_CHECK.has(agent?.verification?.state) ? [["Checks", check.open]] : [], ...(running && !limited ? progressOf(sessionId, works) : [])],
     } }];
   });
-  let sessions = open.map(item => item.session).filter(Boolean);
-  if (sessions.some(session => session.running)) sessions = sessions.filter(session => session.running);
-  // Everyone who worked on it before, the last one first.
-  let earlier = members.flatMap(member => (member.history || []).filter(record => !loneWindow && record.issue_number === number).map(record => ({ member, record })))
-    .sort((left, right) => (Date.parse(right.record.started_at) || 0) - (Date.parse(left.record.started_at) || 0))
+  const here = open.map(item => item.session).filter(Boolean), working = here.filter(session => session.running);
+  // Everyone who worked on it before, the last one first, whether its window is
+  // still open or not. The same number in another repository is another task.
+  const past = loneWindow ? [] : here.filter(session => !session.running).concat(members.flatMap(member => (member.history || [])
+    .filter(record => record.issue_number === number && !record.other_repository).map(record => ({ member, record })))
     .map(({ member, record }) => ({ id: record.session_id, windowId: null, ...toolOf(record.provider, record.role === "review", toolName), running: false, state: "stopped", stateLabel: "Stopped",
-      reason: "", launch: null, facts: factsOf({ record, member, sessionId: record.session_id, startedAt: record.started_at }) }))
-    .filter(({ id }, index, all) => all.findIndex(session => session.id === id) === index);
+      reason: "", launch: null, worked: workedOf(record.session_id, record, undefined, works), facts: factsOf({ record, member, sessionId: record.session_id, startedAt: record.started_at }) })))
+    .filter(({ id }, index, all) => !working.some(session => session.id === id) && all.findIndex(session => session.id === id) === index)
+    .sort((left, right) => right.worked.at - left.worked.at);
   // With nobody at work, the last one who was: its conversation can go on.
-  if (!sessions.length) sessions = earlier.slice(0, 1);
-  earlier = earlier.filter(({ id }) => !sessions.some(session => session.id === id));
+  const sessions = working.length ? working : here.length ? here : past.slice(0, 1);
+  const earlier = past.filter(({ id }) => !sessions.some(session => session.id === id));
   const history = members.flatMap(member => (member.history || []).filter(record => !loneWindow && record.issue_number === number && record.role !== "review"))
     .map(record => ({ at: Date.parse(record.started_at) || 0, name: toolOf(record.provider, false, toolName).name })).sort((left, right) => right.at - left.at);
   // Keep failed launches in history without offering a retry during a live wait.
@@ -396,10 +409,10 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   if (place && status.drain) waits = [DRAINS, ...waits];
   if (place && !waits.length) waits = position === 1 ? NEXT : IN_LINE;
   const busy = sessions.some(session => BUSY.has(session.state));
-  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: busy || failure ? null : agentStuck(sessions, works), together: [], theme: null, question: null, notes: [] };
+  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, past, failure, stuck: busy || failure ? null : agentStuck(sessions, works), together: [], theme: null, question: null, notes: [] };
   // A stop, a failure and a task that was given up say so themselves.
   const stuck = standing.group !== "stopped" || standing.halted || standing.paused || failure || held || stop ? null : stuckView(standing);
-  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck, together: unclosed ? sharedAgentOf(number, inbox) : [],
+  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, past, failure: failure ?? held, waits, stuck, together: unclosed ? sharedAgentOf(number, inbox) : [],
     theme: themeOf(number) ?? null, finished, over: finished && !busy, finishedAt: finished ? clockTime(finishedTaskOf(number)?.landed_at) : "", result: finished && !busy ? resultOf(number, sessions, works, item, finishedTaskOf(number)) : null, position, place, ownChecks: item?.own_checks > 0, stop, standing,
     question: null, notes: [] };
 }

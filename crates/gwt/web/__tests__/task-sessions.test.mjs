@@ -51,6 +51,28 @@ test("a task without a window shows the last agent the roster recorded for it", 
   assert.deepEqual(taskOf(7, sources()).sessions, []);
 });
 
+test("everyone who is not at work is the past of a task, with when and on what, and nothing is made up (FR-091)", () => {
+  const members = [{ name: "Ren", history: [
+    history("s-a", "2026-12-03T10:00:00", { title: "Write the tests", ended_at: "2026-12-03T11:20:00" }),
+    history("night", "2026-12-02T23:00:00", { provider: "claude", role: "review", ended_at: "2026-12-03T01:00:00" }),
+    history("began", "2026-12-01T10:00:00", { title: " " }), history("bare", ""),
+    history("elsewhere", "2026-12-04T10:00:00", { other_repository: true })] }];
+  const windows = [window("a", { status: "stopped" }), window("b"), window("c", { status: "error" })];
+  const works = [{ agents: [{ session_id: "began", title_summary: "Find the cause" }] }];
+  const told = task => task.past.map(({ id, name, state, worked }) => [id, name, state, worked.when.replaceAll(", 2026", ""), worked.about]);
+  const ended = [["s-a", "Claude Code", "stopped", "Dec 3, 10:00 – 11:20", "Write the tests"],
+    ["night", "Claude Code · Review", "stopped", "Dec 2, 23:00 – Dec 3, 01:00", ""],
+    ["began", "Codex", "stopped", "Started Dec 1, 10:00", "Find the cause"], ["s-c", "Claude Code", "error", "", ""], ["bare", "Codex", "stopped", "", ""]];
+  const mixed = taskOf(7, { ...sources({ windows, members }), works });
+  assert.deepEqual([mixed.sessions.map(({ id }) => id), told(mixed)], [["s-b"], ended]);
+  assert.deepEqual(mixed.earlier.map(({ id }) => id), ended.map(([id]) => id), "the conversation goes on into all of them");
+  // With nobody at work, those who can go on are in the list as well.
+  const over = taskOf(7, { ...sources({ windows: [windows[0], windows[2]], members }), works });
+  assert.deepEqual([over.sessions.map(({ id }) => id), told(over)], [["s-a", "s-c"], ended]);
+  assert.deepEqual(taskOf(7, sources({ windows: [window("b")] })).past, []);
+  assert.deepEqual(taskOf(null, { ...sources({ windows, members }), loneWindow: "a" }).past, []);
+});
+
 test("an agent that was started by hand is a task by itself", () => {
   const windows = [window("a", { linked_issue_number: null }), window("b", { linked_issue_number: null }), window("c")];
   const members = [{ name: "Mika", history: [{ ...history("old", "2026-12-01T00:00:00Z"), issue_number: null }] }];

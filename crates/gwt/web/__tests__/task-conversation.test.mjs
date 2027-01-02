@@ -625,6 +625,59 @@ test("the conversation goes on into the agents who worked on the task before, on
   page.close();
 });
 
+const before = (id, when, about, extra = {}) => agent(id, { running: false, windowId: null, state: "stopped", stateLabel: "Stopped", worked: { at: 1, when, about }, ...extra });
+
+test("the past of a task is one closed line, and who is picked there is read alone (FR-091)", async () => {
+  const b = before("b", "Dec 24, 10:00 – 11:00", "The parser"), c = before("c", "", "", { state: "error", stateLabel: "Error" });
+  const now = { earlier: [b, c], past: [b, c], failure: { reason: "It could not go on.", canRetry: true } };
+  const page = screen(task([agent("a")], now));
+  page.history("a", [words("a1", "assistant", "Now.", 30)]);
+  const status = () => page.text(".task-talk__head .task-talk__status"), line = '[data-action="work-history"]';
+  assert.deepEqual([page.text("[data-past]"), page.text(line), status()], [[], ["Work history2▾"], ["Running"]]);
+  page.click(line);
+  await settle();
+  assert.deepEqual(page.text("[data-past]"), ["Dec 24, 10:00 – 11:00Agent bThe parser", "Time not recordedAgent cErrorWork not recorded"]);
+  page.click('[data-past="c"]');
+  await settle();
+  assert.deepEqual([page.last("load_session_history").session_id, page.text("[data-past]")], ["c", []]);
+  page.history("c", [words("c1", "assistant", "Then.", 10)], { running: false });
+  const seen = () => [...page.container.querySelectorAll("[data-message]")].map(node => node.dataset.message);
+  assert.deepEqual([seen(), status(), page.text("[data-task-failure]"), page.model.store.read().composer], [["c1"], ["Running"], [], null]);
+  assert.ok(page.container.querySelector('[data-action="stop"]'), "the agent at work can still be stopped");
+  // News of the task does not take the reader away, and joins nobody else.
+  page.model.show(task([agent("a", { state: "idle", stateLabel: "Idle" })], now));
+  assert.deepEqual([seen(), status()], [["c1"], ["Idle"]]);
+  page.click('[data-action="leave-past"]');
+  assert.deepEqual([seen(), page.text("[data-task-failure]").length, page.model.store.read().composer.sessionId], [["a1"], 1, "a"]);
+  // One that is at work again is no past any more.
+  page.model.actions.readPast("b");
+  page.model.show(task([agent("b")], { earlier: [c], past: [c] }));
+  assert.deepEqual([page.container.querySelector("[data-reading-past]"), page.model.store.read().composer.sessionId], [null, "b"]);
+  page.model.show(task([agent("b")]));
+  assert.equal(page.container.querySelector(line), null, "nobody worked on it before");
+  page.close();
+});
+
+test("with nobody at work, one of the past that can go on still takes a text, and the state at the top stays", async () => {
+  const a = before("a", "Dec 24, 10:00 – 11:00", "The parser", { windowId: "w-a" }), b = before("b", "Dec 23, 10:00 – 11:00", "The form", { windowId: "w-b", state: "error", stateLabel: "Error" });
+  const page = screen(task([a, b], { past: [a, b] }));
+  const continuation = { available: true, keeps_conversation: true };
+  page.history("a", [], { running: false, continuation });
+  page.history("b", [words("b1", "assistant", "Half done.", 5)], { running: false, continuation });
+  assert.deepEqual([page.text(".task-talk__agents"), page.text(".task-talk__head .task-talk__status")], [[], ["Stopped"]]);
+  page.click('[data-action="work-history"]');
+  await settle();
+  page.click('[data-past="b"]');
+  await settle();
+  assert.deepEqual([page.model.store.read().composer.sessionId, page.text(".task-talk__head .task-talk__status")], ["b", ["Stopped"]]);
+  page.model.actions.edit("Go on with the form");
+  page.model.actions.submit();
+  assert.equal(page.last("continue_session").session_id, "b");
+  page.model.actions.openTab("terminal");
+  assert.deepEqual([page.last("load_session_history").session_id, page.last("load_session_history").include_output], ["b", true]);
+  page.close();
+});
+
 test("the theme and what the agent runs on stand under the name of the task", () => {
   const themes = [];
   const page = screen(task([agent("a", { facts: [["Kind", "Design"], ["Level", "Level 2"], ["Context left", "61%"], ["Branch", "work/7"]] })], { theme: { number: 3, title: "Panels" } }),

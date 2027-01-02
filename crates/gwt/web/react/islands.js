@@ -20232,6 +20232,44 @@ function TaskTokens({ tokens }) {
   ] });
 }
 const SHOWN_FACTS = ["Level", "Kind", "Reasoning", "Model", "Context left"];
+function WorkHistory({ view, actions }) {
+  const { history, past } = view, [open, setOpen] = (0, import_react.useState)(false), line = (0, import_react.useRef)(null);
+  if (!history.length) return null;
+  const worked = ({ name, state, stateLabel, worked: { when, about } }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-talk__when", children: when || "Time not recorded" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: name }),
+    ["error", "interrupted"].includes(state) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session: { state, stateLabel } }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-talk__about", children: about || "Work not recorded" })
+  ] });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__history", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "task-talk__line", "data-action": "work-history", "aria-expanded": open, ref: line, onClick: () => setOpen(!open), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "Work history" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: history.length }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-talk__mark", "aria-hidden": "true", children: open ? "▴" : "▾" })
+    ] }),
+    open ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { "aria-label": "Who worked on this task before", children: history.map((session) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "button",
+      {
+        type: "button",
+        "data-past": session.id,
+        "aria-current": session.id === past?.id || void 0,
+        onClick: () => {
+          (0, import_focus.focusElement)(line.current);
+          setOpen(false);
+          actions.readPast(session.id);
+        },
+        children: worked(session)
+      }
+    ) }, session.id)) }) : null,
+    past ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__reading", role: "status", "data-reading-past": past.id, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: worked(past) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "leave-past", onClick: () => {
+        (0, import_focus.focusElement)(line.current);
+        actions.readPast(null);
+      }, children: "Back to the task" })
+    ] }) : null
+  ] });
+}
 function Glance({ view, actions }) {
   const facts = SHOWN_FACTS.map((name) => view.selected?.facts?.find(([label]) => label === name)).filter(Boolean);
   if (!facts.length && !view.theme) return null;
@@ -20514,7 +20552,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
   const takesFiles = view?.tab === "conversation" && view.composer && !view.composer.blocked && !view.composer.sending && !view.composer.answers;
   const drop = (0, import_useFileDrop.useFileDrop)(takesFiles ? actions.addFiles : null);
   if (!view) return null;
-  const { selected } = view;
+  const { selected, current } = view;
   const openTab = (tab) => {
     const side = root.current?.querySelector(".task-talk__facts");
     if (side?.offsetWidth >= side?.parentElement.offsetWidth) setFacts(false);
@@ -20533,22 +20571,22 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
         ] }) : null,
         view.title
       ] }),
-      view.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session: view.status }) : view.sessions.length < 2 && selected?.stateLabel ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session: selected }) : null,
+      view.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session: view.status }) : !view.working.length && current?.stateLabel ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session: current }) : null,
       view.tabs.length || view.number && actions.openIssue ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-segment task-talk__tabs", role: "group", "aria-label": "View", ref: tabs, children: [
         view.tabs.map((tab) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-view": tab, "aria-pressed": view.tab === tab, onClick: () => openTab(tab), children: TABS[tab] }, tab)),
         view.number && actions.openIssue ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-action": "open-issue", "aria-pressed": false, title: `Description, progress and comments of #${view.number}`, onClick: actions.openIssue, children: "Details" }) : null
       ] }) : null,
       selected?.facts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "facts", "aria-expanded": facts, onClick: () => setFacts(!facts), children: "Session" }) : null,
-      selected?.running && selected.windowId && !["saving", "not_saved"].includes(view.stop?.state) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      current?.running && current.windowId && !["saving", "not_saved"].includes(view.stop?.state) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "button",
         {
           type: "button",
           className: "wizard-button is-compact",
           "data-action": "stop",
           ref: stopButton,
-          "aria-expanded": stopping === selected.id,
+          "aria-expanded": stopping === current.id,
           onClick: () => {
-            setStopping(selected.id);
+            setStopping(current.id);
             setAfterStop(void 0);
           },
           children: "Stop…"
@@ -20559,14 +20597,15 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Glance, { view, actions }),
     view.followUp ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { session: selected }),
     view.stop && (view.stop.line || view.stop.busy || view.stop.error) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StopState, { stop: view.stop, actions }) : null,
-    selected?.running && stopping === selected.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stop, { first: afterStop, session: selected, number: view.number, actions, onClose: () => {
+    current?.running && stopping === current.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stop, { first: afterStop, session: current, number: view.number, actions, onClose: () => {
       (0, import_focus.focusElement)(stopButton.current);
       setStopping(null);
-    } }, selected.id) : null,
-    view.sessions.length > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__agents", role: "group", "aria-label": "Agents on this task", children: view.sessions.map((session) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "data-session": session.id, "aria-pressed": session.id === selected.id, onClick: () => actions.select(session.id), children: [
+    } }, current.id) : null,
+    view.working.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__agents", role: "group", "aria-label": "Agents on this task", children: view.working.map((session) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "data-session": session.id, "aria-pressed": session.id === selected.id, onClick: () => actions.select(session.id), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: session.name }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session })
     ] }, session.id)) }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WorkHistory, { view, actions }, view.key),
     selected?.paused ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Paused, { asked: selected.paused }) : null,
     view.together?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-talk__quiet", "data-together": "", children: [
       "One agent does this task together with ",
@@ -20586,7 +20625,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
         actions.select(id);
         setStopping(id);
         setAfterStop(next);
-      } }, view.key),
+      } }, `${view.key} ${view.past?.id ?? ""}`),
       facts && selected?.facts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", { className: "task-talk__facts", "aria-label": "Session details", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Glance, { view, actions }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SessionFacts.SessionFacts, { facts: selected.facts, open: selected.open, openFact: actions.openFact }),

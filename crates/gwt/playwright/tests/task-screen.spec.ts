@@ -38,7 +38,7 @@ async function openProject(page: Page, path = "") {
         let notResumed: object[] = [], launches: object[] = [];
         const workspace = () => this.emit({ kind: "workspace_state", workspace: { app_version: "playwright", active_tab_id: "tab-1", recent_projects: [], tabs: [{
           id: "tab-1", title: "Output tabs", project_key: key, project_root: "/fixture", kind: "git",
-          workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{ ...agent }], not_resumed: notResumed, launches } }] } });
+          workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{ ...agent }, ...((window as any).__taskScreenEnded ?? []).map((ended: object) => ({ ...agent, ...ended }))], not_resumed: notResumed, launches } }] } });
         (window as any).__taskScreenStop = (stop: object) => this.emit({ kind: "issue_monitor_status", status: { enabled: true, state: "active", queue_len: 0, active_count: 1, max_active_agents: 2,
           task_stops: [{ issue_number: 8231, ...stop }] } });
         // The change of the task is in, and its agent has ended.
@@ -65,12 +65,12 @@ async function openProject(page: Page, path = "") {
         const message = JSON.parse(raw);
         all.push(message);
         const reply = message.kind === "load_session_history" ? { kind: "session_history", history: {
-          record: agent.status === "running" ? { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } }
+          record: agent.status === "running" && message.session_id === agent.session_id ? { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } }
             : { running: false, continuation: { available: true, keeps_conversation: true } },
           conversation: (window as any).__taskScreenUnreadable ? { conversation_id: null, availability: "unsupported", messages: [], older_messages: [], has_older: false, work: [] }
             : message.session_id === "session-mika" ? conversation : { conversation_id: message.session_id, availability: "ready", older_messages: [], has_older: false, work: [],
             messages: [{ id: "e1", role: "user", text: "Find out why the panel jumps.", timestamp: "2026-12-24T01:00:00Z" },
-              { id: "e2", role: "assistant", text: "Every run clears the panel, so its height changes.", timestamp: "2026-12-24T01:20:00Z" }] } } }
+              { id: "e2", role: "assistant", text: (window as any).__taskScreenSaid?.[message.session_id] ?? "Every run clears the panel, so its height changes.", timestamp: "2026-12-24T01:20:00Z" }] } } }
           : message.kind === "load_session_work" ? { kind: "session_work", work: { id: message.work_id, has_older: false,
             steps: [{ id: "s1", kind: "shell", tool: "Bash", title: "pnpm test", state: "done", output: "6 passed" }] } }
           : message.kind === "pane_send_input" ? { kind: "pane_send_result", ok: true }
@@ -637,6 +637,120 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         }
       });
     }
+  });
+}
+
+// Everyone who worked on a task before stands in one folded list (FR-091).
+for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 860 }, phone: { width: 390, height: 844 } })) {
+  test.describe(`who worked on a task before, on a ${name}`, () => {
+    test.use({ viewport, deviceScaleFactor: 1, timezoneId: "UTC" });
+    const row = (id: string, at: string, extra = {}) => ({ session_id: id, issue_number: 8231, provider: "claude", role: "implementation", other_repository: false,
+      title: null, started_at: at, ended_at: null, ...extra });
+    const give = (page: Page, given: { history?: object[]; ended?: object[]; said?: object }) => page.addInitScript(({ history, ended, said }) => {
+      Object.assign(window as any, { __taskScreenEnded: ended, __taskScreenSaid: said,
+        __taskScreenMembers: [{ agent_member_id: "m-one", agent_id: "claude", name: "Ren", created_at: "2026-12-20T00:00:00Z", history }] });
+    }, { history: [], ended: [], said: {}, ...given });
+    const open = async (page: Page) => {
+      const problems: string[] = [];
+      page.on("pageerror", error => problems.push(String(error)));
+      page.on("console", message => { if (message.type() === "error") problems.push(message.text()); });
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await expect(screen.locator("[data-message]").first()).toBeVisible();
+      return { screen, problems, history: screen.getByRole("button", { name: /^Work history/ }), rows: screen.locator("[data-past]"), status: screen.locator(".task-talk__head .task-talk__status") };
+    };
+    const fits = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+
+    test("nobody did, so there is no list", async ({ page }, info) => {
+      await give(page, {});
+      const { screen, history, status, problems } = await open(page);
+      await expect(status).toHaveText("Running");
+      await expect(history).toHaveCount(0);
+      await expect(screen.locator("[data-past]")).toHaveCount(0);
+      await photo(page, info, "work-history-none");
+      expect(problems).toEqual([]);
+    });
+
+    test("with nobody at work, agents that ended are one closed line and not a row of Stopped", async ({ page }, info) => {
+      await give(page, {
+        ended: [1, 2, 3].map(index => ({ id: `ended-${index}`, session_id: `session-ended-${index}`, status: "stopped", z_index: 1 + index })),
+        history: [row("session-ended-1", "2026-12-24T01:00:00Z", { title: "Find the cause", ended_at: "2026-12-24T01:20:00Z" }),
+          row("session-ended-2", "2026-12-24T03:00:00Z", { title: "Write the tests", ended_at: "2026-12-24T04:10:00Z" })],
+      });
+      const { screen, history, rows, status, problems } = await open(page);
+      await page.evaluate(() => (window as any).__taskScreenAgent({ status: "stopped" }));
+      await expect(screen.locator('[data-action="stop"]')).toHaveCount(0);
+      await photo(page, info, "work-history-nobody-at-work");
+      await expect(screen.getByText("Stopped", { exact: true })).toHaveCount(1);
+      await expect(status).toHaveText("Stopped");
+      await expect(history).toHaveAttribute("aria-expanded", "false");
+      await expect(history).toContainText("4");
+      await expect(rows).toHaveCount(0);
+      await history.click();
+      await expect(rows).toHaveCount(4);
+      await expect(rows.nth(0)).toContainText(/Dec 24(, 2026)?, 03:00 – 04:10.*Write the tests/);
+      await expect(rows.nth(1)).toContainText(/Dec 24(, 2026)?, 01:00 – 01:20.*Find the cause/);
+      // What nobody recorded is said to be missing, and not made up.
+      await expect(rows.nth(2)).toContainText("Time not recorded");
+      await expect(rows.nth(2)).toContainText("Work not recorded");
+      await photo(page, info, "work-history-nobody-open");
+      expect(await fits(page)).toBeLessThanOrEqual(0);
+      expect(problems).toEqual([]);
+    });
+
+    test("many runs of one agent are told apart beside the one at work, and each opens its own conversation", async ({ page }, info) => {
+      const count = 24, id = (index: number) => `session-run-${index}`;
+      await give(page, {
+        history: Array.from({ length: count }, (_, index) => row(id(index), `2026-12-${String(index + 1).padStart(2, "0")}T02:00:00Z`,
+          { title: `Part ${index} of the output panel`, ended_at: `2026-12-${String(index + 1).padStart(2, "0")}T02:45:00Z`, role: index % 5 === 4 ? "review" : "implementation" })),
+        said: { [id(20)]: "The tabs of run twenty.", [id(3)]: "The first sketch of run three." },
+      });
+      const { screen, history, rows, status, problems } = await open(page);
+      await photo(page, info, "work-history-closed");
+      await expect(history).toHaveAttribute("aria-expanded", "false");
+      await expect(history).toContainText(String(count));
+      await expect(rows).toHaveCount(0);
+      await expect(status).toHaveText("Running");
+      // By the keyboard as well.
+      await history.focus();
+      await page.keyboard.press("Enter");
+      await expect(rows).toHaveCount(count);
+      await expect(rows.first()).toContainText(/Dec 24(, 2026)?, 02:00 – 02:45.*Claude Code.*Part 23 of the output panel/);
+      await expect(rows.nth(4)).toContainText("Claude Code · Review");
+      expect(new Set(await rows.allTextContents()).size).toBe(count);
+      // The list keeps its own height, so the conversation stays in view.
+      await expect(screen.locator(".task-talk__list")).toBeInViewport();
+      expect(await rows.first().evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(name === "phone" ? 44 : 28);
+      expect(await fits(page)).toBeLessThanOrEqual(0);
+      await photo(page, info, "work-history-open");
+      await rows.nth(3).click();
+      await expect(screen.locator("[data-message=e2]")).toContainText("The tabs of run twenty.");
+      await expect(screen.locator("[data-message=m2]")).toHaveCount(0);
+      await expect(screen.locator("[data-reading-past]")).toContainText("Part 20 of the output panel");
+      // What the task does now stands where it stood, and can still be stopped.
+      await expect(status).toHaveText("Running");
+      await expect(screen.locator('[data-action="stop"]')).toBeVisible();
+      await expect(rows).toHaveCount(0);
+      await expect(history).toBeFocused();
+      await photo(page, info, "work-history-reading");
+      await history.click();
+      await expect(rows.nth(3)).toHaveAttribute("aria-current", "true");
+      await rows.nth(20).scrollIntoViewIfNeeded();
+      await rows.nth(20).click();
+      await expect(screen.locator("[data-message=e2]")).toContainText("The first sketch of run three.");
+      await history.click();
+      await history.click();
+      await expect(rows).toHaveCount(0);
+      await screen.getByRole("button", { name: "Back to the task" }).click();
+      await expect(screen.locator("[data-message=m2]")).toBeVisible();
+      await expect(screen.locator("[data-message=e2]")).toHaveCount(0);
+      await expect(screen.locator("[data-reading-past]")).toHaveCount(0);
+      await expect(status).toHaveText("Running");
+      const kinds = (await sent(page)).map(message => message.kind);
+      for (const kind of ["pane_send_input", "continue_session", "stop_task"]) expect(kinds).not.toContain(kind);
+      expect((await sent(page)).filter(message => message.kind === "load_session_history").map(message => message.session_id)).toEqual(["session-mika", id(20), id(3)]);
+      expect(problems).toEqual([]);
+    });
   });
 }
 
