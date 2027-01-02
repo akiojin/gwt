@@ -74,8 +74,8 @@ const SOURCE_LIST: &str = "source-list:v1";
 
 /// Bump this when projection-time source metadata changes. Older cache entries
 /// used only the raw content/blob fingerprint, which would skip the repair pass.
-const SOURCE_CONTEXT_FINGERPRINT_VERSION: &str =
-    "source-context-v12-portable-containers-require-source-branch";
+/// The fold rules count too: v13 no longer closes a Work by a PR record (#9838).
+const SOURCE_CONTEXT_FINGERPRINT_VERSION: &str = "source-context-v13-pr-records-close-no-work";
 
 /// Tree path of the persistent core inside a worktree / commit.
 const EVENTS_TREE_PATH: &str = ".gwt/work/events.jsonl";

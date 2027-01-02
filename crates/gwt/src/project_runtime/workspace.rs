@@ -1020,7 +1020,7 @@ pub fn paused_work_record_task(
             .map(|item| {
                 (
                     item.title.clone(),
-                    item.summary.clone().or_else(|| item.intent.clone()),
+                    item.words_for_now().map(str::to_owned),
                     item.owner.clone(),
                 )
             })

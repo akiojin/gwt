@@ -1244,9 +1244,7 @@ fn append_scheduler_completed_slice_handoff(
             return None;
         }
         let summary = item
-            .summary
-            .as_deref()
-            .or(item.progress_summary.as_deref())
+            .summary_for_now()
             .and_then(gwt::project_runtime::continuation::sanitize_handoff_value);
         let next_action = item
             .latest_next_action()
