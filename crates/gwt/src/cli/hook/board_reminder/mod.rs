@@ -1012,8 +1012,15 @@ fn without_work_updates(output: HookOutput, event: IntentBoundaryEvent) -> HookO
 /// SPEC-3431 FR-064: swap the implementation-agent reminder for the PM's.
 /// Shares [`replace_with_terminal_settlement_reminder`]'s substitution so both
 /// stay in step when a base reminder variant is added.
+///
+/// What a Stop says here is shown, not read by the agent, so the rules
+/// themselves stay out of it.
 fn replace_with_pm_reminder(output: HookOutput) -> HookOutput {
-    replace_base_reminders(output, texts::PM_REMINDER)
+    let text = match output {
+        HookOutput::SystemMessage(_) => texts::PM_REMINDER_NAMED,
+        _ => texts::PM_REMINDER,
+    };
+    replace_base_reminders(output, text)
 }
 
 fn replace_base_reminders(output: HookOutput, replacement: &str) -> HookOutput {
@@ -1400,15 +1407,11 @@ mod tests {
             other => panic!("expected additional context, got {other:?}"),
         };
         for phrase in [
-            "Steer them before you judge the cycle unchanged",
-            "stalled, drifting out of scope, or waiting for its next action",
-            "`board.post` with a mention or `pm.message.send`",
-            "never inject launch instructions past Issues",
-            // Issue #4074 AC-4: the unlanded-branch stocktake.
-            "read `unlanded_branches` from `pr.list`",
-            "committed but has no PR carrying it",
-            "Relaunch the owner Issue or rule the branch archived",
-            "a row that survives a cycle unaddressed is an escalation",
+            // pm-agent FR-223: the core, whole. What a round of supervision
+            // adds to it stands in the wake prompts and in `resident-loop.md`.
+            "An agent that ended its turn waits for you",
+            "act in the same turn",
+            gwt_skills::pm_guidance::PM_CORE,
         ] {
             assert!(
                 text.contains(phrase),
