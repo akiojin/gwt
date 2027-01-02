@@ -113,8 +113,8 @@ Tools and accounts → Tools → Agent Backends で旧設定の endpoint・API k
 
 floor 以降に追加された Session schema 5、PM scratch、work-item projection rebuild v2、
 ProjectKey の移行は維持します。
-usage の `window_minutes` 契約と、未完了の SPEC #2359 に属する Workspace projection
-backfill も維持します。旧 HOME / Workspace の `workspace/current.json`、
+usage の `window_minutes` 契約と、Work と Session の仕様
+（`specs/workspace/work-session-continuation.md`）に属する Workspace projection backfill も維持します。旧 HOME / Workspace の `workspace/current.json`、
 `work_items.json`、`journal.jsonl` からの取り込みは廃止しました。対応する現行ファイルが
 ない場合、Workspace 状態の読み込み・保存を拒否し、旧ファイルのパスと更新手順を表示します。
 旧ファイルは変更しません。v9.106.0 で各プロジェクトを移行してから更新してください。
