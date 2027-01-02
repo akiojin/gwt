@@ -1553,7 +1553,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_useInSight = require("src/hosts/useInSight.js");
 var import_TaskMark = require("src/components/TaskMark.jsx");
-const Person = ({ trade, does = "wait", ...told }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-person", "data-trade": trade, "data-does": does, ...told });
+const Person = ({ trade, does = "wait", children, ...told }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-person", "data-trade": trade, "data-does": does, ...told, children });
 const doingOf = ({ trade, busy }) => busy ? trade === "carrier" ? "walk" : "work" : "wait";
 function Worker({ trade, busy, whole = false }) {
   const ref = (0, import_useInSight.useInSight)();
@@ -1664,7 +1664,7 @@ function Town({ town: { count, members, built, total, today, size, url } }) {
       ] }) : null
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "town__street", ref, children: [
-      members.some(({ state }) => state === "running") ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "carrier", does: "walk", "aria-hidden": "true" }) : null,
+      members.some(({ state }) => state === "running") ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "carrier", does: "walk", "aria-hidden": "true", children: Array.from({ length: 6 }, (_, pose) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-pose" }, pose)) }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: members.map(({ id, url: to, issue, name, tool, worker, house, state, stateLabel, project }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { "data-state": state, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", { href: to, title: `${issue == null ? "" : `#${issue} `}${name} · ${project}`, children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "town__plot", "aria-hidden": "true", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house }),
@@ -3738,7 +3738,9 @@ let observer = null;
 let watchedDocument = null;
 function onOneBeat(element) {
   for (const motion of element.getAnimations?.({ subtree: true }) ?? []) {
-    if (motion.playState !== "paused" && motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
+    if (motion.startTime !== 0 && motion.playState !== "paused" && motion.effect?.getTiming().iterations === Infinity) {
+      motion.startTime = 0;
+    }
   }
 }
 function turn(element, on) {

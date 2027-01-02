@@ -353,6 +353,11 @@ pub enum TransportEvent {
             >,
         >,
     },
+    /// This agent now works in another execution generation.
+    ExecutionMoved {
+        grant: AgentCapabilityGrant,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
     RuntimeHook(RuntimeHookEvent),
     AuthenticatedRuntimeHook {
         grant: AgentCapabilityGrant,
@@ -2877,8 +2882,11 @@ async fn execution_adoption_handler(
     };
     let project_root = grant.principal().canonical_project_root().to_path_buf();
     let capabilities = state.agent_capabilities.clone();
-    match tokio::task::spawn_blocking(move || capabilities.adopt_execution(&grant, request)).await {
+    let adopter = grant.clone();
+    match tokio::task::spawn_blocking(move || capabilities.adopt_execution(&adopter, request)).await
+    {
         Ok(Ok(receipt)) => {
+            follow_moved_execution(&state, grant).await;
             state.send(TransportEvent::WorkspaceProjectionChanged { project_root });
             Json(receipt).into_response()
         }
@@ -2984,8 +2992,26 @@ async fn execution_continuation_handler(
             ),
         );
     }
+    follow_moved_execution(&state, grant).await;
     state.send(TransportEvent::WorkspaceProjectionChanged { project_root });
     Json(receipt).into_response()
+}
+
+/// Issue #9844: the owner of the live process learns of its next generation
+/// before the agent goes on, so that a message or a stop right after it still
+/// reaches this agent. The move itself is already durable; an owner that can't
+/// publish it now tries again by itself.
+async fn follow_moved_execution(state: &TransportState, grant: AgentCapabilityGrant) {
+    let (reply, response) = std::sync::mpsc::channel();
+    state.send(TransportEvent::ExecutionMoved { grant, reply });
+    let followed =
+        tokio::task::spawn_blocking(move || response.recv_timeout(Duration::from_secs(5))).await;
+    if !matches!(followed, Ok(Ok(Ok(())))) {
+        tracing::warn!(
+            ?followed,
+            "the owner has not taken over the next execution generation yet"
+        );
+    }
 }
 
 fn execution_binding_error_response(diagnostic_reason: &'static str) -> Response {

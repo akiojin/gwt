@@ -1028,6 +1028,51 @@ pub(crate) fn as_written(text: String) -> String {
     plain.trim().to_owned()
 }
 
+/// What somebody wrote into a running turn.
+pub(crate) struct WrittenIntoATurn {
+    pub(crate) text: String,
+    pub(crate) written: gwt_core::timestamp::UtcTimestamp,
+    /// When the tool put it into the conversation, which a long tool call
+    /// delays.
+    pub(crate) taken_in: gwt_core::timestamp::UtcTimestamp,
+}
+
+/// Read one line of the record of Claude Code or Codex. Only Codex also records
+/// here the words that began the turn.
+pub(crate) fn written_into_a_turn(line: &str) -> Option<WrittenIntoATurn> {
+    use gwt_core::timestamp::UtcTimestamp;
+
+    if !line.contains("\"queued_command\"") && !line.contains("\"input_text\"") {
+        return None;
+    }
+    let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
+    // Codex does not always write an id, and nobody asks for it here.
+    if value["payload"].is_object() && value["payload"]["id"].as_str().is_none_or(str::is_empty) {
+        value["payload"]["id"] = "none".into();
+    }
+    let waited = &value["attachment"];
+    let text = if value["type"] == "attachment" {
+        (waited["type"] == "queued_command"
+            && waited["humanTurn"] == true
+            && waited["origin"]["kind"] == "human"
+            && value["isSidechain"] != true)
+            .then(|| waited["prompt"].as_str())??
+            .to_owned()
+    } else {
+        codex::message(&value)
+            .ok()?
+            .filter(|message| message.role == PmConversationRole::User)?
+            .text
+    };
+    let time = |value: &serde_json::Value| UtcTimestamp::parse_rfc3339(value["timestamp"].as_str()?);
+    let taken_in = time(&value).or_else(|| time(waited))?;
+    Some(WrittenIntoATurn {
+        text,
+        written: time(waited).unwrap_or(taken_in),
+        taken_in,
+    })
+}
+
 pub(crate) fn internal_prompt(text: &str) -> bool {
     if single_internal_prompt(text) {
         return true;
