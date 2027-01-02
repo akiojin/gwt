@@ -1251,6 +1251,12 @@ fn prepare_rebuilt_work_events(
         Err(error) => return Err(error),
     };
     let previous_updated_at = previous.as_ref().map(|projection| projection.updated_at);
+    let closes_beside_pr_record = previous
+        .iter()
+        .flat_map(|projection| &projection.work_items)
+        .flat_map(closes_beside_pr_record)
+        .cloned()
+        .collect::<Vec<_>>();
     let eventless_items = previous
         .into_iter()
         .flat_map(|projection| projection.work_items)
@@ -1261,6 +1267,21 @@ fn prepare_rebuilt_work_events(
     let mut incoming = collect_shared_work_event_sources(shared_sources, &mut report)?;
     if let Some(content) = close_content {
         incoming.extend(collect_machine_local_work_events(content)?);
+    }
+    if !closes_beside_pr_record.is_empty() {
+        let known = incoming
+            .iter()
+            .map(|(event, _)| event.id.clone())
+            .collect::<HashSet<_>>();
+        for close in closes_beside_pr_record {
+            if known.contains(&close.id) {
+                continue;
+            }
+            let stable_key = serde_json::to_string(&close).map_err(|error| {
+                GwtError::Other(format!("stored work close stable key: {error}"))
+            })?;
+            incoming.push((close, stable_key));
+        }
     }
 
     if let Some(error) = &corrupt_state {
@@ -1289,6 +1310,21 @@ fn prepare_rebuilt_work_events(
         .sort_by_key(|item| std::cmp::Reverse(item.updated_at));
     projection.updated_at = UtcTimestamp::now();
     Ok((report, projection, corrupt_state))
+}
+
+/// Issue #9838: the closes made here that a Work stores beside the PR record
+/// of a finished host. That record used to keep the Work closed, so nobody
+/// noticed when the close log lost the real close; the stored copy may be the
+/// last one.
+fn closes_beside_pr_record(item: &WorkItem) -> impl Iterator<Item = &WorkEvent> {
+    let closed_by_pr = item.is_terminal()
+        && item.events.iter().any(|event| {
+            event.kind == WorkEventKind::Pr
+                && event.status_category == Some(WorkspaceStatusCategory::Done)
+        });
+    item.events.iter().filter(move |event| {
+        closed_by_pr && matches!(event.kind, WorkEventKind::Done | WorkEventKind::Discard)
+    })
 }
 
 fn collect_shared_work_event_sources(

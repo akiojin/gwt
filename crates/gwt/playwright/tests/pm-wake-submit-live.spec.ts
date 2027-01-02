@@ -226,7 +226,7 @@ test.describe('Windows real PM wake submission', () => {
             const resumed = await json(join(STATE, 'pm-loop.json'));
             const quietAt = new Date(Date.now() - 60_000).toISOString();
             await writeFile(join(STATE, 'pm-loop.json'), JSON.stringify({ ...resumed,
-              last_user_prompt_at: quietAt, last_continued_at: quietAt, last_wake_at: quietAt }));
+              last_user_prompt_at: quietAt, last_wake_at: quietAt }));
             const composingAt = Date.now();
             let composingScan = 0;
             await expect.poll(async () => {
@@ -360,7 +360,7 @@ test.describe('Windows real PM wake submission', () => {
           const resumedLoop = await json(join(STATE, 'pm-loop.json'));
           const quietAt = new Date(Date.now() - 60_000).toISOString();
           await writeFile(join(STATE, 'pm-loop.json'), JSON.stringify({ ...resumedLoop,
-            last_user_prompt_at: quietAt, last_continued_at: quietAt, last_wake_at: quietAt }));
+            last_user_prompt_at: quietAt, last_wake_at: quietAt }));
           if (kind === 'signal') await inbox(page, signalItems);
           await expect.poll(async () => (await lines(join(STATE, 'pm-delivery-receipts.jsonl')))
             .filter(receipt => !operationIds.has(receipt.operation_id) && receipt.status === 'verified'),
