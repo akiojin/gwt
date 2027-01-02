@@ -145,9 +145,15 @@ def stamp(value):
 
 
 def run_order(run):
+    return stamp(run["created_at"]), run.get("run_number") or 0
+
+
+def order_unknown(run, other):
     # Actions timestamps have only second precision. The per-workflow run
-    # number disambiguates simultaneous runs; absent numbers cannot prove a tie.
-    return stamp(run["created_at"]), run.get("run_number", 0)
+    # number separates simultaneous runs, but only when both carry one.
+    numbers = (run.get("run_number"), other.get("run_number"))
+    return (stamp(run["created_at"]) == stamp(other["created_at"])
+            and (None in numbers or numbers[0] == numbers[1]))
 
 
 def pr_membership(run, pr):
@@ -198,9 +204,9 @@ def cancellation_decision(repo, event, runs, current_run_id):
         if run["id"] == current_run_id or run.get("status") == "completed":
             continue
         # A branch can carry several PRs, so only GitHub's own link to this one
-        # PR proves that a run is its predecessor; an order that ties does not.
+        # PR proves that a run is its predecessor; an unknown order does not.
         if (run.get("pr_membership", "explicit_pr_association") != "explicit_pr_association"
-                or current and run_order(run) == run_order(current)):
+                or current and order_unknown(run, current)):
             unproven.append(run["id"])
             continue
         # Never let a delayed classifier compare against a newer execution.
@@ -254,7 +260,7 @@ def cancellation_audit(repo, runs, base):
         if "pr_membership" in run:
             row["pr_membership"] = run["pr_membership"]
         successors = [later for later in ordered[index + 1:]
-                      if run_order(later) > run_order(run)
+                      if not order_unknown(later, run)
                       and stamp(later["created_at"]) <= stamp(run["updated_at"])]
         comparisons = []
         for successor in successors:
