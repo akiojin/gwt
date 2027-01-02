@@ -932,6 +932,8 @@ pub struct WindowRuntime {
     pub(crate) detail: Option<String>,
     pub(crate) child_pid: Option<u32>,
     pub(crate) exit_confirmed: bool,
+    /// The owner said that this exact pane is gone.
+    pub(crate) closed: bool,
     pub(crate) exit_code: Option<u32>,
 }
 
@@ -1026,6 +1028,7 @@ impl WindowRuntime {
             detail: None,
             child_pid: None,
             exit_confirmed: false,
+            closed: false,
             exit_code: None,
         }
     }
@@ -1292,6 +1295,8 @@ pub(crate) struct RemoteOwnerInventoryComplete {
     )>,
     pub(crate) continue_request: Option<(String, String, String)>,
     pub(crate) result: Result<Vec<(RemoteRuntimeSnapshot, Option<gwt_agent::Session>)>, String>,
+    /// What the owner said of the panes that ended lately.
+    pub(crate) ended: Vec<gwt::project_runtime::events::OwnerEndedPane>,
     pm_prefs: Option<Arc<gwt::pm_registry::PmPrefs>>,
 }
 impl std::fmt::Debug for RemoteOwnerInventoryComplete {
@@ -2243,9 +2248,13 @@ pub(crate) struct ProjectRuntimeState {
     /// Restarts after a PM that could not be resumed. The registration, and
     /// the crash count with it, is released on that path (#8121).
     pub(crate) pm_fallback_restarts: pm::PmFallbackRestarts,
+    /// How often the place of the PM was still taken.
+    pub(crate) pm_place_looks: pm::PmFallbackRestarts,
     /// Its PM is not started before then: every account it can use is at its
     /// usage limit.
     pub(crate) pm_start_waits_until: Option<gwt_core::timestamp::UtcTimestamp>,
+    /// Its PM that waits for room or for its place.
+    pub(crate) pm_to_bring_back: Option<pm::PmToBringBack>,
     pub(crate) startup_pm_wait_until: Option<std::time::Instant>,
     seat_wait: seat_wait::SeatWait,
     pub(crate) startup_pm_wait_issues: HashSet<u64>,
@@ -2350,7 +2359,9 @@ pub(crate) fn initial_project_states(
                     failed_pm_windows: Default::default(),
                     saved_pm_session,
                     pm_fallback_restarts: Default::default(),
+                    pm_place_looks: Default::default(),
                     pm_start_waits_until: None,
+                    pm_to_bring_back: None,
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
@@ -5631,7 +5642,9 @@ impl AppRuntime {
                     failed_pm_windows: Default::default(),
                     saved_pm_session,
                     pm_fallback_restarts: Default::default(),
+                    pm_place_looks: Default::default(),
                     pm_start_waits_until: None,
+                    pm_to_bring_back: None,
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
@@ -18017,6 +18030,7 @@ impl AppRuntime {
                 // A diagnostic row keeps its read-only screen for new clients;
                 // the owner has already retired the exact physical runtime.
                 let runtime = self.runtimes.get_mut(&id).expect("fenced remote runtime");
+                runtime.closed = true;
                 let final_snapshot = final_screen
                     .filter(|frame| frame.screen_seq >= runtime.screen_seq)
                     .map(|frame| {
@@ -19014,25 +19028,33 @@ impl AppRuntime {
         let mut pm_restore_retry = None;
         // The start of gwt brought the PM back, which no ensure marked as its own.
         let mut restored_pm = false;
-        // Without its tool, or an answer it waits for, a new PM never ran: its pane holds nothing to keep,
+        // Without its tool, or an answer it waits for, the PM never ran: its pane holds nothing to keep,
         // and one more would stay after every start of gwt
         // (clean-environment-bootstrap AC-004).
         let pm_that_never_ran = (pm_failure.is_some_and(|detail| Self::a_step_comes_first(detail))
-            && restore_feedback.is_none()
-            && !pending_pm_restart_resume)
+            && restore_feedback.is_none())
             .then(|| window_id.clone());
         if let Some(detail) = pm_failure {
+            let for_now = pm::pm_refusal_is_for_now(detail);
+            let moves_the_conversation = self
+                .conversation_that_goes_on(&context.project_root)
+                .is_some();
+            if !for_now {
+                self.give_up_the_left_conversation(&context.project_root);
+            }
             // An RPC error can leave the exact launch in cleanup. Only the
             // worker's ACK (including proof it never sent the request) permits
             // reuse. Completed owner failure receipts need no cancellation.
-            if pending_pm_restart_resume
+            // A move to another account opens a copy instead of resuming.
+            if (pending_pm_restart_resume || moves_the_conversation)
                 && result.is_err()
+                && !pm::pm_refusal_started_nothing(detail)
                 && !cancel_ack
                     .try_lock()
                     .is_ok_and(|ack| matches!(ack.acknowledgement, Some(Ok(()))))
             {
                 self.report_pm_launch_failure(&context, &window_id, detail);
-            } else if pending_pm_restart_resume && !Self::a_step_comes_first(detail) {
+            } else if pending_pm_restart_resume && !for_now {
                 if let Some(state) = self.project_state_mut(&context) {
                     state.pending_pm_launches.remove(&window_id);
                 }
@@ -19298,7 +19320,9 @@ impl AppRuntime {
                     });
                     let genuine_restore_failure = !pure_owner_refusal;
                     // A PM that starts over says so itself, with this reason.
-                    let mut notification = if genuine_restore_failure && pm_restore_retry.is_none()
+                    let mut notification = if genuine_restore_failure
+                        && pm_restore_retry.is_none()
+                        && !(pm_launch && self.pm_place_is_still_taken(&context, &error))
                     {
                         let detail = Self::restore_failure_detail(
                             &error,
@@ -20058,11 +20082,13 @@ impl AppRuntime {
                         struct OwnerPaneInventory {
                             #[serde(default)]
                             panes: Option<Vec<RemoteRuntimeSnapshot>>,
+                            #[serde(default)]
+                            ended: Vec<gwt::project_runtime::events::OwnerEndedPane>,
                         }
                         let inventory: OwnerPaneInventory = client
                             .command_as(gwt::project_runtime::events::OwnerCommand::ListPanes)
                             .await?;
-                        Ok(inventory
+                        let panes = inventory
                             .panes
                             .ok_or("owner pane inventory is unavailable")?
                             .into_iter()
@@ -20070,9 +20096,14 @@ impl AppRuntime {
                                 let session = read_owner_session(&snapshot, &sessions_dir);
                                 (snapshot, session)
                             })
-                            .collect::<Vec<_>>())
+                            .collect::<Vec<_>>();
+                        Ok((panes, inventory.ended))
                     })
                 });
+            let (result, ended) = match result {
+                Ok((panes, ended)) => (Ok(panes), ended),
+                Err(error) => (Err(error), Vec::new()),
+            };
             let pm_prefs = result
                 .as_ref()
                 .is_ok_and(|panes| panes.iter().any(|(snapshot, _)| snapshot.agent_id.is_some()))
@@ -20096,6 +20127,7 @@ impl AppRuntime {
                     status_revisions,
                     continue_request,
                     result,
+                    ended,
                     pm_prefs,
                 },
             )));
@@ -20264,6 +20296,7 @@ impl AppRuntime {
             status_revisions,
             continue_request,
             result,
+            ended,
             pm_prefs,
         } = completion;
         if !self.project_context_is_current(&context) {
@@ -20326,6 +20359,7 @@ impl AppRuntime {
                             status_revisions,
                             continue_request,
                             result: Ok(panes),
+                            ended,
                             pm_prefs,
                         },
                     )));
@@ -20335,14 +20369,18 @@ impl AppRuntime {
             let captured = status_revisions.iter().any(|(id, incarnation, _, owner)| {
                 id == &snapshot.id && *incarnation == snapshot.incarnation && owner == &identity
             });
-            if captured
-                && !self.runtimes.values().any(|runtime| {
+            let is_closed = self
+                .runtimes
+                .values()
+                .find(|runtime| {
                     runtime.owner_pane_id == snapshot.id
                         && runtime.incarnation == snapshot.incarnation
                         && runtime.owner_identity == identity
                 })
-            {
-                // This exact owner projection was removed after the inventory request began.
+                .map(|runtime| runtime.closed);
+            if is_closed.unwrap_or(captured) {
+                // This exact owner projection was removed, or its pane ended,
+                // after the inventory request began.
                 continue;
             }
             if snapshot.agent_id.is_some()
@@ -20491,8 +20529,40 @@ impl AppRuntime {
                 events.extend(self.focus_window_events(&window_id));
             }
         }
+        events.extend(self.take_up_missed_ends(&context, &identity, ended));
         events.extend(self.running_seats_are_known(&context));
         events.extend(self.finish_owner_inventory(&context, connection_id));
+        events
+    }
+
+    /// A pane that ends right after a start, before gwt is connected to its
+    /// owner, says so to nobody. The owner keeps what it said, so the window
+    /// does not look alive for good and a lost Project Manager is replaced.
+    fn take_up_missed_ends(
+        &mut self,
+        context: &ProjectContext,
+        identity: &gwt::daemon_subscriber::ProjectOwnerIdentity,
+        ended: Vec<gwt::project_runtime::events::OwnerEndedPane>,
+    ) -> Vec<OutboundEvent> {
+        let mut events = Vec::new();
+        for pane in ended {
+            let is_missed = self
+                .window_id_for_owner_pane(context, identity, &pane.id, pane.incarnation)
+                .is_some_and(|window| !self.runtimes[&window].closed);
+            let Some(connection) = self
+                .project_state(context)
+                .map(|state| state.project_owner_connection_id)
+                .filter(|_| is_missed)
+            else {
+                continue;
+            };
+            tracing::info!(project_key = %context.project_key, pane_id = %pane.id,
+                incarnation = pane.incarnation, "a pane ended while gwt was not connected to its owner");
+            for event in pane.events {
+                events
+                    .extend(self.handle_project_owner_event(context, connection, identity, event));
+            }
+        }
         events
     }
 }

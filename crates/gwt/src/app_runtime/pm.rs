@@ -153,9 +153,18 @@ pub(crate) struct PmFallbackRestarts {
     /// The Session whose place the next Project Manager takes. Its registration
     /// is released before the start, which can fail, so it is kept until one is
     /// registered: that one reads the handover, whichever start it was.
-    left_behind: Option<String>,
+    left_behind: Option<LeftBehind>,
+    /// The start on its way was asked for. Any other ends with the setting.
+    asked_for: bool,
     /// The next start is one that waited for the person's answer to a notice.
     after_an_answer: bool,
+}
+
+struct LeftBehind {
+    session: String,
+    /// Nothing has spoken against its conversation yet, so the next start goes
+    /// on with it, and does not only read the handover.
+    goes_on: bool,
 }
 
 /// The PMs that wait for the person's answer to Claude Code's notice
@@ -190,12 +199,25 @@ impl PmFallbackRestarts {
         self.not_before = None;
     }
 
+    /// As if `by` had gone by.
     #[cfg(test)]
-    pub(super) fn left_behind(&self) -> Option<&str> {
-        self.left_behind.as_deref()
+    pub(super) fn let_time_pass(&mut self, by: Duration) {
+        // A clock that began later than `by` ago keeps the start it counts.
+        self.last = self.last.map(|at| at.checked_sub(by).unwrap_or(at));
+        self.not_before = self.not_before.and_then(|at| at.checked_sub(by));
     }
 
-    fn is_waiting(&self, now: Instant) -> bool {
+    pub(super) fn left_behind(&self) -> Option<&str> {
+        Some(&self.left_behind.as_ref()?.session)
+    }
+
+    /// The left conversation, where the next start goes on with it.
+    fn goes_on(&self) -> Option<&str> {
+        let left = self.left_behind.as_ref().filter(|left| left.goes_on)?;
+        Some(&left.session)
+    }
+
+    pub(super) fn is_waiting(&self, now: Instant) -> bool {
         self.not_before.is_some_and(|at| now < at)
     }
 }
@@ -559,6 +581,53 @@ fn pm_launch_refusal_is_transient(detail: &str) -> bool {
     .any(|refusal| detail.contains(refusal))
 }
 
+/// A PM that waits to come back, for room or for its place.
+pub(crate) struct PmToBringBack {
+    pub(super) session: String,
+    /// The setting was on when this was noted, so turning it off ends the wait.
+    /// Otherwise it was open when gwt closed, or somebody asked for it.
+    by_the_setting: bool,
+}
+
+impl PmToBringBack {
+    fn of(prefs: &pm_registry::PmPrefs) -> Option<Self> {
+        prefs.registration.as_ref().map(|registration| Self {
+            session: registration.session_id.clone(),
+            by_the_setting: prefs.settings.auto_start,
+        })
+    }
+}
+
+/// Why a PM that moves to another account has to wait.
+pub(super) const THE_LAST_PM_STILL_RUNS: &str = "The program of the last Project Manager is still running. The Project Manager can start once it has ended.";
+
+/// After a crash of gwt, what the last PM had started can outlive it for a
+/// moment, or its older window is looked at first. The next look finds the
+/// place free, and the conversation goes on.
+fn pm_place_may_be_taken(detail: &str) -> bool {
+    [
+        "PM conversation retains live or unknown runtime evidence",
+        "The saved Session worktree already has a live or pending owner pane",
+        "the canonical PM worktree is still closing or requires reconciliation",
+        "retains a live or unknown reservation",
+    ]
+    .iter()
+    .any(|refusal| detail.contains(refusal))
+}
+
+/// Whether `detail` passes by itself, or after a step of the person. It says
+/// nothing against the conversation.
+pub(super) fn pm_refusal_is_for_now(detail: &str) -> bool {
+    pm_launch_refusal_is_transient(detail) || pm_refusal_started_nothing(detail)
+}
+
+/// Whether `detail` refused a start before its Session began. Each next start
+/// meets the same check again, so no second PM comes of it, also where the owner
+/// cannot confirm the cleanup.
+pub(super) fn pm_refusal_started_nothing(detail: &str) -> bool {
+    pm_place_may_be_taken(detail) || AppRuntime::a_step_comes_first(detail)
+}
+
 /// Who asked for the PM.
 ///
 /// SPEC-3431 FR-002's `auto_start` opt-out scopes to "opening a project starts
@@ -894,7 +963,8 @@ impl AppRuntime {
                 self.mark_pm_resume_launches(tab_id, &HashSet::new(), &registration.session_id);
             }
         }
-        if trigger == PmEnsureTrigger::Automatic && !prefs.settings.auto_start {
+        if trigger == PmEnsureTrigger::Automatic && !self.pm_starts_by_itself(&project_root, &prefs)
+        {
             if let Some(deadline) = self
                 .project_state_for_root_mut(&project_root)
                 .and_then(|state| state.startup_pm_wait_until.as_mut())
@@ -906,13 +976,24 @@ impl AppRuntime {
                 project_root = %project_root.display(),
                 "PM ensure skipped: auto_start is disabled on this machine"
             );
-            return Vec::new();
+            // It can have waited until now, or when gwt closed.
+            return match self.project_context(tab_id) {
+                Some(context) if Self::forget_that_the_last_pm_runs(&project_root) => {
+                    self.pm_status_broadcast_events(&context)
+                }
+                _ => Vec::new(),
+            };
         }
         if let Some(window_id) = prefs
             .registration
             .as_ref()
             .and_then(|registration| self.live_pm_window_id(&registration.session_id))
         {
+            // It can have come back without the look that was to start it.
+            if let Some(state) = self.project_state_for_root_mut(&project_root) {
+                state.pm_to_bring_back = None;
+            }
+            Self::forget_that_the_last_pm_runs(&project_root);
             // FR-019: the PM launcher must always land the user on the PM, so
             // focusing selects its rail surface.
             return self.focus_existing_live_work_agent_events(&window_id);
@@ -945,6 +1026,7 @@ impl AppRuntime {
             if let Some(registration) = &prefs.registration {
                 let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
                 if !pm_registry::pm_respawn_allowed(registration, &now) {
+                    self.retry_pm_later(tab_id);
                     return Vec::new();
                 }
             }
@@ -961,8 +1043,19 @@ impl AppRuntime {
             }
         }
         if let Some(state) = self.project_state_for_root_mut(&project_root) {
+            state.pm_to_bring_back = None;
             state.pm_fallback_restarts.deferred_source = None;
             state.pm_fallback_restarts.after_an_answer = false;
+            state.pm_fallback_restarts.asked_for = trigger != PmEnsureTrigger::Automatic;
+            if trigger != PmEnsureTrigger::Automatic {
+                state.pm_place_looks = Default::default();
+            }
+        }
+        // This start takes the place of the one that waits. Left there, it
+        // would bring back a Project Manager that is closed meanwhile.
+        if trigger != PmEnsureTrigger::Automatic {
+            self.pending_pm_launch_retry_tabs
+                .retain(|tab| tab != tab_id);
         }
         self.pms_without_an_answer.tabs.remove(tab_id);
         Self::clear_pm_start_block(&project_root);
@@ -988,20 +1081,16 @@ impl AppRuntime {
                 PmEnsureTrigger::Restart(source) if prefs.registration.is_none() => (source, None),
                 PmEnsureTrigger::StartOver => (None, Some(STARTED_OVER.to_string())),
                 PmEnsureTrigger::RestartFallback(reason) => (None, Some(reason)),
-                _ => (
-                    None,
-                    prefs
-                        .registration
-                        .is_some()
-                        .then(|| CONVERSATION_GONE.to_string()),
-                ),
+                _ if prefs.registration.is_some() => (None, Some(CONVERSATION_GONE.to_string())),
+                _ => (self.conversation_that_goes_on(&project_root), None),
             };
             if asked {
                 if let Some(state) = self.project_state_for_root_mut(&project_root) {
-                    state
-                        .pm_fallback_restarts
-                        .left_behind
-                        .clone_from(&restart_source);
+                    state.pm_fallback_restarts.left_behind =
+                        restart_source.clone().map(|session| LeftBehind {
+                            session,
+                            goes_on: true,
+                        });
                 }
             }
             events.extend(self.spawn_pm_agent(tab_id, &project_root, restart_source, left_behind));
@@ -1022,6 +1111,24 @@ impl AppRuntime {
         use pm_registry::ProjectManagerStart;
         match self.pm_start_now(project_root, prefs) {
             ProjectManagerStart::Now => None,
+            // Its conversation is given up before its successor starts, and that
+            // one is refused while the tool still runs.
+            ProjectManagerStart::Elsewhere if self.the_last_pm_still_runs(prefs) => {
+                let context = self.project_context(tab_id)?;
+                tracing::info!(
+                    project_root = %project_root.display(),
+                    "the tool of the last Project Manager still runs; looking again later"
+                );
+                self.wait_for_the_last_pm_to_end(&context, prefs);
+                if let Some(deadline) = self
+                    .project_state_for_root_mut(project_root)
+                    .and_then(|state| state.startup_pm_wait_until.as_mut())
+                {
+                    *deadline = Instant::now();
+                }
+                self.queue_gui_slice_continue();
+                Some(self.pm_status_broadcast_events(&context))
+            }
             ProjectManagerStart::Elsewhere => {
                 // The window it had before gwt closed goes with the move.
                 let left = self.pm_window_left_open(tab_id, prefs);
@@ -1039,10 +1146,16 @@ impl AppRuntime {
                 moved
             }
             // Nobody comes back to a PM that gwt does not start by itself.
-            ProjectManagerStart::WaitsUntil(_) if !prefs.settings.auto_start => None,
+            ProjectManagerStart::WaitsUntil(_)
+                if !self.pm_starts_by_itself(project_root, prefs) =>
+            {
+                None
+            }
             ProjectManagerStart::WaitsUntil(until) => {
                 let state = self.project_state_for_root_mut(project_root)?;
                 state.pm_start_waits_until = Some(until);
+                // It waits for this now, and for nothing said before.
+                Self::clear_pm_start_block(project_root);
                 // What the startup holds back for the PM does not wait for this.
                 if let Some(deadline) = state.startup_pm_wait_until.as_mut() {
                     *deadline = Instant::now();
@@ -1065,6 +1178,46 @@ impl AppRuntime {
         }
     }
 
+    /// The tool of the last PM can outlive a crash of gwt. No window of this gwt
+    /// shows it then.
+    fn the_last_pm_still_runs(&self, prefs: &pm_registry::PmPrefs) -> bool {
+        prefs.registration.as_ref().is_some_and(|registration| {
+            self.live_pm_window_id(&registration.session_id).is_none()
+                && gwt::agent_registry::pm_conversation_is_running(
+                    &self.sessions_dir,
+                    &registration.session_id,
+                )
+        })
+    }
+
+    fn wait_for_the_last_pm_to_end(
+        &mut self,
+        context: &super::ProjectContext,
+        prefs: &pm_registry::PmPrefs,
+    ) {
+        self.look_again_for_the_pm_place(context, prefs);
+        // A reason from before would stay in its place.
+        Self::clear_pm_start_block(&context.project_root);
+        Self::record_pm_start_block(
+            &context.project_root,
+            pm_registry::PmStartBlockKind::LaunchFailed,
+            THE_LAST_PM_STILL_RUNS.to_string(),
+        );
+    }
+
+    /// Nobody waits for it any more. Whether anybody was told that it runs.
+    fn forget_that_the_last_pm_runs(project_root: &Path) -> bool {
+        let prefs = pm_registry::pm_prefs_path_for_repo_path(project_root);
+        let block = pm_registry::load_pm_prefs(&prefs)
+            .ok()
+            .and_then(|prefs| prefs.start_block);
+        let told = block.is_some_and(|block| block.reason == THE_LAST_PM_STILL_RUNS);
+        if told {
+            Self::clear_pm_start_block(project_root);
+        }
+        told
+    }
+
     fn pm_window_left_open(&self, tab_id: &str, prefs: &pm_registry::PmPrefs) -> Option<String> {
         let session = &prefs.registration.as_ref()?.session_id;
         self.project_window_of_session(self.project_key_for_tab(tab_id)?, session)
@@ -1083,23 +1236,102 @@ impl AppRuntime {
         };
         let prefs = pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root));
         let is_its_own = |prefs: &pm_registry::PmPrefs| {
-            prefs.settings.auto_start
-                && prefs
-                    .registration
-                    .as_ref()
-                    .is_some_and(|registration| registration.session_id == session.id)
+            let registration = prefs.registration.as_ref();
+            registration.is_some_and(|registration| registration.session_id == session.id)
         };
         let Some(prefs) = prefs.ok().filter(is_its_own) else {
             return false;
         };
         if self.pm_start_now(&root, &prefs) == pm_registry::ProjectManagerStart::Now {
+            // Said before gwt closed, it would hide why this one fails.
+            Self::forget_that_the_last_pm_runs(&root);
             return false;
+        }
+        if let Some(state) = self.project_state_for_root_mut(&root) {
+            state.pm_to_bring_back = PmToBringBack::of(&prefs);
         }
         if !self.pending_startup_pm_tabs.iter().any(|tab| tab == tab_id) {
             self.pending_startup_pm_tabs.push(tab_id.to_owned());
             self.queue_gui_slice_continue();
         }
         true
+    }
+
+    /// Whether gwt starts this PM without being asked: the setting says so, or
+    /// it was open when gwt closed and waits for room to come back.
+    fn pm_starts_by_itself(&self, root: &Path, prefs: &pm_registry::PmPrefs) -> bool {
+        let comes_back = |state: &super::ProjectRuntimeState| {
+            let registration = prefs.registration.as_ref();
+            let waits = state.pm_to_bring_back.as_ref().zip(registration);
+            // The setting can have gone off since, also from a terminal.
+            waits.is_some_and(|(pm, registration)| {
+                pm.session == registration.session_id && !pm.by_the_setting
+            })
+        };
+        prefs.settings.auto_start || self.project_state_for_root(root).is_some_and(comes_back)
+    }
+
+    /// The place of this PM is still taken. It can also be another gwt that keeps
+    /// it, so look less and less often. Whoever asked for this PM, it comes back
+    /// once the place is free.
+    fn look_again_for_the_pm_place(
+        &mut self,
+        context: &super::ProjectContext,
+        prefs: &pm_registry::PmPrefs,
+    ) {
+        if let Some(state) = self.project_state_mut(context) {
+            state.pm_place_looks.admit(Instant::now());
+        }
+        self.bring_the_pm_back_later(context, prefs);
+    }
+
+    /// Also where gwt starts no PM by itself: somebody asked for this one.
+    fn bring_the_pm_back_later(
+        &mut self,
+        context: &super::ProjectContext,
+        prefs: &pm_registry::PmPrefs,
+    ) {
+        if let Some(state) = self.project_state_mut(context) {
+            state.pm_to_bring_back = PmToBringBack::of(prefs);
+        }
+        self.retry_pm_later(&context.tab_id);
+    }
+
+    /// The person closed the window of a PM that waits to come back. Whatever the
+    /// setting says, it stays away until somebody or the next start of gwt asks
+    /// for it.
+    pub(super) fn keep_closed_pm_away(&mut self, context: &super::ProjectContext, id: &str) {
+        let session = id
+            .strip_prefix(&format!("{}::", context.tab_id))
+            .and_then(|window| self.tab(&context.tab_id)?.workspace.window(window))
+            .and_then(|window| window.session_id.clone());
+        let registered = self.pm_session_for_root(&context.project_root).cloned();
+        let was_the_pm = session.is_some() && session == registered;
+        // It waits for room, or for a place that is still taken. gwt closes a
+        // failed window itself only after it has taken it off this list.
+        let given_up = self.project_state_mut(context).filter(|state| {
+            let waits_for_room = state.pm_start_waits_until.is_some();
+            let to_bring_back = state.pm_to_bring_back.as_ref().map(|pm| &pm.session);
+            let comes_back = session.is_some() && to_bring_back == session.as_ref();
+            comes_back
+                || was_the_pm && waits_for_room
+                || state.pm_place_looks.count > 0 && was_the_pm
+                || state.failed_pm_windows.contains(id)
+                    && (state.pm_place_looks.count > 0
+                        || state.pm_fallback_restarts.goes_on().is_some())
+        });
+        if let Some(state) = given_up {
+            state.pm_place_looks = Default::default();
+            state.pm_start_waits_until = None;
+            state.pm_to_bring_back = None;
+            state.pm_fallback_restarts.deferred_source = None;
+            self.drop_pm_held_for_agent_update(&context.tab_id);
+            self.pending_pm_launch_retry_tabs
+                .retain(|tab| *tab != context.tab_id);
+            self.pending_startup_pm_tabs
+                .retain(|tab| *tab != context.tab_id);
+            Self::forget_that_the_last_pm_runs(&context.project_root);
+        }
     }
 
     fn pm_start_now(
@@ -1175,11 +1407,15 @@ impl AppRuntime {
         // Issue #7664: right after an update the machine Agent capacity
         // observation is briefly unavailable. That refusal clears by itself,
         // so retry the PM on the scheduled tick instead of giving up.
-        if pm_launch_refusal_is_transient(detail)
-            && !self.pending_pm_launch_retry_tabs.contains(&context.tab_id)
-        {
-            self.pending_pm_launch_retry_tabs
-                .push(context.tab_id.to_string());
+        if pm_launch_refusal_is_transient(detail) {
+            let prefs = pm_registry::pm_prefs_path_for_repo_path(&context.project_root);
+            let prefs = pm_registry::load_pm_prefs(&prefs).unwrap_or_default();
+            self.bring_the_pm_back_later(context, &prefs);
+        }
+        if pm_place_may_be_taken(detail) {
+            let prefs = pm_registry::pm_prefs_path_for_repo_path(&context.project_root);
+            let prefs = pm_registry::load_pm_prefs(&prefs).unwrap_or_default();
+            self.look_again_for_the_pm_place(context, &prefs);
         }
         if let Some(tool) = Self::missing_tool(detail) {
             self.hold_pm_until_its_tool_is_installed(context, window_id, tool);
@@ -1195,7 +1431,7 @@ impl AppRuntime {
             // The conversation goes on after the answer.
             if let Some(state) = self.project_state_mut(context) {
                 let restarts = &mut state.pm_fallback_restarts;
-                let source = restarts.left_behind.clone();
+                let source = restarts.left_behind().map(str::to_string);
                 restarts.deferred_source = restarts.deferred_source.take().or(source);
             }
             self.hold_pm_until_the_notice_is_answered(&context.tab_id);
@@ -1203,6 +1439,21 @@ impl AppRuntime {
             self.report_pm_launch_failure(context, window_id, detail);
         }
         true
+    }
+
+    /// The conversation of a start that was refused only for now.
+    pub(super) fn conversation_that_goes_on(&self, project_root: &Path) -> Option<String> {
+        let state = self.project_state_for_root(project_root)?;
+        state.pm_fallback_restarts.goes_on().map(str::to_string)
+    }
+
+    /// The next PM starts a new conversation and reads the handover of this one.
+    pub(super) fn give_up_the_left_conversation(&mut self, project_root: &Path) {
+        let state = self.project_state_for_root_mut(project_root);
+        if let Some(left) = state.and_then(|state| state.pm_fallback_restarts.left_behind.as_mut())
+        {
+            left.goes_on = false;
+        }
     }
 
     /// Whether `detail` names a step of the person that comes before this
@@ -1371,6 +1622,7 @@ impl AppRuntime {
         // A tool that is not installed says nothing about the conversation,
         // which goes on once the tool is back.
         if pm_launch_refusal_is_transient(detail)
+            || pm_place_may_be_taken(detail)
             || refusal.is_some_and(|refusal| refusal.retryable)
             || Self::missing_tool(detail).is_some()
         {
@@ -1454,6 +1706,16 @@ impl AppRuntime {
         }
         let raw = detail;
         let detail = Self::user_facing_launch_error_detail(detail);
+        if self.pm_place_is_still_taken(context, raw) {
+            tracing::info!(project_root = %context.project_root.display(), window_id, error = %raw,
+                "the place of the Project Manager is still taken; looking again later");
+            Self::record_pm_start_block(
+                &context.project_root,
+                pm_registry::PmStartBlockKind::LaunchFailed,
+                detail,
+            );
+            return;
+        }
         tracing::error!(
             project_root = %context.project_root.display(),
             window_id,
@@ -1477,6 +1739,18 @@ impl AppRuntime {
                 ..Default::default()
             },
         );
+    }
+
+    /// Said once already: the later looks have nothing new to tell.
+    pub(super) fn pm_place_is_still_taken(
+        &self,
+        context: &super::ProjectContext,
+        detail: &str,
+    ) -> bool {
+        pm_place_may_be_taken(detail)
+            && self
+                .project_state(context)
+                .is_some_and(|state| state.pm_place_looks.count > 1)
     }
 
     fn pm_fallback_restart_is_waiting(&self, tab_id: &str) -> bool {
@@ -1544,17 +1818,27 @@ impl AppRuntime {
                 // It can have come back without this wait.
                 if let Some(state) = self.project_state_for_root_mut(&root) {
                     state.pm_start_waits_until = None;
+                    state.pm_to_bring_back = None;
+                    state.pm_place_looks = Default::default();
                 }
+                Self::forget_that_the_last_pm_runs(&root);
                 continue;
             }
             if self.pending_startup_pm_tabs.contains(&tab_id) {
+                continue;
+            }
+            if self
+                .project_state_for_root(&root)
+                .is_some_and(|state| state.pm_place_looks.is_waiting(Instant::now()))
+            {
+                self.pending_pm_launch_retry_tabs.push(tab_id);
                 continue;
             }
             // Its wait after a crash is not over.
             let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
             let waits = prefs
                 .as_ref()
-                .filter(|prefs| prefs.settings.auto_start)
+                .filter(|prefs| self.pm_starts_by_itself(&root, prefs))
                 .and_then(|prefs| prefs.registration.as_ref())
                 .is_some_and(|registration| !pm_registry::pm_respawn_allowed(registration, &now));
             if waits {
@@ -1566,7 +1850,7 @@ impl AppRuntime {
             if self.pm_start_waits(&root).is_some() {
                 // Turned off since, it is not started any more.
                 let start = prefs
-                    .filter(|prefs| prefs.settings.auto_start)
+                    .filter(|prefs| self.pm_starts_by_itself(&root, prefs))
                     .map(|prefs| self.pm_start_now(&root, &prefs));
                 if let Some(pm_registry::ProjectManagerStart::WaitsUntil(until)) = start {
                     if let Some(state) = self.project_state_for_root_mut(&root) {
@@ -1946,6 +2230,10 @@ impl AppRuntime {
             tracing::warn!(%error, "failed to persist the PM auto-start setting");
             return Vec::new();
         }
+        if let Some(state) = self.project_state_mut(context).filter(|_| !enabled) {
+            state.pm_to_bring_back = None;
+            Self::forget_that_the_last_pm_runs(&project_root);
+        }
         self.pm_status_broadcast_events(context)
     }
 
@@ -2195,6 +2483,16 @@ impl AppRuntime {
         }
         let prefs_path = pm_registry::pm_prefs_path_for_repo_path(&project_root);
         let registration = match pm_registry::load_pm_prefs(&prefs_path) {
+            // Its successor would be refused, with the conversation given up.
+            Ok(prefs) if self.the_last_pm_still_runs(&prefs) => {
+                // A look that is still to come starts no PM that nobody waits for.
+                let waits = self.pending_pm_launch_retry_tabs.contains(&tab_id)
+                    && self.pm_starts_by_itself(&project_root, &prefs);
+                if !new_conversation && !waits {
+                    self.wait_for_the_last_pm_to_end(context, &prefs);
+                }
+                return refuse(THE_LAST_PM_STILL_RUNS);
+            }
             Ok(prefs) => prefs.registration,
             Err(error) => {
                 return refuse(&format!(
@@ -2207,7 +2505,8 @@ impl AppRuntime {
         let mut restart_source = self
             .project_state(context)
             .filter(|_| !new_conversation)
-            .and_then(|state| state.pm_fallback_restarts.left_behind.clone());
+            .and_then(|state| state.pm_fallback_restarts.left_behind())
+            .map(str::to_string);
         match pm_registry::pending_pm_review(&prefs_path) {
             Ok(Some(review)) if new_conversation && registration.is_none() => {
                 if let Err(error) = pm_registry::set_aside_pm_review(&prefs_path, &review) {
@@ -4149,7 +4448,10 @@ impl AppRuntime {
         };
         state.failed_pm_windows.extend(window);
         let restarts = &mut state.pm_fallback_restarts;
-        restarts.left_behind = Some(session.to_owned());
+        restarts.left_behind = Some(LeftBehind {
+            session: session.to_owned(),
+            goes_on: false,
+        });
         let starts_now = restarts.admit(Instant::now());
         tracing::warn!(
             project_root = %context.project_root.display(),
@@ -4457,7 +4759,8 @@ impl AppRuntime {
     ) -> Vec<OutboundEvent> {
         let taken_over = self
             .project_state_for_root(project_root)
-            .and_then(|state| state.pm_fallback_restarts.left_behind.clone());
+            .and_then(|state| state.pm_fallback_restarts.left_behind())
+            .map(str::to_string);
         let session = |id| (self.sessions_dir.as_path(), id);
         let (config, fallback, carried_on) = match Self::pm_launch_draft(
             project_root,
@@ -4493,7 +4796,8 @@ impl AppRuntime {
                 restart_source,
                 self.project_state_for_root_mut(project_root),
             ) {
-                state.pm_fallback_restarts.deferred_source = Some(source.to_string());
+                let restarts = &mut state.pm_fallback_restarts;
+                restarts.deferred_source = restarts.asked_for.then(|| source.to_string());
             }
             self.hold_pm_for_agent_update(tab_id);
             return Vec::new();
@@ -4510,6 +4814,7 @@ impl AppRuntime {
                 events.extend(spawned);
                 events.extend(self.close_failed_pm_windows(&context));
                 if !carried_on {
+                    self.give_up_the_left_conversation(project_root);
                     Self::record_new_conversation(project_root, fallback.or(left_behind));
                 }
             }

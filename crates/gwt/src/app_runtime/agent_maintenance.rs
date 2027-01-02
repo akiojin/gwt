@@ -461,6 +461,12 @@ impl AppRuntime {
         }
     }
 
+    pub(super) fn drop_pm_held_for_agent_update(&mut self, tab_id: &str) {
+        self.agent_maintenance
+            .held_pm_tabs
+            .retain(|held| held != tab_id);
+    }
+
     pub(super) fn pm_waits_for_agent_update(&self, tab_id: &str) -> bool {
         self.agent_maintenance
             .held_pm_tabs

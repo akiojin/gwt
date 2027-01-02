@@ -340,6 +340,69 @@ fn it_starts_as_soon_as_its_place_is_open() {
     assert_ne!(shown["all"]["pm_hold"]["why"], "stopped", "{shown}");
 }
 
+/// pm-agent AS-PM-RESTART-FAST-EXIT: another gwt holds its place. Nothing tells
+/// when that one leaves, so the looks go on, but less and less often. The look
+/// that keeps it running every minute does not come in between.
+#[test]
+fn a_place_that_another_gwt_holds_is_looked_at_less_and_less_often() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    turn_on();
+    look(&mut runtime);
+    let tab = runtime.tabs.iter().find(|tab| tab.is_overall_pm_home());
+    let (tab, root) = tab
+        .map(|tab| (tab.id.clone(), tab.project_root.clone()))
+        .unwrap();
+    let context = runtime.project_context(&tab).unwrap();
+    let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&root);
+    fs::create_dir_all(&worktree).unwrap();
+    let mut session = gwt_agent::Session::new(&worktree, "", gwt_agent::AgentId::ClaudeCode);
+    session.agent_session_id = Some("conversation".into());
+    session.update_status(gwt_agent::AgentStatus::Stopped);
+    session.save(&runtime.sessions_dir).unwrap();
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&root);
+    let registration = pm_registration_fixture(&session.id, &worktree);
+    gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    // gwt has been running for a while: this is no first start.
+    runtime.keep_overall_pm_running(false);
+    let taken = "The saved Session worktree already has a live or pending owner pane";
+    let refuse = |runtime: &mut AppRuntime| {
+        let state = runtime.project_state_mut(&context).unwrap();
+        state.pending_pm_worktree_preparations.clear();
+        state.pending_pm_launches.clear();
+        runtime.pending_startup_pm_tabs.clear();
+        assert!(!runtime.pm_start_in_flight(&context));
+        runtime.record_pm_launch_failure(&context, &format!("{tab}::pm"), taken);
+    };
+    assert!(runtime.pm_start_in_flight(&context));
+    refuse(&mut runtime);
+
+    let step = Duration::from_secs(30);
+    let mut starts = Vec::new();
+    for at in 0..=40 {
+        runtime.retry_transient_pm_launch_failures();
+        let mut budget = super::super::GuiSliceBudget::production();
+        runtime.startup_pm_ensure_slice(&mut budget);
+        runtime.keep_overall_pm_running(false);
+        if runtime.pm_start_in_flight(&context) {
+            starts.push(at * 30);
+            // Each of these looks asks for one start, not for two.
+            let state = runtime.project_state(&context).unwrap();
+            assert_eq!(state.pending_pm_worktree_preparations.len(), 1);
+            refuse(&mut runtime);
+        }
+        let state = runtime.project_state_mut(&context).unwrap();
+        state.pm_place_looks.let_time_pass(step);
+        runtime.let_overall_pm_time_pass(step);
+    }
+    assert_eq!(starts, [0, 30, 150, 450, 750, 1050]);
+}
+
 /// pm-conversation-home FR-065: Home says why it is not running, and the
 /// person starts it again without waiting for the pause a failed start leaves.
 #[test]
@@ -1207,6 +1270,16 @@ fn a_pm_its_limit_stopped_goes_on_with_another_contract() {
 /// launch-resolver FR-039, AC-036.
 #[test]
 fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
+    a_pm_comes_back_where_there_is_room(true);
+}
+
+/// The same where gwt starts no PM by itself: it was open, so it comes back.
+#[test]
+fn a_pm_that_was_open_comes_back_where_there_is_room() {
+    a_pm_comes_back_where_there_is_room(false);
+}
+
+fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     use gwt_core::usage::{account_limits, LimitObservation, UsageProvider};
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let temp = tempdir().unwrap();
@@ -1251,7 +1324,7 @@ fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
     persisted.windows.push(window);
     persisted.next_z_index = 2;
     let mut tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
-    tab.workspace = WindowRegistry::from_persisted(persisted);
+    tab.workspace = WindowRegistry::from_persisted(persisted.clone());
     let (mut runtime, _raised) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let (spawner, _tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
@@ -1268,6 +1341,7 @@ fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
     let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
     let registration = pm_registration_fixture(&session.id, &worktree);
     gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+    gwt::pm_registry::set_pm_auto_start(&repo, auto_start).unwrap();
     let registered = || {
         let prefs = gwt::pm_registry::load_pm_prefs(&prefs).unwrap();
         prefs
@@ -1327,7 +1401,8 @@ fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
     assert_eq!(hub(&mut runtime, said).remove(0)["ok"], true);
     assert_eq!(shown(&mut runtime)["held"][0]["text"], "Are you there?");
 
-    // A person got it going another way, and stopped it again.
+    // A person got it going another way, and stopped it again. Only the setting
+    // starts it after that.
     let window = "tab-1::agent-1";
     let mut active = sample_active_agent_session("tab-1", window);
     active.session_id = session.id.clone();
@@ -1343,16 +1418,111 @@ fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
         "nobody waits any more"
     );
     assert!(!starts(&mut runtime));
+    assert_eq!(runtime.pm_start_waits(&repo).is_some(), auto_start);
+    // It was open once more when gwt closed, and the person closes it. Room
+    // does not bring it back then, whatever the setting says.
+    runtime.restore_open_project_windows("tab-1");
+    assert_eq!(restored(&mut runtime), (false, true));
+    assert!(!starts(&mut runtime));
+    assert!(runtime.pm_start_waits(&repo).is_some());
+    // Also where the look that finds room meets an update of its tool.
+    runtime.agent_maintenance.busy = true;
+    assert!(runtime.pm_start_waits_for_update("tab-1"));
+    runtime.close_window_events(window);
+    assert!(!runtime.pm_waits_for_agent_update("tab-1"));
+    runtime.agent_maintenance.busy = false;
+    assert!(runtime.pm_start_waits(&repo).is_none());
+    assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+    runtime.retry_transient_pm_launch_failures();
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
+    if !auto_start {
+        assert!(!starts(&mut runtime));
+        assert!(runtime.pm_start_waits(&repo).is_none());
+    }
+
+    // The same where it is closed before gwt looked for room.
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted.clone());
+    runtime.rebuild_window_lookup();
+    runtime.restore_open_project_windows("tab-1");
+    assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+    runtime.close_window_events(window);
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
+
+    // And once more, and it stays.
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    runtime.rebuild_window_lookup();
+    runtime.restore_open_project_windows("tab-1");
+    assert_eq!(restored(&mut runtime), (false, true));
+    assert!(!starts(&mut runtime));
 
     // Asked again, it waits on, until another account has room.
     runtime.retry_transient_pm_launch_failures();
     assert!(runtime.pending_startup_pm_tabs.is_empty());
     fs::remove_file(&limits).unwrap();
+    let told = || gwt::pm_registry::load_pm_prefs(&prefs).unwrap().start_block;
+    // Where it can go on just where it was, nothing said before gwt closed is
+    // left: it would hide why that fails.
+    let said = gwt::pm_registry::PmStartBlock::new(
+        gwt::pm_registry::PmStartBlockKind::LaunchFailed,
+        super::super::pm::THE_LAST_PM_STILL_RUNS.to_string(),
+    );
+    gwt::pm_registry::record_pm_start_block(&prefs, said).unwrap();
+    assert!(!runtime.pm_restore_is_left_to_its_start("tab-1", &session));
+    assert!(told().is_none());
     refused(&first, "2999-01-02T00:00:00Z");
     runtime.retry_transient_pm_launch_failures();
     assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
     runtime.pending_startup_pm_tabs.clear();
+
+    // The tool of the one before outlived gwt: its conversation is not given up
+    // for a place that is still taken, and gwt looks again.
+    let mut left = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running);
+    left.child_pid = Some(std::process::id());
+    left.child_started_at = gwt::process::host_process_start_time(std::process::id());
+    let sidecar =
+        gwt_agent::runtime_state_path_for_pid(&runtime.sessions_dir, 4_000_000_000, &session.id);
+    left.save(&sidecar).unwrap();
+    assert!(!starts(&mut runtime));
+    assert_eq!(registered(), Some(session.id.clone()));
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    // The person reads why, and a start by hand does not give it up either.
+    assert!(told().unwrap().reason.contains("still running"));
+    let refused = runtime.restart_pm(&context, false).err().unwrap();
+    assert!(refused.contains("still running"), "{refused}");
+    assert_eq!(registered(), Some(session.id.clone()));
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    runtime.retry_transient_pm_launch_failures();
+    assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+    runtime.pending_startup_pm_tabs.clear();
+    // Whoever does not want it any more is not told that it waits.
+    runtime.set_pm_auto_start_events(&context, false);
+    assert!(told().is_none());
+    assert!(!starts(&mut runtime));
+    // Asked for by hand, it comes as soon as it can, whatever the setting says.
+    runtime.retry_transient_pm_launch_failures();
+    runtime.pending_startup_pm_tabs.clear();
+    assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+    runtime.restart_pm(&context, false).unwrap_err();
+    assert!(told().is_some());
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    // Also where the switch went off while gwt still meant to look.
+    runtime.set_pm_auto_start_events(&context, false);
+    assert!(told().is_none());
+    runtime.restart_pm(&context, false).unwrap_err();
+    assert!(told().is_some());
+    // Switched off from a terminal, gwt hears of it at its next look.
+    gwt::pm_registry::set_pm_auto_start(&repo, true).unwrap();
+    assert!(!starts(&mut runtime));
+    assert!(told().is_some());
+    gwt::pm_registry::set_pm_auto_start(&repo, false).unwrap();
+    assert!(!starts(&mut runtime));
+    assert!(told().is_none());
+    runtime.restart_pm(&context, false).unwrap_err();
+    assert!(!starts(&mut runtime));
+    assert!(told().is_some(), "asked for by hand");
+    fs::remove_file(&sidecar).unwrap();
     assert!(starts(&mut runtime));
+    assert!(told().is_none());
     assert_eq!(
         registered(),
         None,
@@ -1367,6 +1537,8 @@ fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
     assert_eq!(place.account, Some(second.id.clone()));
     assert_eq!(shown(&mut runtime)["held"][0]["text"], "Are you there?");
     assert!(shown(&mut runtime).get("pm_limit").is_none());
+    let state = runtime.project_state(&context).unwrap();
+    assert!(state.pm_to_bring_back.is_none());
 }
 
 #[test]

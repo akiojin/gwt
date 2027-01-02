@@ -1274,7 +1274,8 @@ fn the_reason_of_a_failure_and_the_talk_itself_stay_as_they_are() {
         let mut expected = Vec::new();
         for why in [
             "stream disconnected before completion",
-            "You've hit your usage limit. Upgrade to Pro or try again at 3:45 PM.",
+            // Over when it was refused, so gwt gives no notice of it (FR-075).
+            "You've hit your usage limit. Upgrade to Pro or try again at Dec 29th, 2025 6:00 AM.",
             "Your access token could not be refreshed. Please log out and sign in again.",
             "unexpected status 401 Unauthorized, url: https://example.test/v1/responses",
             "max_output_tokens: 4096 is too large. See crates/gwt/src/lib.rs",
@@ -1288,6 +1289,12 @@ fn the_reason_of_a_failure_and_the_talk_itself_stay_as_they_are() {
             expected.push(warning);
         }
         assert_eq!(talk.shown(), expected);
+        // AC-079: gwt tells of a limit that lasts by itself, and no chat repeats it.
+        // The words of Claude Code, which carry no "Error:", are in `chat_tests`.
+        if !talk.is_claude() {
+            talk.fails("You've hit your usage limit. Upgrade to Pro or try again at Jan 9th, 2026 6:00 AM.");
+            assert_eq!(talk.shown(), expected);
+        }
         talk.hears("Look at /Users/someone/notes.md");
         let [window, ..] = talk.pages();
         let last = window["messages"].as_array().unwrap().last().unwrap();

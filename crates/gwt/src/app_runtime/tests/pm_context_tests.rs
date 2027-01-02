@@ -3721,6 +3721,7 @@ fn a_failed_pm_launch_is_reported_as_a_restartable_pm_start_block() {
 /// non-transient refusal keeps waiting for the operator.
 #[test]
 fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3736,6 +3737,8 @@ fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
         WindowProcessStatus::Running,
     );
     let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
     let context = runtime.project_context("tab-1").expect("project context");
 
     assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", "the launch was refused"));
@@ -3758,6 +3761,58 @@ fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
         runtime.retry_transient_pm_launch_failures();
         assert_eq!(runtime.pending_startup_pm_tabs, vec!["tab-1".to_string()]);
     }
+
+    // What a crash left behind ends by itself. The first look comes at once,
+    // the later ones less often.
+    let left = "Registered PM conversation retains live or unknown runtime evidence";
+    let taken = "The saved Session worktree already has a live or pending owner pane";
+    runtime.pending_startup_pm_tabs.clear();
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", left));
+    assert!(
+        !runtime.pm_place_is_still_taken(&context, left),
+        "it is told"
+    );
+    runtime.retry_transient_pm_launch_failures();
+    assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+    runtime.pending_startup_pm_tabs.clear();
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", taken));
+    runtime.retry_transient_pm_launch_failures();
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    assert!(
+        runtime.pm_place_is_still_taken(&context, taken),
+        "told once"
+    );
+    // The person closed its window meanwhile.
+    runtime.keep_closed_pm_away(&context, "tab-1::other");
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    runtime.keep_closed_pm_away(&context, "tab-1::pm");
+    assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+
+    // It also comes back where gwt starts no Project Manager by itself.
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let registration = pm_registration_fixture("pm-1", &repo);
+    gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", left));
+    let state = runtime.project_state(&context).unwrap();
+    let comes_back = state.pm_to_bring_back.as_ref().unwrap();
+    assert_eq!(comes_back.session, "pm-1");
+    runtime.keep_closed_pm_away(&context, "tab-1::pm");
+    let state = runtime.project_state(&context).unwrap();
+    assert!(state.pm_to_bring_back.is_none());
+
+    let busy = "Machine Agent census is uncertain; wait for its next observation";
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", busy));
+    let state = runtime.project_state_mut(&context).unwrap();
+    assert_eq!(state.pm_to_bring_back.take().unwrap().session, "pm-1");
+    runtime.pending_pm_launch_retry_tabs.clear();
+
+    // A start by hand takes the place of the one that waits.
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", left));
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Explicit);
+    assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+    runtime.set_pm_auto_start_events(&context, false);
 
     // A closed tab is not retried.
     runtime.pending_startup_pm_tabs.clear();
@@ -4424,7 +4479,307 @@ fn resumable_claude_account(home: &Path) -> gwt_agent::ExecutionAccount {
     }
 }
 
+const NO_TOOL: &str =
+    "Claude Code installed runner failed its health check: installed executable not resolved";
+
+/// What is queued to start each time the tools are listed with Claude Code
+/// among them.
+fn starts_once_claude_is_installed(runtime: &mut AppRuntime) -> [Vec<String>; 2] {
+    let mut tools = runtime.launch_wizard_cache.supported_agents();
+    for row in &mut tools {
+        row.installed = row.id == "claude";
+    }
+    [(); 2].map(|()| {
+        runtime.start_pms_whose_tool_is_installed(&tools);
+        std::mem::take(&mut runtime.pending_startup_pm_tabs)
+    })
+}
+
+/// launch-resolver FR-039: a refusal that passes by itself says nothing against
+/// the conversation, so the next start goes on with it. Who starts that one goes
+/// by the setting. Each case prepares a project of its own, so the tests below
+/// take two each and stay far from the time limit of a test.
+fn a_restart_refused_for_now_keeps_its_conversation(
+    detail: &'static str,
+    cases: &[(bool, bool)],
+) {
+    for &(cleaned, auto_start) in cases {
+        eprintln!("{detail}, cleaned: {cleaned}, auto_start: {auto_start}");
+        let failure = RestartFailure::ForNow {
+            detail,
+            cleaned,
+            auto_start,
+        };
+        check_pm_restart(true, true, false, Some(failure));
+    }
+}
+
+const NO_CAPACITY: &str =
+    "Machine Agent capacity observation is unavailable; wait for the next fresh measurement";
+
+#[test]
+fn a_restart_refused_for_want_of_room_keeps_its_conversation() {
+    a_restart_refused_for_now_keeps_its_conversation(NO_CAPACITY, &[(true, false), (false, false)]);
+}
+
+#[test]
+fn a_restart_refused_for_want_of_room_with_auto_start_keeps_its_conversation() {
+    a_restart_refused_for_now_keeps_its_conversation(NO_CAPACITY, &[(true, true), (false, true)]);
+}
+
+#[test]
+fn a_restart_refused_for_its_place_keeps_its_conversation() {
+    for detail in [
+        "The saved Session worktree already has a live or pending owner pane",
+        "the canonical PM worktree is still closing or requires reconciliation",
+    ] {
+        a_restart_refused_for_now_keeps_its_conversation(detail, &[(true, false)]);
+    }
+}
+
+#[test]
+fn a_restart_refused_for_a_reservation_keeps_its_conversation() {
+    let detail = "PM A retains a live or unknown reservation; resume its conversation or stop it first";
+    a_restart_refused_for_now_keeps_its_conversation(detail, &[(true, false), (false, true)]);
+}
+
+#[test]
+fn a_restart_refused_without_its_tool_keeps_its_conversation() {
+    a_restart_refused_for_now_keeps_its_conversation(NO_TOOL, &[(false, false), (false, true)]);
+}
+
+/// The same for a move to another account, whose launch opens a copy. Once a
+/// refusal speaks against the conversation, it is only handed over.
+#[test]
+fn a_move_refused_for_now_still_takes_its_conversation_along() {
+    use gwt_core::usage::{account_limits, LimitObservation, UsageProvider};
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    fs::create_dir_all(temp.path().join(".claude/projects/p")).unwrap();
+    let notice = r#"{"skipDangerousModePermissionPrompt":true}"#;
+    fs::write(temp.path().join(".claude/settings.json"), notice).unwrap();
+    let (_, (first, second)) = gwt::execution_environments::mutate(|store| {
+        let first = store.register_account("claude").unwrap().id.clone();
+        Ok((first, store.add_pool_account("claude")?))
+    })
+    .unwrap();
+    fs::write(
+        Path::new(second.credential_home.as_ref().unwrap()).join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#,
+    )
+    .unwrap();
+    let limit = account_limits::AccountLimit {
+        provider: UsageProvider::ClaudeCode,
+        account_id: first.clone(),
+        observation: LimitObservation {
+            detected_at: gwt_core::timestamp::UtcTimestamp::now(),
+            resets_at: Some("2999-01-01T00:00:00Z".parse().unwrap()),
+            series: None,
+        },
+    };
+    account_limits::record_account_limit(&account_limits::account_limits_path(), limit).unwrap();
+
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, recorded_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let mut session = gwt_agent::Session::new(&worktree, "", gwt_agent::AgentId::ClaudeCode);
+    session.agent_session_id = Some("conversation".into());
+    session.execution_account = Some(gwt_agent::ExecutionAccount {
+        account_id: first,
+        env_key: "CLAUDE_CONFIG_DIR".into(),
+        credential_home: None,
+        owner_identity: None,
+    });
+    session.save(&runtime.sessions_dir).unwrap();
+    let reply = serde_json::json!({
+        "type": "assistant", "uuid": "m0", "sessionId": "conversation", "cwd": worktree,
+        "timestamp": "2026-12-25T01:00:00Z",
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}],
+            "usage": {"input_tokens": 10, "output_tokens": 5}},
+    });
+    let transcript = temp.path().join(".claude/projects/p/conversation.jsonl");
+    fs::write(transcript, format!("{reply}\n")).unwrap();
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let registration = pm_registration_fixture(&session.id, &worktree);
+    gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+    gwt::pm_registry::set_pm_auto_start(&repo, true).unwrap();
+    let started_over = || {
+        let prefs = gwt::pm_registry::load_pm_prefs(&prefs).unwrap();
+        prefs.new_conversations.len()
+    };
+    let context = runtime.test_context();
+    let refuse = |runtime: &mut AppRuntime, detail: &str, cleaned: bool, looks_again: bool| {
+        let launches = &runtime.pending_launch_completions;
+        let (id, pending) = launches.iter().next().expect("a launch");
+        let mut cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        if !cleaned {
+            cancellation.acknowledgement = Some(Err("cleanup pending".into()));
+        }
+        let refused = super::super::RemoteOwnerLaunchComplete {
+            context: context.clone(),
+            window_id: id.clone(),
+            generation: pending.generation,
+            owner_pane_id: pending.owner_pane_id.clone(),
+            operation_id: pending.operation_id.clone(),
+            client_cell: pending.client_cell.clone(),
+            cancel_ack: std::sync::Arc::new(tokio::sync::Mutex::new(cancellation)),
+            restore_refusal: None,
+            restore_feedback: None,
+            result: Err(detail.into()),
+        };
+        runtime.pending_pm_launch_retry_tabs.clear();
+        runtime.handle_remote_owner_launch_complete(refused);
+        assert!(!runtime.pm_start_in_flight(&context));
+        let looks = !runtime.pending_pm_launch_retry_tabs.is_empty();
+        assert_eq!(looks, looks_again, "{detail}");
+        // Only what waited for the tool starts with it, and once.
+        let [first, second] = starts_once_claude_is_installed(runtime);
+        assert_eq!(first == ["tab-1"], detail == NO_TOOL, "{detail}");
+        assert!(second.is_empty(), "once");
+        runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Automatic);
+        drain_pm_worktree_preparation(runtime, &recorded_events);
+        assert_eq!(runtime.pending_launch_completions.len(), 1);
+    };
+
+    runtime.restart_pm(&context, false).unwrap();
+    drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+    assert_eq!(started_over(), 0, "the first launch opens a copy");
+    let capacity = "Machine Agent census is uncertain; wait for the next fresh measurement";
+    let closing = "the canonical PM worktree is still closing or requires reconciliation";
+    for (detail, cleaned, looks_again) in [
+        (capacity, true, true),
+        // What may be left of the refused launch could still start.
+        (capacity, false, false),
+        // Nothing was started yet.
+        (closing, false, true),
+        (closing, true, true),
+        // It waits for the tool instead.
+        (NO_TOOL, false, false),
+    ] {
+        refuse(&mut runtime, detail, cleaned, looks_again);
+        assert_eq!(started_over(), 0, "and so does the next");
+    }
+    refuse(&mut runtime, "Original account unavailable", true, false);
+    assert_eq!(started_over(), 1, "a new conversation");
+}
+
+/// A Codex PM waits at most 30 seconds for one command (pm-agent FR-225), also
+/// an older one in the project's own checkout. That says nothing about how often
+/// gwt tries to bring it back (AS-PM-RESTART-FAST-EXIT).
+#[test]
+fn the_short_wait_of_an_older_codex_pm_does_not_shorten_the_pause_before_its_next_start() {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let mut session = gwt_agent::Session::new(&repo, "", gwt_agent::AgentId::Codex);
+    session.agent_session_id = Some("conversation".into());
+    session.update_status(gwt_agent::AgentStatus::Stopped);
+    session.save(&runtime.sessions_dir).unwrap();
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let mut registration = pm_registration_fixture(&session.id, &repo);
+    registration.agent_id = "codex".into();
+    gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+    gwt::pm_registry::set_pm_auto_start(&repo, true).unwrap();
+
+    let context = runtime.test_context();
+    let taken = "The saved Session worktree already has a live or pending owner pane";
+    let refuse = |runtime: &mut AppRuntime| {
+        let launches = &runtime.pending_launch_completions;
+        let (id, pending) = launches.iter().next().expect("a launch");
+        let cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        let refused = super::super::RemoteOwnerLaunchComplete {
+            context: context.clone(),
+            window_id: id.clone(),
+            generation: pending.generation,
+            owner_pane_id: pending.owner_pane_id.clone(),
+            operation_id: pending.operation_id.clone(),
+            client_cell: pending.client_cell.clone(),
+            cancel_ack: std::sync::Arc::new(tokio::sync::Mutex::new(cancellation)),
+            restore_refusal: None,
+            restore_feedback: None,
+            result: Err(taken.into()),
+        };
+        runtime.handle_remote_owner_launch_complete(refused);
+        assert!(!runtime.pm_start_in_flight(&context));
+    };
+    runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Automatic);
+    refuse(&mut runtime);
+
+    let mut starts = Vec::new();
+    for at in 0..=120 {
+        runtime.retry_transient_pm_launch_failures();
+        let mut budget = super::super::GuiSliceBudget::production();
+        runtime.startup_pm_ensure_slice(&mut budget);
+        if runtime.pm_start_in_flight(&context) {
+            starts.push(at * 10);
+            let config = super::super::launch_config_from_persisted_session(&session);
+            let waits = config.args.iter().filter(|arg| arg.contains("max_timeout"));
+            assert_eq!(
+                waits.collect::<Vec<_>>(),
+                ["background_terminal_max_timeout=30000"]
+            );
+            refuse(&mut runtime);
+        }
+        let state = runtime.project_state_mut(&context).unwrap();
+        state.pm_place_looks.let_time_pass(Duration::from_secs(10));
+    }
+    assert_eq!(starts, [0, 30, 150, 450, 750, 1050]);
+}
+
+/// launch-resolver FR-039: what waits by the setting alone ends with it, and
+/// with the window that the person closes. What a person asked for goes on.
+#[test]
+fn a_refused_restart_comes_back_only_while_it_is_wanted() {
+    let detail = "Machine Agent census is uncertain; wait for the next fresh measurement";
+    let update = None;
+    let failure = RestartFailure::Unwanted { detail, update };
+    check_pm_restart(true, true, false, Some(failure));
+}
+
+/// The same while the next start waits for an update of its tool: it comes back
+/// once the update ends, and not at all where the person closed its window.
+#[test]
+fn a_refused_restart_that_waits_for_an_update_comes_back_after_it() {
+    a_refused_restart_waits_for_an_update(false);
+}
+
+#[test]
+fn a_refused_restart_that_waits_for_an_update_ends_with_its_window() {
+    a_refused_restart_waits_for_an_update(true);
+}
+
+fn a_refused_restart_waits_for_an_update(closed: bool) {
+    let detail = "Machine Agent census is uncertain; wait for the next fresh measurement";
+    for asked in [false, true] {
+        eprintln!("asked: {asked}, closed: {closed}");
+        let update = Some((asked, closed));
+        let failure = RestartFailure::Unwanted { detail, update };
+        check_pm_restart(true, true, false, Some(failure));
+    }
+}
+
 enum RestartFailure {
+    /// `cleaned`: the owner confirms that nothing of the launch is left.
+    ForNow {
+        detail: &'static str,
+        cleaned: bool,
+        auto_start: bool,
+    },
+    /// Refused for now with auto-start on, and then not wanted any more.
+    /// `update`: the next start waits for an update of its tool, whether a
+    /// person asked for it, and whether they close its window meanwhile.
+    Unwanted {
+        detail: &'static str,
+        update: Option<(bool, bool)>,
+    },
     Cleaned,
     CleanupPending,
     Registered,
@@ -4640,6 +4995,163 @@ fn check_pm_restart(
         assert!(
             gwt_agent::Session::load(&runtime.sessions_dir.join("pm-session-live.toml")).is_ok()
         );
+    }
+    if let Some(RestartFailure::ForNow {
+        detail,
+        cleaned,
+        auto_start,
+    }) = failure_mode
+    {
+        gwt::pm_registry::set_pm_auto_start(&repo, auto_start).unwrap();
+        let mut cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        if !cleaned {
+            cancellation.acknowledgement = Some(Err("cleanup pending".into()));
+        }
+        runtime.handle_remote_owner_launch_complete(super::super::RemoteOwnerLaunchComplete {
+            context: runtime.test_context(),
+            window_id: id,
+            generation: pending.generation,
+            owner_pane_id: pending.owner_pane_id.clone(),
+            operation_id: pending.operation_id.clone(),
+            client_cell: pending.client_cell.clone(),
+            cancel_ack: std::sync::Arc::new(tokio::sync::Mutex::new(cancellation)),
+            restore_refusal: None,
+            restore_feedback: None,
+            result: Err(detail.into()),
+        });
+        let context = runtime.test_context();
+        assert!(!runtime.pm_start_in_flight(&context), "nothing at once");
+        let prefs = gwt::pm_registry::load_pm_prefs(&prefs_path).unwrap();
+        let no_tool = detail == NO_TOOL;
+        let said = if no_tool {
+            "is not installed on this computer"
+        } else {
+            detail
+        };
+        assert!(prefs.start_block.unwrap().reason.contains(said));
+        let windows = &runtime.tab("tab-1").unwrap().workspace.persisted().windows;
+        assert_eq!(windows.is_empty(), no_tool, "a PM that never ran leaves none");
+        // The next look, and the project that is opened again.
+        runtime.retry_transient_pm_launch_failures();
+        let mut tabs = std::mem::take(&mut runtime.pending_startup_pm_tabs);
+        if auto_start {
+            // What may be left of the refused launch could still start, except
+            // where the place was taken: then nothing was started.
+            let looks_again = !no_tool && (cleaned || !detail.contains("capacity"));
+            assert_eq!(tabs == ["tab-1"], looks_again, "it is looked at again");
+            if !looks_again {
+                // Nor does time alone start it.
+                let state = runtime.project_state_mut(&context).unwrap();
+                state.pm_fallback_restarts.let_time_pass(Duration::from_secs(3600));
+                runtime.retry_transient_pm_launch_failures();
+                assert!(runtime.pending_startup_pm_tabs.is_empty());
+            }
+        }
+        // Only what waited for the tool starts with it, and once.
+        let [first, second] = starts_once_claude_is_installed(&mut runtime);
+        assert_eq!(first == ["tab-1"], no_tool);
+        assert!(second.is_empty(), "once");
+        tabs.extend(first);
+        tabs.push("tab-1".into());
+        for tab in tabs {
+            let trigger = runtime.queued_pm_ensure_trigger(&tab);
+            runtime.ensure_pm_agent_for_tab(&tab, trigger);
+        }
+        assert_eq!(runtime.pm_start_in_flight(&context), auto_start);
+        if !auto_start {
+            runtime.handle_frontend_event(
+                "client-1".into(),
+                FrontendEvent::RestartPmAgent {
+                    new_conversation: false,
+                },
+            );
+        }
+        drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+        let launches = runtime.pending_launch_completions.values();
+        let goes_on: Vec<bool> = launches.map(|launch| launch.pm_restart_resume).collect();
+        assert_eq!(goes_on, [true], "one start, with the same conversation");
+        assert!(told().is_empty(), "no new conversation was told of");
+        return;
+    }
+    if let Some(RestartFailure::Unwanted { detail, update }) = failure_mode {
+        use super::super::pm::PmEnsureTrigger;
+        gwt::pm_registry::set_pm_auto_start(&repo, true).unwrap();
+        let cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        runtime.handle_remote_owner_launch_complete(super::super::RemoteOwnerLaunchComplete {
+            context: runtime.test_context(),
+            window_id: id.clone(),
+            generation: pending.generation,
+            owner_pane_id: pending.owner_pane_id.clone(),
+            operation_id: pending.operation_id.clone(),
+            client_cell: pending.client_cell.clone(),
+            cancel_ack: std::sync::Arc::new(tokio::sync::Mutex::new(cancellation)),
+            restore_refusal: None,
+            restore_feedback: None,
+            result: Err(detail.into()),
+        });
+        let context = runtime.test_context();
+        assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+        if let Some((asked, closed)) = update {
+            runtime.agent_maintenance.busy = true;
+            if asked {
+                runtime.restart_pm(&context, false).unwrap();
+            } else {
+                runtime.ensure_pm_agent_for_tab("tab-1", PmEnsureTrigger::Automatic);
+            }
+            drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+            assert!(runtime.pm_waits_for_agent_update("tab-1"));
+            if closed {
+                runtime.close_window_events(&id);
+            }
+            runtime.handle_supported_agent_maintenance_complete(
+                super::super::agent_maintenance::AgentMaintenanceCompletion {
+                    results: Vec::new(),
+                    cache: None,
+                    catalog: None,
+                },
+            );
+            // The looks that come after it, too.
+            for _ in 0..2 {
+                runtime.retry_transient_pm_launch_failures();
+                let mut budget = super::super::GuiSliceBudget::production();
+                runtime.startup_pm_ensure_slice(&mut budget);
+            }
+            assert_eq!(runtime.pm_start_in_flight(&context), !closed);
+            // Nor does a later look take up what was asked before.
+            let trigger = runtime.queued_pm_ensure_trigger("tab-1");
+            assert!(trigger == PmEnsureTrigger::Automatic);
+            if !closed {
+                drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+                let launches = runtime.pending_launch_completions.values();
+                let goes_on: Vec<bool> = launches.map(|launch| launch.pm_restart_resume).collect();
+                assert_eq!(goes_on, [true], "one start, with the same conversation");
+            }
+            return;
+        }
+        runtime.close_window_events(&id);
+        assert!(
+            runtime.pending_pm_launch_retry_tabs.is_empty(),
+            "the person closed its window"
+        );
+        // The look by the setting, and then the one that a person asks for,
+        // meet an update of the tool.
+        runtime.agent_maintenance.busy = true;
+        for by_hand in [false, true] {
+            if by_hand {
+                runtime.restart_pm(&context, false).unwrap();
+            } else {
+                runtime.ensure_pm_agent_for_tab("tab-1", PmEnsureTrigger::Automatic);
+            }
+            drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+            assert!(!runtime.pm_start_in_flight(&context));
+            let trigger = runtime.queued_pm_ensure_trigger("tab-1");
+            assert_eq!(
+                trigger != PmEnsureTrigger::Automatic,
+                by_hand,
+                "the setting decides unless a person asked"
+            );
+        }
+        return;
     }
     if let Some(mode) = failure_mode {
         if !matches!(mode, RestartFailure::Cleaned) {

@@ -102,7 +102,7 @@ let session = option("--session-id") ?? randomUUID(), last = null;
 fs.mkdirSync(folder, { recursive: true });
 if (resumed) {
   const from = resumed.endsWith(".jsonl") ? resumed : named(resumed);
-  if (!fs.existsSync(from)) { console.log(`No conversation found with session ID: ${resumed}`); process.exit(1); }
+  if (!fs.existsSync(from)) { console.log(codex ? `ERROR: No saved session found with ID ${resumed}. Run \`codex resume\` without an ID to choose from existing sessions.` : `No conversation found with session ID: ${resumed}`); process.exit(1); }
   if (!fork) session = resumed;
   else fs.writeFileSync(path.join(folder, `${session}.jsonl`), fs.readFileSync(from, "utf8").split("\n").filter(Boolean).map(line => JSON.stringify({ ...JSON.parse(line), sessionId: session })).join("\n") + "\n");
 }

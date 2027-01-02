@@ -28,6 +28,7 @@ enum Record<'a> {
 }
 use Record::*;
 
+const FAILED_AT: &str = "2026-12-30T12:00:00Z";
 const SILENT: Record = Ends(REPORTS_ONLY_RESPONSE);
 
 fn round() -> String {
@@ -52,6 +53,7 @@ fn claude(at: usize, record: Record) -> Value {
         Failed(text) => {
             let mut failed = said("assistant", text, json!({"stop_reason": "tool_use"}));
             failed["isApiErrorMessage"] = json!(true);
+            failed["timestamp"] = json!(FAILED_AT);
             failed
         }
         Unmarked(text) => said("assistant", text, json!({})),
@@ -70,7 +72,7 @@ fn codex(at: usize, record: Record) -> Value {
         Meanwhile(text) => said("assistant", "output_text", text, Some("commentary")),
         Ends(text) => said("assistant", "output_text", text, Some("final_answer")),
         // Codex 0.167 to 0.173 write it at the end of the turn, and nowhere else.
-        Failed(text) => json!({"type": "event_msg", "payload": {"type": "task_complete",
+        Failed(text) => json!({"type": "event_msg", "timestamp": FAILED_AT, "payload": {"type": "task_complete",
             "turn_id": at.to_string(), "last_agent_message": null,
             "error": {"message": text.trim_start_matches("Error: "), "codex_error_info": "other"}}}),
         Unmarked(text) => said("assistant", "output_text", text, None),
@@ -268,5 +270,46 @@ fn a_page_of_the_chat_counts_only_what_it_shows() {
         assert_eq!(older.older_messages.len(), 10);
         assert_eq!(older.older_messages[0].text, "Answer 0");
         assert!(!older.has_older);
+    });
+}
+
+/// FR-075, AC-079. gwt shows a limit and its end by itself, and nothing else
+/// says why a turn failed otherwise.
+#[test]
+fn a_refusal_at_a_usage_limit_is_no_message_of_the_pm() {
+    // Claude Code 2.1.358 and Codex 0.173. They print a clock without its zone
+    // or in one that gwt does not read, so these days are ahead or over in all.
+    // The third says where a person raises what can be spent, and nothing else does.
+    const CLAUDE: [&str; 3] = [
+        "You've hit your weekly limit · resets Dec 31 at 6am (UTC)",
+        "You've hit your weekly limit · resets Dec 29 at 6am (UTC)",
+        "You've hit your monthly spend limit · raise it at clau.de/usage-credits",
+    ];
+    const CODEX: [&str; 3] = [
+        "Error: You've hit your usage limit. Upgrade to Pro or try again at Dec 31st, 2026 6:00 AM.",
+        "Error: You've hit your usage limit. Upgrade to Pro or try again at Dec 29th, 2026 6:00 AM.",
+        "Error: You've hit your monthly spend limit.",
+    ];
+    const OTHERS: [&str; 4] = [
+        "Error: API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.",
+        "Error: Server is temporarily limiting requests (not your usage limit)",
+        "Error: Selected model is at capacity. Please try a different model.",
+        "Error: Please run /login",
+    ];
+    with_each_tool(|chat| {
+        let is_claude = chat.session.agent_id == AgentId::ClaudeCode;
+        let [limit, over, spent] = if is_claude { CLAUDE } else { CODEX };
+        chat.write(&[Person("How is it going?"), Meanwhile("I look."), Failed(limit)]);
+        assert!(chat.pm_says().is_empty());
+        assert_eq!(chat.reader.read_answer_of_the_turn(&chat.session), None);
+        // Who takes the work over is told why the one before ended.
+        let handed_over = chat.reader.read_for_handover(&chat.session, None);
+        assert_eq!(handed_over.latest.messages.last().unwrap().text, limit);
+        // gwt gives no notice of a limit that is over when the tool names it.
+        chat.write(&[Failed(over), Failed(spent)]);
+        chat.write(&OTHERS.map(Failed));
+        chat.write(&[Person("What did it say?"), Ends(limit)]);
+        let shown: Vec<_> = [over, spent].into_iter().chain(OTHERS).chain([limit]).collect();
+        assert_eq!(chat.pm_says(), shown);
     });
 }

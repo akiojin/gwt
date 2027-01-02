@@ -1617,6 +1617,9 @@ impl From<&str> for ProjectChoiceError {
     }
 }
 
+/// More than one start or lost connection can miss.
+const KEPT_ENDS: usize = 32;
+
 pub(crate) struct OwnerState {
     #[cfg(test)]
     test_continue_before_receive: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
@@ -1679,6 +1682,8 @@ pub(crate) struct OwnerState {
     pm_wake_permits: super::pm_delivery::PmWakePermits,
     agent_operations: HashMap<String, AgentOperation>,
     retirements: HashMap<(String, u64), Option<Retirement>>,
+    /// The latest panes that ended, for a GUI that did not hear it.
+    ended: VecDeque<super::events::OwnerEndedPane>,
     reconciliation: ReconciliationRecovery,
     previous_shutdown_retirements: Vec<OwnerShutdownRetirements>,
     readiness: HashMap<String, ReadinessJob>,
@@ -1788,6 +1793,7 @@ impl OwnerState {
             pm_wake_permits: Default::default(),
             agent_operations: HashMap::new(),
             retirements: HashMap::new(),
+            ended: VecDeque::new(),
             reconciliation: ReconciliationRecovery {
                 timeout: std::time::Duration::from_secs(
                     gwt_config::Settings::load()
@@ -5012,6 +5018,7 @@ impl OwnerState {
             }
             OwnerCommand::ListPanes => Ok(json!({
                 "panes":self.runtimes.iter().filter_map(|(id,runtime)| self.pane_snapshot(id,runtime.incarnation).ok()).collect::<Vec<_>>(),
+                "ended":self.ended,
                 "canonical_rows":self.registry_projection,
                 "pending":self.pending.iter().map(|(id,incarnation)| json!({"id":id,"incarnation":incarnation})).collect::<Vec<_>>(),
                 "closing":self.closing.iter().map(|(id,closing)| json!({"id":id,"incarnation":closing.incarnation})).collect::<Vec<_>>(),
@@ -9674,6 +9681,42 @@ impl OwnerState {
             });
         });
     }
+    /// Say what became of a pane that ended, and keep it for a GUI that is not
+    /// connected right now. Without it such a window looks alive for good.
+    fn tell_the_end(&mut self, id: &str, incarnation: u64, said: Vec<OwnerEvent>, ended: bool) {
+        if ended {
+            // The screen is only for those that watch now.
+            let events = said.iter().cloned().map(|event| match event {
+                OwnerEvent::Closed {
+                    id,
+                    incarnation,
+                    error,
+                    explicit_stop,
+                    released,
+                    ..
+                } => OwnerEvent::Closed {
+                    id,
+                    incarnation,
+                    error,
+                    explicit_stop,
+                    released,
+                    final_screen: None,
+                },
+                event => event,
+            });
+            self.ended.push_back(super::events::OwnerEndedPane {
+                id: id.to_owned(),
+                incarnation,
+                events: events.collect(),
+            });
+            let extra = self.ended.len().saturating_sub(KEPT_ENDS);
+            self.ended.drain(..extra);
+        }
+        for event in said {
+            let _ = self.events.send(event);
+        }
+    }
+
     fn closed(
         &mut self,
         id: String,
@@ -9720,6 +9763,7 @@ impl OwnerState {
                 }
             }
 
+            let mut said = Vec::new();
             // close_runtime joined the reader before this exact successful
             // ACK. Its last Output may have arrived after retirement and been
             // rejected; carry the authoritative parsed screen with the ACK.
@@ -9835,7 +9879,7 @@ impl OwnerState {
                     },
                     None,
                 );
-                let _ = self.events.send(OwnerEvent::Status {
+                said.push(OwnerEvent::Status {
                     id: id.clone(),
                     incarnation,
                     status,
@@ -9858,7 +9902,7 @@ impl OwnerState {
                 .cloned();
             if result.is_ok() {
                 if matches!(cause, CloseCause::AccountSwitch) {
-                    let _ = self.events.send(OwnerEvent::Status {
+                    said.push(OwnerEvent::Status {
                         id: id.clone(),
                         incarnation,
                         status: WindowProcessStatus::Waiting,
@@ -9871,14 +9915,14 @@ impl OwnerState {
                     });
                 }
                 if let Some(outcome) = pm_lifecycle.as_ref() {
-                    let _ = self.events.send(OwnerEvent::PmLifecycle {
+                    said.push(OwnerEvent::PmLifecycle {
                         id: id.clone(),
                         incarnation,
                         outcome: outcome.clone(),
                     });
                 }
                 if matches!(cause, CloseCause::ExplicitClose | CloseCause::NaturalExit) {
-                    let _ = self.events.send(OwnerEvent::WindowRemoved {
+                    said.push(OwnerEvent::WindowRemoved {
                         id: id.clone(),
                         incarnation,
                         session_id: runtime
@@ -9888,7 +9932,7 @@ impl OwnerState {
                     });
                 }
             }
-            let _ = self.events.send(OwnerEvent::Closed {
+            said.push(OwnerEvent::Closed {
                 id: id.clone(),
                 incarnation,
                 error: result.as_ref().err().cloned(),
@@ -9896,6 +9940,7 @@ impl OwnerState {
                 released: matches!(cause, CloseCause::SeatRelease),
                 final_screen,
             });
+            self.tell_the_end(&id, incarnation, said, result.is_ok());
             if result.is_err() {
                 tracing::warn!(target: "gwt.owner.recovery", project_key = %self.project_key,
                     window_id = %id, incarnation, error = ?result.as_ref().err(), "exact owner close requires reconciliation");
@@ -16052,6 +16097,7 @@ fn owner_fixture(
         pm_wake_permits: Default::default(),
         agent_operations: HashMap::new(),
         retirements: HashMap::new(),
+        ended: VecDeque::new(),
         reconciliation: ReconciliationRecovery::default(),
         previous_shutdown_retirements: Vec::new(),
         readiness: HashMap::new(),
@@ -16120,6 +16166,40 @@ mod worker_tests {
         assert!(store.escalations.iter().any(
             |escalation| escalation.entry_id != earlier_id && escalation.resolved_at.is_some()
         ));
+    }
+
+    /// A GUI that comes back reads the latest ends, not all of them, and not
+    /// the screens, which only those that listen get.
+    #[test]
+    fn only_the_latest_ends_are_kept_and_without_their_screens() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let (mut owner, _, _) = owner_fixture(temp.path());
+        let mut heard = owner.events.subscribe();
+        let screen_of = |event: &OwnerEvent| match event {
+            OwnerEvent::Closed { final_screen, .. } => final_screen.is_some(),
+            _ => panic!("only a close was told"),
+        };
+        for incarnation in 1..=KEPT_ENDS as u64 + 2 {
+            let closed = OwnerEvent::Closed {
+                id: "pane".into(),
+                incarnation,
+                error: None,
+                explicit_stop: false,
+                released: false,
+                final_screen: Some(crate::project_runtime::events::OwnerFinalScreen {
+                    screen: "last words".into(),
+                    screen_ansi: Vec::new(),
+                    screen_seq: 1,
+                }),
+            };
+            owner.tell_the_end("pane", incarnation, vec![closed], true);
+            assert!(screen_of(&heard.try_recv().unwrap()));
+        }
+        let kept: Vec<_> = owner.ended.iter().map(|end| end.incarnation).collect();
+        assert_eq!(kept, (3..=KEPT_ENDS as u64 + 2).collect::<Vec<_>>());
+        let mut kept = owner.ended.iter().flat_map(|end| &end.events);
+        assert!(!kept.any(screen_of));
     }
 
     #[test]
@@ -19846,6 +19926,7 @@ mod tests {
             pm_wake_permits: Default::default(),
             agent_operations: HashMap::new(),
             retirements: HashMap::new(),
+            ended: VecDeque::new(),
             reconciliation: ReconciliationRecovery::default(),
             previous_shutdown_retirements: Vec::new(),
             readiness: HashMap::new(),

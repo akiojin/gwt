@@ -1,4 +1,5 @@
-use super::{same_path, PmConversationMessage, PmConversationRole};
+use super::{gwt_tells_of_it, same_path, PmConversationMessage, PmConversationRole};
+use gwt_core::usage::UsageProvider;
 use serde_json::Value;
 use std::path::Path;
 
@@ -68,6 +69,15 @@ pub(super) fn failure(value: &Value) -> Option<PmConversationMessage> {
         timestamp: value["timestamp"].as_str().map(str::to_owned),
         source_key: None,
         author: None,
+    })
+}
+
+/// Whether the [`failure`] is a refusal at a usage limit that gwt tells of.
+pub(super) fn tells_a_limit(value: &Value) -> bool {
+    let why = value["payload"]["error"]["message"].as_str();
+    // The screen shows it behind this sign, and gwt reads it there.
+    why.is_some_and(|why| {
+        gwt_tells_of_it(&format!("■ {}", why.trim()), value, UsageProvider::Codex)
     })
 }
 

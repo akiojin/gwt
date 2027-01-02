@@ -1,4 +1,5 @@
-use super::{same_path, PmConversationMessage, PmConversationRole};
+use super::{gwt_tells_of_it, same_path, PmConversationMessage, PmConversationRole};
+use gwt_core::usage::{TurnFailure, UsageProvider};
 use serde_json::Value;
 use std::path::Path;
 
@@ -87,6 +88,16 @@ pub(super) fn goes_on(value: &Value) -> bool {
 /// Whether Claude Code itself says here that the turn failed.
 pub(super) fn is_failure(value: &Value) -> bool {
     value["isApiErrorMessage"] == true
+}
+
+/// Whether Claude Code itself refuses here at a usage limit that gwt tells of. It
+/// writes that as an answer, but the PM did not say it.
+pub(super) fn tells_a_limit(value: &Value, text: &str) -> bool {
+    let cause = value["error"].as_str().unwrap_or_default();
+    is_failure(value)
+        && TurnFailure::new(cause, Some(text))
+            .plan_limit
+            .is_some_and(|words| gwt_tells_of_it(&words, value, UsageProvider::ClaudeCode))
 }
 
 fn verify_identity(value: &Value, id: &str, cwd: &Path) -> Result<(), &'static str> {
