@@ -778,6 +778,31 @@ fn neutralize_closing_keywords(text: &str) -> String {
     out
 }
 
+/// The Issues of `repository` (`owner/repo`) that `text` says it closes.
+pub(crate) fn closing_issue_numbers(text: &str, repository: &str) -> Vec<u64> {
+    let mut numbers = Vec::new();
+    let mut rest = text;
+    while let Some((start, end)) = next_closing_reference(rest) {
+        let reference = &rest[start..end];
+        let (place, number) = reference
+            .rsplit_once('#')
+            .or_else(|| {
+                let (place, number) = reference.rsplit_once("/issues/")?;
+                Some((place.strip_prefix("https://github.com/")?, number))
+            })
+            .unwrap_or_default();
+        if place.is_empty() || place.eq_ignore_ascii_case(repository) {
+            if let Ok(number) = number.parse() {
+                if !numbers.contains(&number) {
+                    numbers.push(number);
+                }
+            }
+        }
+        rest = &rest[end..];
+    }
+    numbers
+}
+
 /// Byte range of the first Issue reference that follows a closing keyword.
 fn next_closing_reference(text: &str) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();

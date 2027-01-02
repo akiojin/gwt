@@ -206,7 +206,7 @@ fn git(repo: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-fn git_text(repo: &Path, args: &[&str]) -> io::Result<String> {
+pub(super) fn git_text(repo: &Path, args: &[&str]) -> io::Result<String> {
     String::from_utf8(git(repo, args)?)
         .map(|text| text.trim().to_string())
         .map_err(io::Error::other)

@@ -14,6 +14,7 @@ use crate::{
     SchedulerExecutionSettlement, SchedulerIssue, SchedulerIssueState, SchedulerReadiness,
     SchedulerScanSummary, SchedulerState,
 };
+use crate::scheduler_review_target::{HeldTarget, ReviewTarget, ReviewTargets};
 use gwt_github::client::{IssueClient, LabelAssignment, OwnerMutationResult};
 use gwt_github::issue_auto_claim::{renew_claim_with_work_mutation, ClaimRenewOutcome};
 use gwt_github::{Cache, CacheEntry, IssueNumber, IssueState, SectionName};
@@ -4914,6 +4915,34 @@ fn bundled_reviews(
     Ok(reviews)
 }
 
+/// FR-181: the pull request the review of one Issue is about.
+fn review_target_in(
+    repo_path: &Path,
+    repo_slug: &str,
+    asked: &crate::scheduler_review_target::Asked<'_>,
+    open_prs: &gwt_git::pr_status::OpenPrInventory,
+) -> Result<ReviewTarget, SchedulerScanFailure> {
+    ReviewTargets::read(repo_path, repo_slug)
+        .resolve(asked, open_prs)
+        .map_err(|error| SchedulerScanFailure::new(SchedulerScanStage::OpenPrReadback, error))
+}
+
+/// FR-181 (3): whether the owner now delivers through another pull request
+/// than the reviewed one.
+fn review_was_replaced(
+    monitor: &SchedulerState,
+    record: &crate::AutonomousIssueRecord,
+    repo_path: &Path,
+    repo_slug: &str,
+    open_prs: Option<&gwt_git::pr_status::OpenPrInventory>,
+) -> bool {
+    let (Some(pr), Some(open_prs)) = (record.pr_number, open_prs) else {
+        return false;
+    };
+    let branch = monitor.work_branch(record.issue_number);
+    ReviewTargets::read(repo_path, repo_slug).replaces(record.issue_number, &branch, pr, open_prs)
+}
+
 /// Advance one in-flight autonomous issue by a single step. Every remote
 /// readback here runs under its own budget ([`run_budgeted_readback_stage`]), so
 /// a slow candidate cannot spend the budget the next candidate needs. The
@@ -4945,14 +4974,45 @@ fn advance_one_autonomous_issue(
             // Issue #3963 AC-2/AC-3: resolved from the scan's one inventory. No
             // inventory (the readback degraded) and no row (no open PR) both
             // leave the phase where the last successful readback put it.
-            let pr = open_prs
-                .and_then(|inventory| inventory.numbers_by_branch.get(&branch).copied())
-                .filter(|pr| {
-                    record.phase != crate::AutonomousPhase::Idle || record.pr_number == Some(*pr)
-                });
-            if let Some(pr) = pr {
+            let target = match open_prs {
+                Some(inventory) => review_target_in(
+                    repo_path,
+                    repo_slug,
+                    &crate::scheduler_review_target::Asked {
+                        issue_number,
+                        branch: &branch,
+                        under_review: None,
+                    },
+                    inventory,
+                )?,
+                None => ReviewTarget::None,
+            };
+            let pull = match target {
+                ReviewTarget::Pull(pull) => Some(pull),
+                ReviewTarget::Held(held) => {
+                    // A paused agent is asked for nothing.
+                    if record.phase != crate::AutonomousPhase::Idle && record.person_pause.is_none()
+                    {
+                        monitor.hold_review_for_the_agent(issue_number, held.reason, now);
+                    }
+                    return Ok(());
+                }
+                ReviewTarget::None => None,
+            }
+            .filter(|pull| {
+                record.phase != crate::AutonomousPhase::Idle
+                    || record.pr_number == Some(pull.number)
+            });
+            if let Some(pull) = pull {
+                let pr = pull.number;
                 if monitor.hold_paused_pull_request(issue_number, pr) {
                     return Ok(());
+                }
+                // FR-181 (3): another pull request was reviewed before.
+                if pull.recorded_head.is_some()
+                    && record.pr_number.is_some_and(|earlier| earlier != pr)
+                {
+                    monitor.forget_replaced_review(issue_number);
                 }
                 // autonomous-execution-auto-merge FR-014: before a review, and
                 // again below where the live head is another one.
@@ -4962,7 +5022,7 @@ fn advance_one_autonomous_issue(
                             hidden_characters_refusal(
                                 repo_path,
                                 base_branch,
-                                &branch,
+                                &pull.head_ref,
                                 issue_number,
                                 head,
                             )
@@ -5021,6 +5081,14 @@ fn advance_one_autonomous_issue(
                     }
                 };
                 if let Some(sha) = sha {
+                    // The record proves one commit, and the list may be older
+                    // than the last push.
+                    if let Some(recorded) = pull.recorded_head.as_ref().filter(|head| **head != sha)
+                    {
+                        let held = HeldTarget::moved(pr, recorded, &sha);
+                        monitor.hold_review_for_the_agent(issue_number, held.reason, now);
+                        return Ok(());
+                    }
                     if listed != Some(sha.as_str()) && hides(monitor, &sha)? {
                         return Ok(());
                     }
@@ -5159,6 +5227,10 @@ fn advance_one_autonomous_issue(
                 .pr_number
                 .is_some_and(|pr| monitor.hold_paused_pull_request(issue_number, pr))
             {
+                return Ok(());
+            }
+            if review_was_replaced(monitor, &record, repo_path, repo_slug, open_prs) {
+                monitor.forget_replaced_review(issue_number);
                 return Ok(());
             }
             // Issue #6877: gate inputs cannot use remote evidence until both
@@ -5395,6 +5467,10 @@ fn advance_one_autonomous_issue(
                     );
                 }
             } else if !monitor.hold_paused_pull_request(issue_number, pr) {
+                if review_was_replaced(monitor, &record, repo_path, repo_slug, open_prs) {
+                    monitor.forget_replaced_review(issue_number);
+                    return Ok(());
+                }
                 // Issue #4726 AC-2/AC-3: GitHub will not merge a closed,
                 // conflicting or behind PR, and nothing else would ever end
                 // this watch — leave Delivering and release the slot. A failed
@@ -11957,6 +12033,7 @@ exit 1
             number,
             head_ref: head_ref.to_string(),
             head_sha: head_sha.to_string(),
+            ..Default::default()
         };
         let heads = [
             head(500, "work/issue-50", "sha50"),
@@ -11970,7 +12047,9 @@ exit 1
             head(700, "dependabot/cargo/serde", "sha70"),
         ];
 
-        let desired: Vec<_> = desired_review_checks(&monitor, &heads)
+        let open = crate::scheduler_review_target::tests::open(&heads);
+        let targets = crate::scheduler_review_target::tests::targets(Vec::new(), |_| Ok(true));
+        let desired: Vec<_> = desired_review_checks(&monitor, &open, &targets)
             .into_iter()
             .map(|check| (check.pr_number, check.head_sha, check.state))
             .collect();
@@ -12623,6 +12702,7 @@ exit 0
                 number: 7,
                 head_ref: branch,
                 head_sha: "abc123".into(),
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -12939,6 +13019,186 @@ exit 0
             assert_eq!(passed(42), saved("returns 200"));
             assert_eq!(passed(43), saved("saves"));
             assert!(passed(44).is_empty() && passed(45).is_empty());
+        }
+    }
+
+    /// Issue #9997, FR-181 (AC-194 to AC-196): a pull request from another
+    /// branch is reviewed once its owner recorded it, for the recorded commit
+    /// only, and its check says the same as its review at every step.
+    #[cfg(unix)]
+    #[test]
+    fn a_pull_request_from_another_branch_is_reviewed_by_its_record() {
+        use crate::cli::pr::tests as pr_fixtures;
+        use crate::scheduler_review_check::{desired_review_checks, ReviewCheckState};
+        use crate::scheduler_review_target::{tests::open, ReviewTargets};
+        use crate::AutonomousPhase;
+        use std::os::unix::fs::PermissionsExt;
+
+        const SESSION: &str = "alias-owner";
+        const NOW: &str = "2026-07-28T00:10:00Z";
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
+        let repo = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(&repo);
+        let git = |args: &[&str]| {
+            let output = gwt_core::test_support::fixture_git_command(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["branch", "-M", "work/issue-42"]);
+        git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        let first = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "--allow-empty", "-qm", "more"]);
+        let second = git(&["rev-parse", "HEAD"]);
+        git(&["reset", "-q", "--soft", &first]);
+        for head in [&first, &second] {
+            read_as_hiding(&repo, head, 0);
+        }
+
+        // The head GitHub names when it is asked about the pull request.
+        let live = tmp.path().join("live-head");
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let gh = bin.join("gh");
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *headRefOid*) printf '{{\"headRefOid\":\"%s\"}}' \"$(cat '{}')\" ;;\n  *) printf '{{}}' ;;\nesac\n",
+                live.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut path_entries = vec![bin.clone()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            path_entries.extend(std::env::split_paths(&existing));
+        }
+        let _path = gwt_core::test_support::ScopedEnvOverride::set(
+            "PATH",
+            std::env::join_paths(path_entries).expect("join PATH"),
+        );
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &gh);
+        std::fs::write(&live, &first).unwrap();
+
+        let identity = pr_fixtures::initialize_pr_generation_authority(&repo, SESSION);
+        pr_fixtures::persist_pr_generation_session(&repo, SESSION, identity);
+        let record = || {
+            let mut env = crate::cli::TestEnv::new(repo.clone());
+            pr_fixtures::seed_alias_pr(&mut env, 9, "claude/fix", &first);
+            let (code, out) = pr_fixtures::record_review_target(&mut env, SESSION, 9);
+            assert_eq!(code, 0, "{out}");
+        };
+
+        let issues = [SchedulerIssue {
+            body: Some("## Acceptance Criteria\n- [ ] AC-1: returns 200\n".to_string()),
+            ..issue(42)
+        }];
+        let start = || {
+            let mut monitor = test_monitor_with_prefs(
+                SchedulerConfig::default(),
+                crate::SchedulerPrefs {
+                    enabled: true,
+                    autonomous_mode: true,
+                    max_active_agents: 3,
+                    max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
+                    ..crate::SchedulerPrefs::default()
+                },
+            );
+            monitor.terminal_queue_push(&[42], "test", "2026-07-02T00:00:00Z");
+            crate::scan_scheduler_candidates(&mut monitor, &issues, "2026-07-28T00:00:00Z");
+            monitor.complete_active_launch_at(42, "tab-1::impl-42", "2026-07-28T00:00:00Z");
+            monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
+            monitor
+        };
+        let listed = |sha: &str| {
+            let mut head =
+                crate::scheduler_review_target::tests::head(9, "claude/fix", &[42]);
+            head.head_sha = sha.to_string();
+            open(&[head])
+        };
+        let scan = |monitor: &mut SchedulerState, sha: &str| {
+            advance_one_autonomous_issue(
+                monitor,
+                &issues,
+                "owner/repo",
+                &repo,
+                "develop",
+                Some(&listed(sha)),
+                b"secret",
+                42,
+                NOW,
+            )
+            .expect("scan step");
+            monitor.take_pending_review_dispatches()
+        };
+        let shown = |monitor: &SchedulerState, sha: &str| {
+            let targets = ReviewTargets::read(&repo, "owner/repo");
+            desired_review_checks(monitor, &listed(sha), &targets)
+                .first()
+                .map(|check| check.state)
+        };
+        let held = |monitor: &SchedulerState| {
+            let record = monitor.autonomous_record(42).unwrap();
+            assert_eq!(record.phase, AutonomousPhase::Implementing);
+            record.review_dispatch_hold.clone().expect("held").reason
+        };
+
+        // The body alone starts nothing, and the agent hears once what to do.
+        let mut monitor = start();
+        for _ in 0..2 {
+            assert!(scan(&mut monitor, &first).is_empty());
+        }
+        assert!(held(&monitor).contains("no record"), "{}", held(&monitor));
+        assert!(held(&monitor).contains("pr.review_target.record"));
+        let steering = monitor.autonomous_record(42).unwrap().steering.clone();
+        assert_eq!(steering.expect("the agent is asked").count, 1);
+        assert_eq!(shown(&monitor, &first), Some(ReviewCheckState::Unproven));
+
+        record();
+        assert_eq!(shown(&monitor, &first), Some(ReviewCheckState::Pending));
+        let dispatches = scan(&mut monitor, &first);
+        assert_eq!(dispatches.len(), 1);
+        assert_eq!(
+            (dispatches[0].pr_number, &dispatches[0].reviewed_sha),
+            (9, &first)
+        );
+        assert!(scan(&mut monitor, &first).is_empty(), "one review");
+        monitor.record_review_verdict(42, true);
+        assert_eq!(shown(&monitor, &first), Some(ReviewCheckState::Passed));
+        assert_eq!(shown(&monitor, &second), Some(ReviewCheckState::Unproven));
+
+        // A push after the record: listed already, or only known to GitHub.
+        for (list, github) in [(&second, &second), (&first, &second)] {
+            std::fs::write(&live, github).unwrap();
+            let mut monitor = start();
+            assert!(scan(&mut monitor, list).is_empty());
+            assert!(held(&monitor).contains("record mismatch"), "{}", held(&monitor));
+            assert!(held(&monitor).contains(second.as_str()));
+        }
+        std::fs::write(&live, &first).unwrap();
+
+        // PR #7 is closed. Its verdict, for the very same commit, is not the
+        // verdict of PR #9.
+        for passed in [false, true] {
+            let mut monitor = start();
+            monitor.begin_review(42, 7, first.clone());
+            monitor.record_review_verdict(42, passed);
+            if passed {
+                monitor.begin_delivering(42);
+            }
+            assert_eq!(shown(&monitor, &first), Some(ReviewCheckState::Pending));
+            assert!(scan(&mut monitor, &first).is_empty());
+            let forgotten = monitor.autonomous_record(42).unwrap();
+            assert_eq!(forgotten.phase, AutonomousPhase::Implementing);
+            assert_eq!((forgotten.pr_number, forgotten.review_passed), (None, None));
+            assert_eq!(scan(&mut monitor, &first).len(), 1, "PR #9 gets its own review");
         }
     }
 

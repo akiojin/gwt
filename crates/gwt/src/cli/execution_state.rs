@@ -6588,6 +6588,23 @@ pub(crate) fn with_current_pr_mutation_execution_binding_lease<T>(
     )
 }
 
+/// Whether `expected` may still deliver its Issue, asked from a scan. An owner
+/// that is busy with its own operation is an error, not a long wait.
+pub(crate) fn pr_mutation_execution_binding_is_current(
+    sessions_dir: &Path,
+    expected: &gwt_agent::SessionExecutionBinding,
+) -> io::Result<bool> {
+    with_current_execution_binding_lease_wait(
+        sessions_dir,
+        expected,
+        Some(ACTIVE_BINDING_LEASE_WAIT),
+        ACTIVE_BINDING_LEASE_WAIT,
+        CurrentExecutionBindingAuthority::PrMutation,
+        || (),
+    )
+    .map(|current| current.is_some())
+}
+
 /// Dedicated Issue #4214 dispatch authority. The caller must independently
 /// validate exact-head GitHub CI; this never grants ordinary PR mutations.
 pub(crate) fn with_current_ci_pr_creation_binding_lease<T>(
