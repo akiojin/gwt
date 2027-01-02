@@ -7734,6 +7734,27 @@ impl OwnerState {
                     }
                     let phase = super::launch::LaunchPhaseTimer::start("owner_admission");
                     let reservation = metadata.launch_reservation_id.clone();
+                    #[cfg(any(test, feature = "test-gh-guard"))]
+                    let pause_after_scheduler_admission = || {
+                        if let Some(checkpoint) = launch_checkpoint.as_ref().filter(|checkpoint| {
+                            checkpoint.stage
+                                == super::test_support::OwnerLaunchStage::SchedulerAdmissionPrepared
+                        }) {
+                            checkpoint.pause(super::test_support::OwnerLaunchEvidence {
+                                id: id.clone(),
+                                incarnation,
+                                operation_id: operation_id.clone(),
+                                session_id: None,
+                                current: input.current.clone(),
+                                session: None,
+                                pty: None,
+                                issuer: issuer.clone(),
+                                grant: None,
+                                pending_continue_work: None,
+                                pending_fresh_execution: None,
+                            });
+                        }
+                    };
                     let mut admitted = super::installation::prepare_owner_agent_admission(
                         super::installation::OwnerAgentAdmissionInput {
                             project_root: &root,
@@ -7742,6 +7763,8 @@ impl OwnerState {
                             window_id: &id,
                             materializer_id: &input.materializer_id,
                             load_host_project_roots: &|| super::installation::owner_host_project_roots(&root),
+                            #[cfg(any(test, feature = "test-gh-guard"))]
+                            after_scheduler_admission: Some(&pause_after_scheduler_admission),
                             snapshot,
                             snapshot_tabs,
                             runtime_handles: &runtime_handles,
