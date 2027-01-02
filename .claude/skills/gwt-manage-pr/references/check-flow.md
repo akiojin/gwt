@@ -14,12 +14,12 @@
 4. Resolve the current branch PR with JSON operation `pr.current`.
    - Use JSON operation `pr.view` for detailed inspection when a PR exists.
    - Treat the literal line `no current pull request` as the canonical no-PR sentinel.
-   - If the PR reports `mergeable: CONFLICTING`, `DIRTY`, or `BEHIND`, route to `FIX` immediately.
+   - If the PR reports `mergeable: CONFLICTING`, `DIRTY`, or `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`, route to `FIX` immediately.
    - Treat any lower-level GitHub REST lookup as internal transport, not the normal path.
 5. Classify:
    - No PR found --> `NO_PR` + `CREATE_PR`
-   - Any OPEN PR where `merged_at == null` and merge state is clean --> `UNMERGED_PR_EXISTS` + `PUSH_ONLY`
-   - Any OPEN PR where `merged_at == null` and `mergeable: CONFLICTING|DIRTY|BEHIND` --> `OPEN_PR_BLOCKED` + `FIX`
+   - Any OPEN PR where `merged_at == null` and none of those merge states applies --> `UNMERGED_PR_EXISTS` + `PUSH_ONLY`
+   - Any OPEN PR where `merged_at == null` and one of those merge states applies --> `OPEN_PR_BLOCKED` + `FIX`
    - Only CLOSED and unmerged PRs exist --> `CLOSED_UNMERGED_ONLY` + `CREATE_PR`
    - At least one merged, no open unmerged --> post-merge commit check
 
@@ -51,7 +51,7 @@ Human-readable summary by default. JSON only if explicitly requested.
 - **OPEN_PR_BLOCKED:**
 
   ```text
-  ~ FIX -- PR #<number> is blocked by `mergeable: CONFLICTING|DIRTY|BEHIND`.
+  ~ FIX -- PR #<number> is blocked by `mergeable: <merge state>`.
      PR: #<number> <url>
   ```
 
@@ -104,9 +104,21 @@ JSON
 fi
 merge_state="$(printf '%s\n' "$pr_summary" | sed -n 's/^mergeable: //p' | head -n1)"
 
+# A failed read or a missing row leaves strict unknown, which synchronizes.
+behind_may_stay() {
+  number="$(printf '%s\n' "$pr_summary" | sed -n 's/^PR #\([0-9]*\) .*/\1/p' | head -n1)"
+  printf '%s' '{"schema_version":1,"operation":"pr.list","params":{}}' | "$GWT_BIN" |
+    jq -e --argjson number "${number:-0}" '.data.pull_requests[]
+      | select(.number == $number)
+      | .required_status_checks_strict == false
+        or ((.default_action // "") | startswith("leave:"))' >/dev/null
+}
+
 if printf '%s\n' "$pr_summary" | grep -qx 'no current pull request'; then
   status="NO_PR"; action="CREATE_PR"
-elif printf '%s\n' "$merge_state" | grep -Eq '^(CONFLICTING|DIRTY|BEHIND)$'; then
+elif printf '%s\n' "$merge_state" | grep -Eq '^(CONFLICTING|DIRTY)$'; then
+  status="OPEN_PR_BLOCKED"; action="FIX"
+elif [ "$merge_state" = BEHIND ] && ! behind_may_stay; then
   status="OPEN_PR_BLOCKED"; action="FIX"
 elif printf '%s\n' "$pr_summary" | grep -q '\[OPEN\]'; then
   status="UNMERGED_PR_EXISTS"; action="PUSH_ONLY"
