@@ -1089,6 +1089,48 @@ test("a picture that cannot be read or taken holds the message back, and says wh
   assert.deepEqual(asked.map(({ ask }) => [ask.text, ask.files.length]), [["Look at", 1]]);
 });
 
+test("more pictures than a message takes hold it back, pasted or chosen", async () => {
+  const many = count => Array.from({ length: count }, PHOTO);
+  const choose = (screen, files) => {
+    Object.defineProperty(screen.picker, "files", { value: files, configurable: true });
+    screen.picker.onchange();
+  };
+  for (const add of [(screen, files) => paste(screen, { files }), choose]) {
+    const { screen, asked, settle } = open({ upload: async file => ({ upload_id: "u", filename: file.name, size: file.size }) });
+    screen.offer([], true);
+    screen.message.value = "Look at";
+    add(screen, many(10));
+    add(screen, many(7));
+    await settle();
+    const last = screen.files.lastElementChild;
+    assert.match(last.textContent, /7 files.*up to 16 files.*\+/);
+    assert.equal(last.querySelectorAll("button").length, 1, "the same ones cannot fit when they are tried again");
+    screen.tell();
+    assert.deepEqual([asked, screen.message.value], [[], "Look at"], "the words do not go without them");
+    last.querySelector("button").onclick();
+    // What was not taken does not count.
+    add(screen, many(6));
+    await settle();
+    screen.tell();
+    assert.deepEqual(asked.map(({ ask }) => [ask.text, ask.files.length]), [["Look at", 16]]);
+  }
+});
+
+test("a picture on its way to a gwt that turns out to be an earlier one goes once that is updated", async () => {
+  const uploads = [];
+  const { screen, settle } = open({ upload: file => new Promise((resolve, reject) => uploads.push({ file, resolve, reject })) });
+  const now = () => screen.files.querySelector("small").textContent;
+  // The computer has not said yet what it takes.
+  paste(screen, { files: [PHOTO()] });
+  assert.deepEqual([uploads.length, now()], [1, "Adding…"]);
+  screen.offer([]);
+  uploads[0].reject(new Error("The connection was lost before the file arrived. Try again."));
+  await settle();
+  assert.match(now(), /need a newer gwt on your computer/);
+  screen.offer([], true);
+  assert.deepEqual([uploads.length, now()], [2, "Adding…"]);
+});
+
 test("a message shows the names of its files, not where they are", () => {
   const { screen } = open();
   const file = `/home/me/.gwt/drop-files/${"0".repeat(32)}-shot.png`;

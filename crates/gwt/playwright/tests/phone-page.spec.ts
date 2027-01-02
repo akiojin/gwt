@@ -887,6 +887,18 @@ test("a pasted picture reaches the computer once, after Send and over a new conn
   await page.screenshot({ path: unread });
   await info.attach("phone-pm-unread-390", { path: unread, contentType: "image/png" });
   await waiting.getByRole("button", { name: "Remove Pasted file" }).click();
+  // More than one message takes.
+  await message.evaluate(field => {
+    const clipboardData = new DataTransfer();
+    for (let at = 0; at < 17; at += 1) clipboardData.items.add(new File(["many"], `${at}.png`, { type: "image/png" }));
+    field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await expect(waiting).toContainText("Add up to 16 files to one message.");
+  await expect(send).toBeDisabled();
+  const tooMany = info.outputPath("phone-pm-too-many-390.png");
+  await page.screenshot({ path: tooMany });
+  await info.attach("phone-pm-too-many-390", { path: tooMany, contentType: "image/png" });
+  await waiting.getByRole("button", { name: "Remove 17 files" }).click();
   await page.locator('input[type="file"]').setInputFiles({ name: "chosen.png", mimeType: "image/png", buffer: Buffer.from("chosen") });
   await expect(send).toBeEnabled();
   await send.click();

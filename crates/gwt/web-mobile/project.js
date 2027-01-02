@@ -201,7 +201,7 @@ export class ProjectScreen {
     kept.composer ??= createComposerFiles({
       upload: (file, signal) => kept.upload(file, signal),
       // Of the message that is being written, or of one in the outbox.
-      read: name => (name ? kept.outbox.find(name)?.files ?? [] : kept.files),
+      read: name => (name ? kept.outbox.find(name)?.files ?? [] : kept.files.filter(({ held }) => !held)),
       write: (name, change) => {
         const item = name && kept.outbox.find(name);
         if (item) {
@@ -213,10 +213,11 @@ export class ProjectScreen {
       urls: { createObjectURL: () => null, revokeObjectURL() {} },
     });
     kept.upload = async (file, signal) => {
-      if (file === NOT_HANDED_OVER) throw because(CHOOSE_IT);
       if (this.pmTakesFiles === false) throw because(NEEDS_NEWER);
       const uploaded = await this.upload(file, signal).catch(error => {
-        throw error?.message === UNREAD ? because(CHOOSE_IT) : error;
+        if (error?.message === UNREAD) throw because(CHOOSE_IT);
+        // The computer came back with an earlier gwt meanwhile.
+        throw this.pmTakesFiles === false ? because(NEEDS_NEWER) : error;
       });
       this.pictures.take(uploaded.upload_id, file);
       return uploaded;
@@ -264,7 +265,7 @@ export class ProjectScreen {
     this.picker.onchange = () => {
       const chosen = [...this.picker.files];
       this.picker.value = "";
-      if (chosen.length) this.note("message", this.kept.composer.choose(null, chosen));
+      if (chosen.length) this.take(chosen);
     };
     this.attach = element("button", { type: "button", className: "attach", ariaLabel: "Attach photos or files", hidden: true }, "+");
     this.attach.onclick = () => this.picker.click();
@@ -391,7 +392,7 @@ export class ProjectScreen {
   /// The files of the message that is being written, each until it is sent.
   drawFiles() {
     const { element, kept } = this;
-    this.files.replaceChildren(...kept.files.map(({ id, name, state, error }) => {
+    this.files.replaceChildren(...kept.files.map(({ id, name, state, error, held }) => {
       const drop = element("button", { type: "button", className: "quiet", ariaLabel: `Remove ${name}` }, "×");
       drop.onclick = () => {
         kept.composer.drop(null, id);
@@ -400,7 +401,7 @@ export class ProjectScreen {
       const again = element("button", { type: "button", className: "quiet" }, "Try again");
       again.onclick = () => kept.composer.retry(null, id);
       const now = { adding: "Adding…", failed: error }[state];
-      return element("li", {}, element("span", {}, element("b", {}, name), ...(now ? [element("small", { role: "status" }, now)] : [])), ...(state === "failed" ? [again] : []), drop);
+      return element("li", {}, element("span", {}, element("b", {}, name), ...(now ? [element("small", { role: "status" }, now)] : [])), ...(state === "failed" && !held ? [again] : []), drop);
     }));
     this.files.hidden = !kept.files.length;
     this.drawSend();
@@ -794,7 +795,23 @@ export class ProjectScreen {
     const pasted = pastedFiles(data);
     if (!pasted.length) return;
     if (!data.getData("text/plain")) event.preventDefault();
-    this.note("message", this.kept.composer.choose(null, pasted));
+    this.take(pasted);
+  }
+
+  /// Files for the message that is being written. Those that cannot join it
+  /// stand there too, with the reason.
+  take(files) {
+    const read = files.filter(file => file !== NOT_HANDED_OVER);
+    this.note("message");
+    for (let left = files.length - read.length; left; left--) this.hold(NOT_HANDED_OVER.name, CHOOSE_IT);
+    const refused = read.length && this.kept.composer.choose(null, read);
+    if (refused) this.hold(read.length > 1 ? `${read.length} files` : read[0].name || "file", `${refused} Remove this, then use + to choose fewer.`);
+  }
+
+  /// It counts as no file of the message, and there is nothing to try again.
+  hold(name, error) {
+    this.kept.files = [...this.kept.files, { id: Symbol(name), name, state: "failed", error, held: true }];
+    this.kept.drawFiles();
   }
 
   /// It stands in the talk at once, and the field is free for the next one.
