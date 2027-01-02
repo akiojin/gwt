@@ -884,6 +884,8 @@ fn format_execution_help() -> String {
         "  absolute path in params.previous_worktree. Stop sessions first.",
         "  Settlement binds to GWT_SESSION_ID; a successful build.complete also",
         "  settles the record for gwt-execute flows. Blocked is not done.",
+        "  execution.complete takes params.pr to name the delivered PR when the",
+        "  branch has too many PRs to choose from.",
         "  execution.adopt takes over another session's active record with an",
         "  audited params.reason (crash recovery / handoff) only when integrity",
         "  is valid. For an integrity-failed ECR or generation ledger, use",

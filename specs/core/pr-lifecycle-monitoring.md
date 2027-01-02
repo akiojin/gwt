@@ -2,7 +2,7 @@
 id: pr-lifecycle-monitoring
 title: PR ライフサイクル監視 — 作成からマージまでの状態を PM が一元的に把握する
 area: core
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on: []
@@ -89,7 +89,7 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - **AC-015**: `pr.update_branch`（または同等）を PM surface から実行できる。BEHIND は AC-12 の阻害要因であり、解消手段が無ければ AC-7 は永久に発動しない。衝突がある場合は拒否して CONFLICTED を返す（検証方法：原典 AC-15）。
 - **AC-016**: `update-branch` は直列化する。1 本マージすると open PR 全部が BEHIND に戻るため、`READY_TO_PROMOTE` に最も近い 1 本から順に処理し、fan-out しない（検証方法：原典 AC-16）。
 - **AC-017**: `default_action_executable` は、実際に呼び出せる operation が存在する場合にのみ true を返す。2026-09-10 時点では `update-branch` に対して true を返すが、該当 operation は存在しない（検証方法：原典 AC-17）。
-- **AC-018**: 担当へのスキル（`gwt-manage-pr`）と生成する案内（`gwt-coordination`）が、`BEHIND` の同期を FR-009 の条件の時だけに指示し、条件の無い base の取り込みを指示しない。求めている時と分からない時は、`BEHIND` を止まっている状態として扱い、同期へ進める（検証方法：`managed_assets_contract_test` の `a_behind_pr_is_synchronized_only_when_the_base_requires_it`）。
+- **AC-018**: 担当へのスキル（`gwt-manage-pr`）と生成する案内（`gwt-coordination`）が、`BEHIND` の同期を FR-009 の条件の時だけに指示し、条件の無い base の取り込みを指示しない。求めている時と分からない時は、`BEHIND` を止まっている状態として扱い、同期へ進める。スキルの例のコマンドは、`gwtd` が実際に返す形の応答からこの行き先を選び、衝突を（`BEHIND` と同時でも）push だけに進めず、失敗の応答の時と、PR の状態、開いている PR の競合の値、base に無いコミットの数のどれかを読めない時は、push も PR の作成もせずに止まる。終わった PR の競合の値では行き先を決めない。開いている PR が無い時は、base に無いコミットがあれば作成へ、無ければ作業なしとする（検証方法：`managed_assets_contract_test` の `a_behind_pr_is_synchronized_only_when_the_base_requires_it` と `the_pr_routing_snippets_read_the_response_gwtd_prints`）。
 - **AC-5735-1**: Refresh replaces the old set, removes merged/closed PRs, and includes newly opened PRs.（検証方法：原典 AC-5735-1）
 - **AC-5735-2**: Throttled cache rows expose stale provenance and a non-executable recovery action; lifecycle history is unchanged.（検証方法：原典 AC-5735-2）
 - **AC-5735-3**: Stale inventory reports unlanded branch stocktake as unknown rather than false has_open_pr or zero branches; fresh/cache-within-TTL stocktake remains available.（検証方法：原典 AC-5735-3）
@@ -132,3 +132,4 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - v6 r1（2026-12-27、#3835）：意味変更。FR-006・AC-007 に、停止目的の Draft の見分け方と、`pr.list` の返し方を書いた。実装には見分ける手段が無く、人がマージを止めるために Draft へ戻した PR も、検査が通ると PM が Ready にしていた。条件が残る Draft の既定の動きが `pr.ready` だった所も直した。
 - v6 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、廃止または置き換えの印を付けた（AC-006、AC-008）。
 - v7 r1（2027-01-02、#9971）：意味追加。base が進んだだけの PR を同期する条件を定めた（FR-009、AC-018）。`pr.list` と PM の案内は Issue #5169 でこの扱いになっていたが、担当へのスキルは条件を見ずに取り込みを指示していた。直近 25 本の PR の base 同期 38 回のうち、衝突があったのは 5 回だった（Issue #5170 の記録）。
+- v8 r1（2027-01-02、#9971）：意味追加。スキルの例のコマンドが、実際の応答から行き先を選ぶことを加えた（AC-018）。例は `pr.current` の JSON 全体を平文として読んでいて、同期が要る PR も衝突した PR も push だけに進めていた（PR #9981 の独立レビュー）。衝突と `BEHIND` が同時の時、`gwtd` の表示は `BEHIND` だけで、衝突を隠していた。取り込み済みの PR の後の新しいコミットを作業なしと答え、コミットが無いのに作成へ進む例も、スキルの定めに合わせた。
