@@ -490,7 +490,7 @@ function soughtTopics({ messages }, project) {
   const shown = messages.filter(({ id }) => !here.has(id)).map(message => {
     const { text, attachments } = message.role === "assistant" ? { text: message.text } : splitAttachments(message.text, project.key);
     return { id: topicId(project.key, message.id), kind: message.role === "assistant" ? "pm-message" : "message", textTree: message.role === "assistant" ? message.text_tree : undefined,
-      project: project.title, projectKey: project.key, lines: [text].filter(Boolean), attachments, author: null, sortAt: message.timestamp ?? "" };
+      project: project.title, projectKey: project.key, lines: [text].filter(Boolean), attachments, author: null, createdAt: message.timestamp, sortAt: message.timestamp ?? "" };
   });
   const at = shown.at(-1).sortAt;
   return [...shown, { id: `sought:${project.key}`, kind: "new-conversation", createdAt: at || null, sortAt: at && `${at}~`, text: COPY.soughtEarlier, why: COPY.soughtEarlierWhy }];
@@ -555,7 +555,11 @@ function homeConversationView(state, route) {
       const own = message.role === "assistant" ? null : splitAttachments(message.text, project.key);
       // The overall PM's hand-over is told apart from what was written here.
       const passedOn = message.role === "user" && message.author === "overall_pm";
-      const topic = { id, kind: message.role === "assistant" ? "pm-message" : "message",
+      // When it was said, as far as that is known (pm-conversation-home FR-062).
+      // `sortAt` is only its place: a reply without a time stands after what it
+      // answers.
+      const createdAt = message.timestamp ?? (message.role === "user" ? sentAt : undefined);
+      const topic = { id, kind: message.role === "assistant" ? "pm-message" : "message", createdAt,
         textTree: message.role === "assistant" ? message.text_tree : undefined,
         project: project.title, projectKey: project.key, lines: [own?.text ?? message.text].filter(Boolean), attachments: own?.attachments,
         mark: own && !passedOn ? "read" : null,

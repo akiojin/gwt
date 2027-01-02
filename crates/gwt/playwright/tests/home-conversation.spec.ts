@@ -115,6 +115,9 @@ async function installHomeBackend(page: Page, backend: Backend) {
         const message = JSON.parse(raw);
         if (["load_pm_reports", "load_pm_request_task", "cancel_pm_request_task", "update_pm_request_task"].includes(message.kind)) {
           state.sent.push(message);
+        } else if (message.kind === "frontend_ready" && location.pathname !== "/") {
+          this.reply({ kind: "workspace_state", workspace: { app_version: "9.9.9", active_tab_id: (backend.projects[0] as any).id, recent_projects: [],
+            tabs: backend.projects.map(project => ({ ...project as object, project_root: "/fixture", workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] } })) } });
         } else if (message.kind === "frontend_ready") {
           this.reply({ kind: "hub_state", hub: { app_version: "9.9.9", projects: backend.projects, recent_projects: backend.recent || [] } });
         } else if (message.kind === "load_home_conversation") {
@@ -357,6 +360,87 @@ for (const width of [1440, 390]) {
     expect(errors).toEqual([]);
   });
 }
+
+// SPEC pm-conversation-home FR-062 (AC-063), Issue #9954: the clock of the
+// device stands outside each balloon, and nobody has to point at it.
+test.describe("the time of each message", () => {
+  test.use({ timezoneId: "Asia/Tokyo" });
+  const now = "2026-12-26T03:00:00Z";
+  const long = "The refresh is ready. All 214 tests pass on the three computers, and the old screen stays until you say otherwise. ".repeat(3).trim();
+  // Words, name and time of each message, and whether anything lies on another.
+  const messagesOf = (page: Page) => page.locator(".gwt-home__timeline").evaluate(timeline =>
+    [...timeline.querySelectorAll<HTMLElement>(".gwt-home__msg:not([data-home-greeting])")].map(node => {
+      const time = node.querySelector<HTMLElement>("time");
+      const parts = [".gwt-home__meta-name", "time", ".gwt-home__chip", ".gwt-home__tools", ".gwt-home__quote", ".gwt-home__words", ".gwt-home__mark"]
+        .map(part => node.querySelector(part)?.getBoundingClientRect()).filter(box => box && box.width && box.height) as DOMRect[];
+      const overlaps = parts.some((a, index) => parts.slice(index + 1).some(b =>
+        Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1));
+      return { words: node.querySelector(".gwt-home__words")?.textContent?.slice(0, 20), name: node.querySelector(".gwt-home__meta-name")?.textContent ?? null,
+        at: time && getComputedStyle(time).visibility === "visible" && time.getBoundingClientRect().height > 0 ? time.textContent : null,
+        inside: Boolean(node.querySelector(".gwt-home__words time")), overlaps };
+    }));
+  const line = (words: string, name: string | null, at: string | null) => ({ words: words.slice(0, 20), name, at, inside: false, overlaps: false });
+
+  for (const width of [1440, 390]) {
+    for (const place of ["home", "project"]) test(`is seen in a project's conversation on ${place === "home" ? "Home" : "its own page"} at ${width}px`, async ({ page }, info) => {
+      const errors = collectBrowserErrors(page);
+      await page.clock.setFixedTime(now);
+      await page.setViewportSize({ width, height: 1000 });
+      const said = (id: string, role: string, text: string, timestamp?: string) => ({ id, role, text, timestamp });
+      await openHome(page, themeOf(info.project.name), { projects: [alpha], conversation: [{ ...twoProjects.conversation[0],
+        decisions: [{ ...decision("d-1", 0, "Which day should it go out?", ["Monday", "Friday"]), created_at: "2026-12-26T02:20:00Z" }],
+        held: [{ id: "h-1", text: "And tell me when it is out", at: "2026-12-26T02:58:00Z" }],
+        conversation: { availability: "available", messages: [
+          said("m-0", "assistant", "This one has no time."),
+          said("m-00", "assistant", "Nor has this one."),
+          said("m-1", "assistant", long, "2026-12-25T14:58:00Z"),
+          said("m-2", "assistant", "Shall it stay?", "2026-12-25T14:59:00Z"),
+          said("m-3", "user", "> Shall it stay?\n\nKeep it for one more week", "2026-12-25T15:03:00Z"),
+          said("m-4", "user", "Then take it away", "2026-12-25T15:04:00Z"),
+        ] } }] });
+      if (place === "project") await page.goto(new URL(`/p/${alpha.project_key}?view=chat`, HUB_URL).href);
+      const expected = [
+        line("This one has no time.", "Alpha PM", null), line("Nor has this one.", null, null),
+        line(long, null, "Dec 25, 23:58"), line("Shall it stay?", null, "Dec 25, 23:59"),
+        line("Keep it for one more week", "You", "00:03"), line("Then take it away", null, "00:04"),
+        line("Which day should it go out?", "Alpha PM", "11:20"), line("And tell me when it is out", "You", "11:58"),
+      ];
+      await expect(page).toHaveURL(place === "project" ? /\/p\// : /\/$/);
+      await expect.poll(() => messagesOf(page)).toEqual(expected);
+      const home = page.locator("[data-home]");
+      expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: info.outputPath(`times-${place}-${width}.png`) });
+      await home.locator("[data-home-quote]").click();
+      await expect(home.locator(".is-highlighted time")).toHaveText("Dec 25, 23:59");
+      await page.screenshot({ path: info.outputPath(`times-${place}-quoted-${width}.png`) });
+      await page.reload();
+      await expect.poll(() => messagesOf(page)).toEqual(expected);
+      expect(errors).toEqual([]);
+    });
+
+    test(`is seen in the chat with the overall PM at ${width}px`, async ({ page }, info) => {
+      const errors = collectBrowserErrors(page);
+      await page.clock.setFixedTime(now);
+      await page.setViewportSize({ width, height: 1000 });
+      const at = (time: string) => ({ at: time });
+      await openHome(page, themeOf(info.project.name), { ...twoProjects, conversation: twoProjects.conversation.map(project => ({ ...project, decisions: [] })),
+        all: { pm_state: "running", replying: true, before: null, waiting_total: 0, unreadable: [], error: null, messages: [
+          overallMessage("1", 0, "owner", "Tidy up the output panel", at("2026-12-25T14:58:00Z")),
+          overallMessage("2", 0, "owner", "And use the white photo at the top", { ...at("2026-12-25T15:01:00Z"), sent_to: [passedTo(alpha)] }),
+          overallMessage("3", 0, "pm", "Alpha took both.", { ...at("2026-12-26T02:40:00Z"), source: { project_key: alpha.project_key, message_id: "m-0" } }),
+          overallMessage("4", 0, "pm", "It is done.", { ...at("2026-12-26T02:41:00Z"), source: { project_key: alpha.project_key, message_id: "m-1" } }),
+        ] } });
+      await expect.poll(async () => (await messagesOf(page)).slice(0, 4)).toEqual([
+        line("Tidy up the output panel", "You", "Dec 25, 23:58"), line("And use the white photo at the top", null, "00:01"),
+        line("Alpha took both.", "Project Manager", "11:40"), line("It is done.", null, "11:41"),
+      ]);
+      const home = page.locator("[data-home]");
+      expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: info.outputPath(`times-overall-${width}.png`) });
+      expect(errors).toEqual([]);
+    });
+  }
+});
 
 // SPEC pm-conversation-home AC-039 and AC-041.
 for (const width of [1440, 390]) {
