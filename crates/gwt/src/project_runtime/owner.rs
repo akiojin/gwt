@@ -16145,6 +16145,40 @@ mod worker_tests {
         ));
     }
 
+    /// A GUI that comes back reads the latest ends, not all of them, and not
+    /// the screens, which only those that listen get.
+    #[test]
+    fn only_the_latest_ends_are_kept_and_without_their_screens() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let (mut owner, _, _) = owner_fixture(temp.path());
+        let mut heard = owner.events.subscribe();
+        let screen_of = |event: &OwnerEvent| match event {
+            OwnerEvent::Closed { final_screen, .. } => final_screen.is_some(),
+            _ => panic!("only a close was told"),
+        };
+        for incarnation in 1..=KEPT_ENDS as u64 + 2 {
+            let closed = OwnerEvent::Closed {
+                id: "pane".into(),
+                incarnation,
+                error: None,
+                explicit_stop: false,
+                released: false,
+                final_screen: Some(crate::project_runtime::events::OwnerFinalScreen {
+                    screen: "last words".into(),
+                    screen_ansi: Vec::new(),
+                    screen_seq: 1,
+                }),
+            };
+            owner.tell_the_end("pane", incarnation, vec![closed], true);
+            assert!(screen_of(&heard.try_recv().unwrap()));
+        }
+        let kept: Vec<_> = owner.ended.iter().map(|end| end.incarnation).collect();
+        assert_eq!(kept, (3..=KEPT_ENDS as u64 + 2).collect::<Vec<_>>());
+        let mut kept = owner.ended.iter().flat_map(|end| &end.events);
+        assert!(!kept.any(screen_of));
+    }
+
     #[test]
     fn switch_reconciliation_keeps_a_newer_request_after_an_older_terminal_reply() {
         let temp = tempfile::tempdir().unwrap();

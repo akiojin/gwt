@@ -1398,7 +1398,7 @@ impl AppRuntime {
     }
 
     /// The conversation of a start that was refused only for now.
-    fn conversation_that_goes_on(&self, project_root: &Path) -> Option<String> {
+    pub(super) fn conversation_that_goes_on(&self, project_root: &Path) -> Option<String> {
         let state = self.project_state_for_root(project_root)?;
         state.pm_fallback_restarts.goes_on().map(str::to_string)
     }

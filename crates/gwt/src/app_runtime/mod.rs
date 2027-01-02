@@ -19034,13 +19034,17 @@ impl AppRuntime {
             .then(|| window_id.clone());
         if let Some(detail) = pm_failure {
             let for_now = pm::pm_refusal_is_for_now(detail);
+            let moves_the_conversation = self
+                .conversation_that_goes_on(&context.project_root)
+                .is_some();
             if !for_now {
                 self.give_up_the_left_conversation(&context.project_root);
             }
             // An RPC error can leave the exact launch in cleanup. Only the
             // worker's ACK (including proof it never sent the request) permits
             // reuse. Completed owner failure receipts need no cancellation.
-            if pending_pm_restart_resume
+            // A move to another account opens a copy instead of resuming.
+            if (pending_pm_restart_resume || moves_the_conversation)
                 && result.is_err()
                 && !cancel_ack
                     .try_lock()

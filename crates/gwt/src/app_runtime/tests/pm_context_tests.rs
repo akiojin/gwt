@@ -4495,6 +4495,7 @@ fn a_restart_refused_for_now_keeps_its_conversation() {
         (closing, true, false),
         (reserved, true, false),
         (capacity, true, true),
+        (capacity, false, true),
     ] {
         eprintln!("{detail}, cleaned: {cleaned}, auto_start: {auto_start}");
         let failure = RestartFailure::ForNow {
@@ -4570,10 +4571,13 @@ fn a_move_refused_for_now_still_takes_its_conversation_along() {
         prefs.new_conversations.len()
     };
     let context = runtime.test_context();
-    let refuse = |runtime: &mut AppRuntime, detail: &str| {
+    let refuse = |runtime: &mut AppRuntime, detail: &str, cleaned: bool| {
         let launches = &runtime.pending_launch_completions;
         let (id, pending) = launches.iter().next().expect("a launch");
-        let cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        let mut cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        if !cleaned {
+            cancellation.acknowledgement = Some(Err("cleanup pending".into()));
+        }
         let refused = super::super::RemoteOwnerLaunchComplete {
             context: context.clone(),
             window_id: id.clone(),
@@ -4586,8 +4590,13 @@ fn a_move_refused_for_now_still_takes_its_conversation_along() {
             restore_feedback: None,
             result: Err(detail.into()),
         };
+        runtime.pending_pm_launch_retry_tabs.clear();
         runtime.handle_remote_owner_launch_complete(refused);
         assert!(!runtime.pm_start_in_flight(&context));
+        // What may be left of the refused launch could still start.
+        let looks_again = !runtime.pending_pm_launch_retry_tabs.is_empty();
+        let for_now = detail != "Original account unavailable";
+        assert_eq!(looks_again, for_now && cleaned, "{detail}");
         runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Automatic);
         drain_pm_worktree_preparation(runtime, &recorded_events);
         assert_eq!(runtime.pending_launch_completions.len(), 1);
@@ -4596,14 +4605,18 @@ fn a_move_refused_for_now_still_takes_its_conversation_along() {
     runtime.restart_pm(&context, false).unwrap();
     drain_pm_worktree_preparation(&mut runtime, &recorded_events);
     assert_eq!(started_over(), 0, "the first launch opens a copy");
-    for _ in 0..2 {
-        refuse(
-            &mut runtime,
-            "Machine Agent census is uncertain; wait for the next fresh measurement",
-        );
+    let capacity = "Machine Agent census is uncertain; wait for the next fresh measurement";
+    let closing = "the canonical PM worktree is still closing or requires reconciliation";
+    for (detail, cleaned) in [
+        (capacity, true),
+        (capacity, false),
+        (closing, false),
+        (closing, true),
+    ] {
+        refuse(&mut runtime, detail, cleaned);
         assert_eq!(started_over(), 0, "and so does the next");
     }
-    refuse(&mut runtime, "Original account unavailable");
+    refuse(&mut runtime, "Original account unavailable", true);
     assert_eq!(started_over(), 1, "a new conversation");
 }
 
@@ -4890,7 +4903,10 @@ fn check_pm_restart(
         // The next look, and the project that is opened again.
         runtime.retry_transient_pm_launch_failures();
         let mut tabs = std::mem::take(&mut runtime.pending_startup_pm_tabs);
-        assert!(!auto_start || tabs == ["tab-1"], "it is looked at again");
+        if auto_start {
+            // What may be left of the refused launch could still start.
+            assert_eq!(tabs == ["tab-1"], cleaned, "it is looked at again");
+        }
         tabs.push("tab-1".into());
         for tab in tabs {
             let trigger = runtime.queued_pm_ensure_trigger(&tab);
