@@ -891,11 +891,8 @@ fn pm_runtime_receives_only_role_skills_and_their_command_aliases() {
     let expected = [
         "gwt-agent",
         "gwt-coordination",
-        "gwt-discussion",
         "gwt-feedback",
-        "gwt-plan-spec",
         "gwt-pm",
-        "gwt-register-issue",
         "gwt-search",
     ];
     for (agent, provider) in [
@@ -926,14 +923,10 @@ fn pm_runtime_receives_only_role_skills_and_their_command_aliases() {
         for name in expected {
             read_skill_contract(&skills.join(name).join("SKILL.md"));
         }
-        let planning =
-            std::fs::read_to_string(skills.join("gwt-plan-spec/references/task-decomposition.md"))
-                .unwrap();
-        assert!(!planning.contains("`gwt-verify`'s `references/test-matrix.md`"));
         if provider == ".claude" {
             let commands = runtime.join(".claude/commands");
             assert!(!commands.join("gwt-execute.md").exists());
-            assert!(commands.join("gwt-plan-spec.md").is_file());
+            assert!(commands.join("gwt-search.md").is_file());
             for entry in std::fs::read_dir(commands).unwrap() {
                 let entry = entry.unwrap();
                 let path = entry.path();
@@ -1130,7 +1123,7 @@ fn pm_guidance_mirrors_match_the_canonical_nonblocking_loop() {
             "Provider approval prompts may be forwarded or answered only with explicit applicable instruction or approval scoped to the actual target and action",
             "Without applicable authority, do not call `pm.message.send` or any other input operation to select an option; only the human may resolve that prompt in the pane",
             "For an authorized response, use `pm.operation.execute` with `operation:\"pm.message.send\"` and the exact target `id` and response `text` in `params`. `pane.send` remains forbidden",
-            "On PM startup, on a new human turn, and in every resident cycle",
+            "On PM startup and in every resident cycle, read `pm.request_tasks.read`",
             "`absent` does not prove zero requests or completion",
             "Do not apply mutations while enumerating pages",
             "Never use `Capture` or claim an Intake actor",

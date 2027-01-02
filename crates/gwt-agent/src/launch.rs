@@ -738,6 +738,29 @@ impl LaunchConfig {
         }
     }
 
+    /// Start Codex without these skills. Only this start is told so, and each
+    /// is named: the switch for the ones that come with Codex would also take
+    /// their files away from every other Codex that runs.
+    pub fn disable_codex_skills(&mut self, names: &std::collections::BTreeSet<String>) {
+        const KEY: &str = "skills.config=";
+        if names.is_empty()
+            || self.agent_id != AgentId::Codex
+            || self.args.iter().any(|arg| arg.starts_with(KEY))
+        {
+            return;
+        }
+        let Some(at) = codex_runner_prefix_len(&self.command, &self.args) else {
+            return;
+        };
+        // A JSON string is a TOML string too.
+        let off: Vec<_> = names
+            .iter()
+            .map(|name| format!("{{name={},enabled=false}}", serde_json::json!(name)))
+            .collect();
+        self.args
+            .splice(at..at, ["-c".into(), format!("{KEY}[{}]", off.join(","))]);
+    }
+
     /// Append an initial task using the provider's interactive CLI syntax.
     /// File-backed tasks use this same path for their short reading instruction.
     pub fn append_initial_prompt(&mut self, prompt: String) {
@@ -1991,6 +2014,31 @@ mod tests {
         let mut config = AgentLaunchBuilder::new(AgentId::ClaudeCode).build();
         let before = config.args.clone();
         config.keep_waits_short();
+        assert_eq!(config.args, before);
+    }
+
+    /// pm-agent FR-228: the ones named are left out of this start alone.
+    #[test]
+    fn a_codex_start_can_leave_skills_out_by_name() {
+        let names = ["imagegen", "my \"own\""].map(String::from).into();
+        let mut config = AgentLaunchBuilder::new(AgentId::Codex).build();
+        config.command = "codex".into();
+        config.args = vec!["resume".into(), "conversation".into()];
+        config.disable_codex_skills(&Default::default());
+        config.disable_codex_skills(&names);
+        config.disable_codex_skills(&names);
+        assert_eq!(
+            config.args,
+            [
+                "-c",
+                r#"skills.config=[{name="imagegen",enabled=false},{name="my \"own\"",enabled=false}]"#,
+                "resume",
+                "conversation"
+            ]
+        );
+        let mut config = AgentLaunchBuilder::new(AgentId::ClaudeCode).build();
+        let before = config.args.clone();
+        config.disable_codex_skills(&names);
         assert_eq!(config.args, before);
     }
 

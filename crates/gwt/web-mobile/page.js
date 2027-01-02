@@ -1088,7 +1088,7 @@ function linkTo(computer) {
     kept: words,
     atDesk,
   });
-  guard(link.project.node, () => refuses(link), ".tabs, .back, .latest");
+  guard(link.project.node, () => refuses(link), ".tabs, .back, .latest, .files");
   link.project.node.append(link.notice);
   name(link);
   return link;
