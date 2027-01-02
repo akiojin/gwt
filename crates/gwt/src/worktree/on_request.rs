@@ -200,10 +200,16 @@ fn remove_branch(
     }
     Ok(
         match remove_origin_branch(&manager, &git_root, branch, base) {
-            Ok(remote) => (
-                BranchCleanupResultStatus::Success,
-                format!("{deleted}. {remote}"),
-            ),
+            Ok(remote) => match super::no_longer_kept(&git_root, branch) {
+                Ok(()) => (
+                    BranchCleanupResultStatus::Success,
+                    format!("{deleted}. {remote}"),
+                ),
+                Err(reason) => (
+                    BranchCleanupResultStatus::Partial,
+                    format!("{deleted}. {remote}, but {reason}"),
+                ),
+            },
             Err(reason) => (
                 BranchCleanupResultStatus::Partial,
                 format!("{deleted}. The remote branch stays: {reason}"),

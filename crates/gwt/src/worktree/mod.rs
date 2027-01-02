@@ -42,6 +42,13 @@ pub(crate) fn kept_on_github(
     Ok(kept)
 }
 
+/// GitHub no longer has `branch`, which a person picked by name: take it off
+/// the record of what the user keeps, or say that this failed.
+pub(crate) fn no_longer_kept(repo_path: &std::path::Path, branch: &str) -> Result<(), String> {
+    gwt_core::retained_branch::forget(repo_path, &[branch.to_string()])
+        .map_err(|error| format!("it may still be on record as kept: {error}"))
+}
+
 /// Fails with the reason when the settings keep `branch`.
 pub(crate) fn settings_let_go_of(branch: &str) -> Result<(), String> {
     if protected_by_settings()?.contains(branch) {

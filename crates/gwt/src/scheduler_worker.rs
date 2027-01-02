@@ -4343,23 +4343,22 @@ fn prune_delivered_work_branches_observed(
         report.skipped_reason = Some(format!("git fetch origin --prune failed: {error}"));
         return report;
     }
-    let kept = match crate::worktree::kept_on_github(repo_path) {
-        Ok(kept) => kept,
-        Err(error) => {
-            report.skipped_reason = Some(error);
-            return report;
-        }
-    };
-    let branches = match gwt_git::merged_branch_prune::list_remote_work_branches(repo_path) {
-        Ok(branches) => branches
-            .into_iter()
-            .filter(|branch| !kept.contains(branch))
-            .collect::<Vec<_>>(),
+    let mut branches = match gwt_git::merged_branch_prune::list_remote_work_branches(repo_path) {
+        Ok(branches) => branches,
         Err(error) => {
             report.skipped_reason = Some(format!("git ls-remote failed: {error}"));
             return report;
         }
     };
+    // Read after the list: a branch is on record before it is put back, so
+    // none in the list was put back without this seeing it.
+    match crate::worktree::kept_on_github(repo_path) {
+        Ok(kept) => branches.retain(|branch| !kept.contains(branch)),
+        Err(error) => {
+            report.skipped_reason = Some(error);
+            return report;
+        }
+    }
     // The merged-PR inventory this scan already paid for is reused, so the
     // prune adds one `gh` call (the open-PR inventory), not two.
     let merged = reconciliation
@@ -6305,11 +6304,25 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let sweep = || super::prune_delivered_work_branches_observed(&repo, "develop", &delivered);
-        // Nothing is left to judge, so GitHub is not even asked.
-        assert_eq!(sweep(), Default::default());
-
+        // The branch comes back while the sweep lists what GitHub has: the
+        // record appears with the second connection, after the fetch.
         let record = gwt_core::pm_peer::project_dir(&repo)
             .join("project-state/retained-branches.json");
+        let (pending, fetched) = (temp.path().join("pending"), temp.path().join("fetched"));
+        std::fs::rename(&record, &pending).unwrap();
+        let shell = |path: &std::path::Path| path.display().to_string().replace('\\', "/");
+        let upload_pack = format!(
+            "if [ -e '{fetched}' ]; then cp '{}' '{}'; fi; : > '{fetched}'; git-upload-pack",
+            shell(&pending),
+            shell(&record),
+            fetched = shell(&fetched),
+        );
+        git(&["config", "remote.origin.uploadpack", &upload_pack]);
+        // Nothing is left to judge, so GitHub is not even asked.
+        assert_eq!(sweep(), Default::default());
+        assert!(record.is_file(), "the branch came back during the sweep");
+        git(&["config", "--unset", "remote.origin.uploadpack"]);
+
         std::fs::write(record, "{").unwrap();
         let reason = sweep().skipped_reason.expect("reason");
         assert!(reason.contains("could not be read"), "{reason}");

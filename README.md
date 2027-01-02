@@ -2329,7 +2329,8 @@ to keep. Tell the PM to keep it, by the full branch name, and the PM can put a
 `work/` branch back at the commit that was submitted (`branch.restore_retained`). It
 works only while GitHub has no branch of that name, and it never overwrites one or
 changes a GitHub setting. gwt's own clean-up then leaves the branch alone until you
-approve deleting it by name.
+approve deleting it by name, or pick it on screen and delete its remote branch too. A
+branch in `protected_branches` stays until you take it out of that setting.
 
 For an external fork PR excluded by repository merge automation, the owner can
 delegate the reviewed PR and its exact head SHA to the PM through the same scoped

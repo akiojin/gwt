@@ -105,17 +105,18 @@ fn proves(instructions: &[UserInstruction], branch: &str, id: &str) -> Result<()
     if named.kind == UserInstructionKind::Question {
         return Err("it is a question".into());
     }
-    if !names(&named.original, branch) {
+    if !names(&named.original, branch, false) {
         return Err("the user's words do not name this branch".into());
     }
-    // The record is in the order it was written.
+    // The record is in the order it was written. Newer words count however they
+    // spell the branch: `origin/work/x`, or its page on GitHub.
     let latest = instructions
         .iter()
         .rfind(|entry| {
             entry.authority.is_some()
                 && entry.superseded_by.is_none()
                 && entry.kind != UserInstructionKind::Question
-                && names(&entry.original, branch)
+                && names(&entry.original, branch, true)
         })
         .expect("the named instruction is one of them");
     if latest.id != id {
@@ -128,15 +129,15 @@ fn proves(instructions: &[UserInstruction], branch: &str, id: &str) -> Result<()
 }
 
 /// Whether `text` has `branch` as a whole name: `work/issue-99` is not in
-/// `work/issue-9910`.
-fn names(text: &str, branch: &str) -> bool {
+/// `work/issue-9910`. With `in_path`, a `/` may come before it.
+fn names(text: &str, branch: &str, in_path: bool) -> bool {
     let part = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '/');
     branch.is_ascii()
         && text.match_indices(branch).any(|(start, _)| {
             let before = text[..start].chars().next_back();
             let mut after = text[start + branch.len()..].chars();
             let next = after.next();
-            !before.is_some_and(|ch| part(ch) || ch == '.')
+            !before.is_some_and(|ch| (part(ch) && !(in_path && ch == '/')) || ch == '.')
                 && !next.is_some_and(part)
                 // A full stop ends the sentence; `work/a.b` goes on.
                 && !(next == Some('.') && after.next().is_some_and(part))
@@ -223,6 +224,15 @@ mod tests {
             Retained::from([(BRANCH.into(), kept.clone())])
         );
 
+        // A looser mention is no proof, and is still the user's latest word.
+        for text in [
+            format!("You may delete origin/{BRANCH}."),
+            format!("https://github.com/owner/repo/tree/{BRANCH} can go."),
+        ] {
+            let later = user(&text, OneOff, &[]);
+            assert!(refusal(&kept).contains(&later), "{text}");
+            assert!(refusal(&later).contains("do not name"), "{text}");
+        }
         let later = user(&format!("You may delete {BRANCH}."), OneOff, &[]);
         assert!(refusal(&kept).contains(&later), "{}", refusal(&kept));
 

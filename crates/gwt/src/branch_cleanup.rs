@@ -375,21 +375,39 @@ pub fn cleanup_selected_branches_with_progress(
                     {
                         // The upstream may carry another name than the branch.
                         let upstream = entry.cleanup.upstream.as_deref();
-                        let deletion = upstream
+                        let remote_name = upstream
                             .and_then(|upstream| upstream.split_once('/'))
-                            .map_or(Ok(()), |(_, name)| crate::worktree::settings_let_go_of(name))
+                            .map(|(_, name)| name);
+                        let deletion = remote_name
+                            .map_or(Ok(()), crate::worktree::settings_let_go_of)
                             .and_then(|()| {
                                 manager
                                     .delete_remote_branch(&target_branch, upstream)
                                     .map_err(|error| error.to_string())
                             });
                         match deletion {
-                            Ok(gwt_git::RemoteDeleteOutcome::Deleted) => BranchCleanupResultEntry {
-                                branch: entry.name.clone(),
-                                execution_branch: Some(target_branch),
-                                status: BranchCleanupResultStatus::Success,
-                                message: "Deleted local and remote branches".to_string(),
-                            },
+                            Ok(gwt_git::RemoteDeleteOutcome::Deleted) => {
+                                let gone = remote_name.unwrap_or(&target_branch);
+                                let (status, message) =
+                                    match crate::worktree::no_longer_kept(&git_root, gone) {
+                                        Ok(()) => (
+                                            BranchCleanupResultStatus::Success,
+                                            "Deleted local and remote branches".to_string(),
+                                        ),
+                                        Err(reason) => (
+                                            BranchCleanupResultStatus::Partial,
+                                            format!("Deleted local and remote branches, but {reason}"),
+                                        ),
+                                    };
+                                BranchCleanupResultEntry {
+                                    branch: entry.name.clone(),
+                                    execution_branch: Some(target_branch),
+                                    status,
+                                    message,
+                                }
+                            }
+                            // Only the tracking ref is known to be missing, so
+                            // what the user keeps stays on record.
                             Ok(gwt_git::RemoteDeleteOutcome::SkippedMissing) => {
                                 BranchCleanupResultEntry {
                                     branch: entry.name.clone(),
@@ -689,6 +707,68 @@ mod tests {
 
         assert_eq!(results[0].status, BranchCleanupResultStatus::Failed);
         assert_eq!(results[0].message, "Kept: protected in the gwt settings");
+    }
+
+    /// pm-self-completion-operations FR-019: a branch a person picked is no
+    /// longer on record as kept once GitHub does not have it.
+    #[test]
+    fn cleanup_of_a_picked_remote_branch_takes_it_off_the_record() {
+        let temp = tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let _git_config = isolated_git_config();
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
+        let (origin, repo) = (temp.path().join("origin.git"), temp.path().join("repo"));
+        init_cleanup_repo(&repo);
+        let git = |args: &[&str]| {
+            let output = gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .expect("run git");
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        let origin_path = origin.to_str().expect("utf8");
+        git(&["init", "-q", "--bare", origin_path]);
+        git(&["remote", "add", "origin", origin_path]);
+        for branch in ["work/issue-1", "work/issue-2", "work/issue-3"] {
+            git(&["push", "-q", "origin", &format!("HEAD:refs/heads/{branch}")]);
+        }
+        git(&["update-ref", "-d", "refs/remotes/origin/work/issue-2"]);
+        let record = gwt_core::pm_peer::project_dir(&repo)
+            .join("project-state/retained-branches.json");
+        fs::create_dir_all(record.parent().expect("record folder")).expect("record folder");
+        fs::write(&record, r#"{"work/issue-1":"a","work/issue-2":"b"}"#).expect("record");
+        let clean_up = |branch: &str, delete_remote| {
+            git(&["branch", branch]);
+            let mut entry = sample_entry(branch);
+            entry.cleanup.availability = BranchCleanupAvailability::Safe;
+            entry.cleanup.execution_branch = Some(branch.to_string());
+            entry.cleanup.upstream = Some(format!("origin/{branch}"));
+            let selected = [branch.to_string()];
+            cleanup_selected_branches(&repo, &[entry], &selected, delete_remote).remove(0)
+        };
+        let on_record = || gwt_core::retained_branch::load(&repo).expect("record").len();
+
+        let local_only = clean_up("work/issue-1", false);
+        assert_eq!(local_only.status, BranchCleanupResultStatus::Success);
+        assert_eq!(on_record(), 2, "GitHub still has the branch");
+        let deleted = clean_up("work/issue-1", true);
+        assert_eq!(deleted.message, "Deleted local and remote branches");
+        assert_eq!(on_record(), 1);
+        let missing = clean_up("work/issue-2", true);
+        assert!(missing.message.contains("already missing"), "{missing:?}");
+        assert_eq!(on_record(), 1, "GitHub still has the branch");
+
+        fs::write(&record, "{").expect("broken record");
+        let unknown = clean_up("work/issue-3", true);
+        assert_eq!(unknown.status, BranchCleanupResultStatus::Partial);
+        assert!(
+            unknown.message.contains("may still be on record as kept"),
+            "{unknown:?}"
+        );
     }
 
     #[test]

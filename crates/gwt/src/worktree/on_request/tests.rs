@@ -478,6 +478,15 @@ fn deletes_only_the_merged_remote_branch_of_the_same_name() {
     git(&ahead, &["push", "-q", "origin", "HEAD:work/issue-2"]);
     git(&ahead, &["reset", "-q", "--hard", "HEAD~1"]);
     let never_pushed = fixture.worktree("issue-3");
+    // pm-self-completion-operations FR-019: a person picks these by name.
+    let record = gwt_core::pm_peer::project_dir(&fixture.repo)
+        .join("project-state/retained-branches.json");
+    std::fs::create_dir_all(record.parent().expect("record folder")).expect("record folder");
+    std::fs::write(
+        &record,
+        r#"{"work/issue-1":"a","work/issue-2":"b","work/issue-3":"c"}"#,
+    )
+    .expect("record");
 
     let results = remove_branches(
         &fixture.repo,
@@ -513,6 +522,29 @@ fn deletes_only_the_merged_remote_branch_of_the_same_name() {
     assert_eq!(
         left.lines().collect::<Vec<_>>(),
         ["develop", "work/issue-2"]
+    );
+    assert_eq!(
+        gwt_core::retained_branch::load(&fixture.repo).expect("record"),
+        [("work/issue-2".to_string(), "b".to_string())].into(),
+        "only what is still on the remote stays on record"
+    );
+
+    std::fs::write(&record, "{").expect("broken record");
+    fixture.worktree("issue-4");
+    let results = remove_branches(
+        &fixture.repo,
+        &["work/issue-4".to_string()],
+        &HashSet::new(),
+        BranchCleanupOptions {
+            delete_remote: true,
+            force_filesystem_delete: false,
+        },
+        |_| {},
+    );
+    assert_eq!(results[0].status, BranchCleanupResultStatus::Partial);
+    assert!(
+        results[0].message.contains("may still be on record as kept"),
+        "{results:?}"
     );
 }
 
