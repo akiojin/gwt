@@ -686,6 +686,7 @@ impl AppRuntime {
                 status.map(QueueFacts::from).unwrap_or_default()
             };
             let mut places = 0;
+            let mut running_agents = 0;
             let mut limits = Vec::new();
             for window in &tab.workspace.persisted().windows {
                 if !crate::runtime_support::window_is_agent_pane(window) {
@@ -741,6 +742,13 @@ impl AppRuntime {
                 let agent = self.task_agent(&id, status, rested, now_ms);
                 // The window of one without a process is a record.
                 let live = agent.live;
+                // gui-full-refresh FR-009: count observed processes before grouping
+                // by issue. A pending launch can already occupy a task slot.
+                if state == SideTaskState::Running
+                    && self.runtimes.get(&id).is_some_and(WindowRuntime::has_live_process)
+                {
+                    running_agents += 1;
+                }
                 if works && !live {
                     state = SideTaskState::Stopped;
                 }
@@ -943,6 +951,7 @@ impl AppRuntime {
                     .get(key.as_str())
                     .map(|name| project_pictures::address(name)),
                 running,
+                running_agents,
                 places,
                 limit,
                 error: tasks.iter().any(|task| task.state == SideTaskState::Error),

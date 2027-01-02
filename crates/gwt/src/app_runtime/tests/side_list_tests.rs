@@ -107,6 +107,46 @@ fn every_page_gets_the_whole_list_once_and_then_only_what_changed() {
     assert_eq!(moved["projects"][0]["project_key"], b);
 }
 
+// gui-full-refresh AC-028: count live agents before grouping by issue.
+#[test]
+fn project_running_agents_exclude_pm_and_records_and_count_shared_issues() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let tab = &mut runtime.tabs[0];
+    let root = tab.project_root.clone();
+    let mut persisted = tab.workspace.persisted().clone();
+    for id in ["agent", "reviewer", "history", "waiting", "pm", "earlier-pm"] {
+        let mut window = sample_window(id, WindowPreset::Agent, WindowProcessStatus::Running);
+        window.linked_issue_number = Some(42);
+        if id == "pm" {
+            window.session_id = Some("resident-pm".into());
+        } else if id == "earlier-pm" {
+            window.title = gwt::pm_registry::PM_WORKTREE_BRANCH.into();
+        }
+        persisted.windows.retain(|old| old.id != id);
+        persisted.windows.push(window);
+    }
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    register_pm(&mut runtime, &root);
+    at_work(&mut runtime, "a::waiting", WindowProcessStatus::Waiting);
+    for id in ["a::pm", "a::earlier-pm"] {
+        at_work(&mut runtime, id, WindowProcessStatus::Running);
+    }
+    let project = |runtime: &mut AppRuntime| change(runtime).unwrap()["projects"][0].clone();
+    assert_eq!(project(&mut runtime)["running_agents"], 0);
+    at_work(&mut runtime, "a::agent", WindowProcessStatus::Running);
+    assert_eq!(project(&mut runtime)["running_agents"], 1);
+    at_work(&mut runtime, "a::reviewer", WindowProcessStatus::Running);
+    let active = project(&mut runtime);
+    assert_eq!(active["running_agents"], 2);
+    assert_eq!(active["running"], 1);
+    for id in ["a::agent", "a::reviewer"] {
+        close_test_owner_runtime(&mut runtime, id);
+    }
+    assert_eq!(project(&mut runtime)["running_agents"], 0);
+}
+
 /// The Project Manager has its own place. The saved window does not carry
 /// `is_pm`, so the list used to show it as a task named "Claude Code".
 #[test]

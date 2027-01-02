@@ -108,7 +108,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createNoticeStack } from "/toast-host.js";
       import { createGithubSignIn } from "/github-sign-in.js";
       import { readImage } from "/project-picture.js";
-      import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
+      import { createProjectPageMetadata, projectAgentSummary, projectHeaderStatus } from "/project-page-metadata.js";
       import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, markPhoneGrid, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
       import { createNoticeCards, createNoticeList } from "/notice-list.js";
@@ -1275,6 +1275,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           // the status feed interrupted and re-sync on reconnect instead.
           markRunningBranchCleanupsInterrupted();
         }
+        syncAppChromeProject();
       }
 
       function activeProjectKey() {
@@ -1650,6 +1651,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
         connection.addEventListener("close", () => {
           if (hubSocket !== connection) return;
+          syncAppChromeProject();
           hubConnectionLost();
           updateCtaController.connectionLost();
             projectChat?.connectionLost();
@@ -4921,7 +4923,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         syncAppChromeProject();
       });
       // Count and attention updates can leave the operation status unchanged.
-      schedulerModel.subscribe(model => model, model => projectPageMetadata.applyMonitor(model));
+      schedulerModel.subscribe(model => model, model => {
+        projectPageMetadata.applyMonitor(model);
+        syncAppChromeProject();
+      });
+      appChrome.side.subscribe(({ projects }) => projects.find(project => project.current), syncAppChromeProject);
       activeWorkProjectionModel.subscribe(state => state?.projection?.attentionSummary?.summary ?? "",
         summary => projectPageMetadata.applyStuck(summary));
       statusStrip.watchSummary(projectAgentSummaryModel);
@@ -5738,14 +5744,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         appChrome.setPm({ decisions: total, decisionsAtLeast: atLeast });
       }
 
-      // Mock v4: the header names the project of this page and its state. The
-      // state is the one the settings and the footer already derive.
       function syncAppChromeProject() {
         const name = activeProjectTab()?.title;
         if (!name) return;
-        const status = pmLauncherModel.read().projectStatus;
-        appChrome.setProject(status && status.kind !== "loading"
-          ? { name, state: status.state, label: status.label } : { name });
+        const project = appChrome.side.read().projects.find(project => project.current);
+        const connected = socket?.readyState === WebSocket.OPEN && hubSocket?.readyState === WebSocket.OPEN;
+        const status = projectHeaderStatus(project, schedulerModel.read(), pmLauncherModel.read().projectStatus, connected);
+        appChrome.setProject({ name, ...status });
       }
 
       // A reply older than the newest one applied changes nothing.

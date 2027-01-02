@@ -29,6 +29,7 @@ async function installMetadataBackend(page: Page) {
         this.url = url;
         this.projectKey = new URL(url).searchParams.get("repo_hash");
         if (this.projectKey) state.__metadataBackend = this;
+        else state.__metadataHub = this;
         setTimeout(() => { this.readyState = 1; this.dispatchEvent(new Event("open")); }, 0);
       }
       emit(event: any) { this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) })); }
@@ -272,3 +273,61 @@ test("SPEC #5016 AC-HS2: live title and status strip render one count", async ({
   await page.screenshot({ path: testInfo.outputPath(`live-hs2-${theme}.png`) });
   expect(errors).toEqual([]);
 });
+
+// gui-full-refresh AC-028: the shared header stays live at both widths.
+for (const [screen, width] of [["PC", 1440], ["phone", 390]] as const) {
+  test(`project header shows live agent count and the reason for waiting (${screen})`, async ({ page }, testInfo) => {
+    const errors = collectErrors(page);
+    await page.setViewportSize({ width, height: 850 });
+    await installEmbeddedRoutes(page);
+    await installMetadataBackend(page);
+    await page.goto(APP_URL);
+    const header = page.locator("header.app-head");
+    const shown = (label: string) => expect(header.getByText(label, { exact: true })).toBeVisible();
+    const publish = (running: number | null, state = "idle", extra = {}, disconnected = false) =>
+      page.evaluate(({ running, state, extra, disconnected }) => {
+        const backend = (window as any).__metadataBackend;
+        backend.emit({ kind: "issue_monitor_status", status: {
+          enabled: state !== "disabled", state, active_count: 0, queue_len: 0, ...extra,
+        } });
+        const hub = (window as any).__metadataHub;
+        const full = !hub.headerInitialized;
+        hub.headerInitialized = true;
+        const projects = [{ project_key: "0123456789abcdef", title: "Alpha", pm: "running", running: 0, running_agents: running, disconnected }];
+        if (full) projects.push({ project_key: "abcdef0123456789", title: "Another project", pm: "running", running: 4, running_agents: 4, disconnected: false });
+        hub.emit({ kind: "side_list", full, projects });
+      }, { running, state, extra, disconnected });
+
+    await expect(page).toHaveTitle("Alpha — 0 running · 0 need you — gwt");
+    await publish(null);
+    await shown("Status unavailable");
+    await publish(0);
+    await shown("No tasks to start");
+    await shown("PM running");
+    await publish(1, "update_drain");
+    await shown("1 agent running");
+    await publish(2, "update_drain");
+    await shown("2 agents running");
+    await shown("PM running");
+    await page.screenshot({ path: testInfo.outputPath("running-agents.png") });
+    await publish(0, "update_drain");
+    await shown("Preparing to update");
+    await page.screenshot({ path: testInfo.outputPath("update-preparation.png") });
+    await publish(0, "settings_required", { queue_len: 1 });
+    await shown("Account setup needed");
+    await publish(0, "quota_hold", { quota_hold: { provider: "codex", reset_at: "2030-01-02T00:00:00Z" } });
+    await shown("Usage limit reached");
+    await publish(0, "idle", { active_count: 2, max_active_agents: 2, queue_len: 1 });
+    await shown("No free slots");
+    await publish(0, "error", { last_error: "GitHub request failed" });
+    await expect(header.getByRole("button", { name: /Queue check failed.*GitHub request failed/ })).toBeVisible();
+    await publish(0, "disabled");
+    await shown("Auto-start off");
+    await publish(0, "idle", {}, true);
+    await shown("Status unavailable");
+    await shown("PM running");
+    await publish(0);
+    await shown("No tasks to start");
+    expect(errors).toEqual([]);
+  });
+}

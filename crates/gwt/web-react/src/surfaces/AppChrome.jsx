@@ -416,6 +416,7 @@ function PageTitle({ store }) {
 export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const project = useStoreSelector(store, selectProject);
   const label = useStoreSelector(store, selectSwitchLabel);
+  const action = project?.opens === "environments" ? "Open Tools and accounts" : "Open Tasks";
   const show = <><SkipLink /><ShowNavigation store={store} onToggleNavigation={onToggleNavigation} /></>;
   return project ? (
     <>
@@ -424,10 +425,14 @@ export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavi
       <span className="app-head__project">
         <CurrentProjectIcon side={side} />
         <span className="app-head__project-name" title={project.name}>{project.name}</span>
-        {project.state ? (
-          <span className="app-head__project-state" data-state={project.state}>{project.label}</span>
-        ) : null}
       </span>
+      {project.state ? (
+        <button type="button" className="app-head__activity" title={project.detail || action}
+          aria-label={[project.label, project.detail, action].filter(Boolean).join(". ")}
+          onClick={() => onChoose(project.opens ?? "issues")}>
+          <span className="app-head__project-state" data-state={project.state}>{project.label}</span>
+        </button>
+      ) : null}
       <OwnPm store={store} onChoose={onChoose} />
       <Sharing store={store} onChoose={onChoose} />
     </>

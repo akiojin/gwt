@@ -2100,7 +2100,8 @@ body:has(.app-head__page) :is(.gwt-hub__header, .notification-center__header, .g
   cursor: pointer;
 }
 
-.app-head__pm {
+.app-head__pm,
+.app-head__activity {
   flex: none;
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--color-border);
@@ -2110,15 +2111,9 @@ body:has(.app-head__page) :is(.gwt-hub__header, .notification-center__header, .g
   cursor: pointer;
 }
 
-.app-head__pm:hover {
+.app-head__pm:hover,
+.app-head__activity:hover {
   border-color: var(--color-border-strong);
-}
-
-/* Without room for the words, a PM at work leaves its place to the entries. */
-@media (max-width: 1099px) {
-  .app-head__pm:has(> :is([data-state="active"], [data-state="launching"])) {
-    display: none;
-  }
 }
 
 .app-head__sharing:hover {
@@ -2129,9 +2124,7 @@ body:has(.app-head__page) :is(.gwt-hub__header, .notification-center__header, .g
   border-style: dashed;
 }
 
-/* The entries need the width first; the page names its project too. */
 @media (max-width: 1099px) {
-  .app-head__project > .app-head__project-state,
   .app-head__sharing-label {
     display: none;
   }
@@ -2148,12 +2141,19 @@ body:has(.app-head__page) :is(.gwt-hub__header, .notification-center__header, .g
   }
 
   /* The name of the project needs the room more than the words of its PM. */
-  .app-head__pm {
+  .app-head__pm,
+  .app-head__activity {
     flex: 0 1 auto;
     min-width: 0;
-    max-width: 13ch;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  }
+
+  :is(.app-head__pm, .app-head__activity) > .app-head__project-state {
+    text-align: start;
+    white-space: normal;
+  }
+
+  :is(.app-head__pm, .app-head__activity) > .app-head__project-state::before {
+    flex: none;
   }
 
   /* A long name gives way before the entries beside it do. */
@@ -2185,6 +2185,7 @@ body:has(.app-head__page) :is(.gwt-hub__header, .notification-center__header, .g
   }
 
   .app-head__pm,
+  .app-head__activity,
   .app-head__sharing {
     min-height: 44px;
   }
@@ -2521,6 +2522,10 @@ main:focus {
     gap: var(--space-2);
   }
 
+  .project-bar .app-head__row {
+    min-width: calc(9ch + var(--space-2));
+  }
+
   .project-bar .project-actions {
     gap: var(--space-1);
   }
@@ -2529,6 +2534,11 @@ main:focus {
     min-width: 44px;
     min-height: 44px;
     padding: 0 var(--space-2);
+  }
+
+  #close-project-button {
+    width: 9ch;
+    white-space: normal;
   }
 }
 

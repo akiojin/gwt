@@ -5775,6 +5775,7 @@ function PageTitle({ store }) {
 function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const project = (0, import_useStoreSelector.useStoreSelector)(store, selectProject);
   const label = (0, import_useStoreSelector.useStoreSelector)(store, selectSwitchLabel);
+  const action = project?.opens === "environments" ? "Open Tools and accounts" : "Open Tasks";
   const show = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SkipLink, {}),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShowNavigation, { store, onToggleNavigation })
@@ -5784,9 +5785,19 @@ function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation 
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectSwitch, { name: project.name, label, side, onChoose, onFollow }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "app-head__project", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CurrentProjectIcon, { side }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-name", title: project.name, children: project.name }),
-      project.state ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-state", "data-state": project.state, children: project.label }) : null
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-name", title: project.name, children: project.name })
     ] }),
+    project.state ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "button",
+      {
+        type: "button",
+        className: "app-head__activity",
+        title: project.detail || action,
+        "aria-label": [project.label, project.detail, action].filter(Boolean).join(". "),
+        onClick: () => onChoose(project.opens ?? "issues"),
+        children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-state", "data-state": project.state, children: project.label })
+      }
+    ) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OwnPm, { store, onChoose }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sharing, { store, onChoose })
   ] }) : show;

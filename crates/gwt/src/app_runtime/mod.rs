@@ -993,6 +993,10 @@ impl HeldOwnerOutput {
 }
 
 impl WindowRuntime {
+    fn has_live_process(&self) -> bool {
+        self.child_pid.is_some() && !self.exit_confirmed
+    }
+
     pub(crate) fn remote(
         owner_pane_id: String,
         incarnation: u64,
@@ -11238,8 +11242,10 @@ impl AppRuntime {
     /// leave a Starting row without an owner runtime. The launch itself counts
     /// before its runtime arrives.
     pub(super) fn window_has_a_process(&self, window_id: &str) -> bool {
-        let live = |runtime: &WindowRuntime| runtime.child_pid.is_some() && !runtime.exit_confirmed;
-        self.runtimes.get(window_id).is_some_and(live) || self.window_launch_is_in_flight(window_id)
+        self.runtimes
+            .get(window_id)
+            .is_some_and(WindowRuntime::has_live_process)
+            || self.window_launch_is_in_flight(window_id)
     }
 
     /// Capture GUI-owned observations without reading durable execution or host state.
