@@ -4093,7 +4093,7 @@ mod tests {
             "A message from the user comes before your round, also in the middle of one",
             "then end the turn with the answer",
             "never say the same thing twice",
-            "What you got over or will look at again yourself is no news",
+            "What you got over, or a routine look you will repeat, is no news; a failure that stays is.",
         ] {
             assert!(core.contains(rule), "missing {rule}");
         }
