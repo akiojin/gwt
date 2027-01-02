@@ -239,8 +239,9 @@ type OwnerIsCurrent = Box<dyn Fn(&SessionExecutionBinding) -> io::Result<bool>>;
 /// The records of one repository, read once.
 pub(crate) struct ReviewTargets {
     repository: String,
-    /// Where the work of this repository goes, when that is known.
-    base: Option<String>,
+    /// Where the work of this repository goes, when that is known. It may
+    /// start Git, so it is asked only when a pull request claims an Issue.
+    base: Box<dyn Fn() -> Option<String>>,
     records: Result<Vec<ReviewTargetRecord>, String>,
     owner_is_current: OwnerIsCurrent,
 }
@@ -249,7 +250,10 @@ impl ReviewTargets {
     pub(crate) fn read(root: &Path, repository: &str) -> Self {
         Self {
             repository: repository.to_ascii_lowercase(),
-            base: gwt_git::known_integration_base_branch(root),
+            base: Box::new({
+                let root = root.to_path_buf();
+                move || gwt_git::known_integration_base_branch(&root)
+            }),
             records: records(root)
                 .map_err(|error| format!("the review target records cannot be read: {error}")),
             owner_is_current: Box::new(owner_is_current),
@@ -377,17 +381,22 @@ impl ReviewTargets {
     /// A reference in a body starts no review. It only says that someone has
     /// to tell which pull request delivers the Issue.
     fn unrecorded(&self, asked: &Asked<'_>, open: &OpenPrInventory) -> ReviewTarget {
-        let claims = open
+        let mut claims = open
             .heads
             .iter()
             .filter(|head| {
                 head.closes.contains(&asked.issue_number)
                     && head.head_repo.eq_ignore_ascii_case(&self.repository)
                     && work_issue_number(&head.head_ref).is_none()
-                    && self.base.as_ref().is_none_or(|base| *base == head.base_ref)
                     && !self.names(head.number).unwrap_or_default()
             })
             .collect::<Vec<_>>();
+        if claims.is_empty() {
+            return ReviewTarget::None;
+        }
+        if let Some(base) = (self.base)() {
+            claims.retain(|head| head.base_ref == base);
+        }
         let named = claims
             .iter()
             .map(|head| format!("PR #{} from {}", head.number, head.head_ref))
@@ -477,7 +486,7 @@ pub(crate) mod tests {
     ) -> ReviewTargets {
         ReviewTargets {
             repository: "owner/repo".to_string(),
-            base: Some("develop".to_string()),
+            base: Box::new(|| Some("develop".to_string())),
             records: Ok(records),
             owner_is_current: Box::new(current),
         }
