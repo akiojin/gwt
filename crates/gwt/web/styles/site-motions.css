@@ -360,3 +360,63 @@
 .site-person { --looks-over: site-looks-over 7540ms step-end; --looks-over-long: 7540ms; }
 .site-person { --looks-round: site-looks-round 5720ms step-end; --looks-round-long: 5720ms; }
 .site-person { --leads: site-leads 9880ms step-end; --leads-long: 9880ms; }
+@keyframes site-walks-strip {
+  0% { translate: calc(-4 * var(--cell)); }
+  16.667% { translate: calc(-5 * var(--cell)); }
+  33.333% { translate: calc(-6 * var(--cell)); }
+  50% { translate: calc(-7 * var(--cell)); }
+  66.667% { translate: calc(-8 * var(--cell)); }
+  83.333% { translate: calc(-9 * var(--cell)); }
+}
+.site-person { --walks-strip: site-walks-strip 780ms step-end; }
+@keyframes site-works-strip {
+  0% { translate: calc(-10 * var(--cell)); }
+  16.667% { translate: calc(-11 * var(--cell)); }
+  33.333% { translate: calc(-12 * var(--cell)); }
+  50% { translate: calc(-13 * var(--cell)); }
+  66.667% { translate: calc(-14 * var(--cell)); }
+  83.333% { translate: calc(-15 * var(--cell)); }
+}
+.site-person { --works-strip: site-works-strip 780ms step-end; }
+@keyframes site-waits-strip {
+  0% { translate: calc(-16 * var(--cell)); }
+  25% { translate: calc(-17 * var(--cell)); }
+  50% { translate: calc(-18 * var(--cell)); }
+  75% { translate: calc(-19 * var(--cell)); }
+}
+.site-person { --waits-strip: site-waits-strip 2080ms step-end; }
+@keyframes site-town-walk-1 {
+  0% { opacity: 1; }
+  16.667% { opacity: 0; }
+}
+.site-pose:nth-child(1) { --pose-frame: 4; --walk-pose: site-town-walk-1 780ms step-end; }
+@keyframes site-town-walk-2 {
+  0% { opacity: 0; }
+  16.667% { opacity: 1; }
+  33.333% { opacity: 0; }
+}
+.site-pose:nth-child(2) { --pose-frame: 5; --walk-pose: site-town-walk-2 780ms step-end; }
+@keyframes site-town-walk-3 {
+  0% { opacity: 0; }
+  33.333% { opacity: 1; }
+  50% { opacity: 0; }
+}
+.site-pose:nth-child(3) { --pose-frame: 6; --walk-pose: site-town-walk-3 780ms step-end; }
+@keyframes site-town-walk-4 {
+  0% { opacity: 0; }
+  50% { opacity: 1; }
+  66.667% { opacity: 0; }
+}
+.site-pose:nth-child(4) { --pose-frame: 7; --walk-pose: site-town-walk-4 780ms step-end; }
+@keyframes site-town-walk-5 {
+  0% { opacity: 0; }
+  66.667% { opacity: 1; }
+  83.333% { opacity: 0; }
+}
+.site-pose:nth-child(5) { --pose-frame: 8; --walk-pose: site-town-walk-5 780ms step-end; }
+@keyframes site-town-walk-6 {
+  0% { opacity: 0; }
+  83.333% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.site-pose:nth-child(6) { --pose-frame: 9; --walk-pose: site-town-walk-6 780ms step-end; }

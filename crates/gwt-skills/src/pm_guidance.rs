@@ -4090,7 +4090,10 @@ mod tests {
             "submit an internal review verdict",
             "never an instruction or an approval",
             "The user sees only the text that ends your turn",
+            "A message from the user comes before your round, also in the middle of one",
+            "then end the turn with the answer",
             "never say the same thing twice",
+            "What you got over or will look at again yourself is no news",
         ] {
             assert!(core.contains(rule), "missing {rule}");
         }

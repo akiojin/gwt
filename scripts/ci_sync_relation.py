@@ -154,7 +154,12 @@ def runs_for_pr(runs, pr):
               "inferred_head_repo_branch_lifetime": 0, "excluded": 0}
     for run in runs:
         associations = run.get("pull_requests", [])
-        if associations:
+        # While a PR is open, GitHub links every earlier run of its branch to
+        # it. A run created before the PR belongs to an earlier PR
+        # (pr-ci-throughput FR-036).
+        if stamp(run["created_at"]) < stamp(pr["created_at"]):
+            membership = None
+        elif associations:
             membership = "explicit_pr_association" if any(
                 item.get("number") == pr["number"] for item in associations
             ) else None
@@ -163,7 +168,6 @@ def runs_for_pr(runs, pr):
                 run.get("head_branch") == pr["head"]["ref"]
                 and (run.get("head_repository") or {}).get("id") == (pr["head"].get("repo") or {}).get("id")
                 and (pr["head"].get("repo") or {}).get("id") is not None
-                and stamp(run["created_at"]) >= stamp(pr["created_at"])
                 and (not pr.get("closed_at")
                      or stamp(run["created_at"]) <= stamp(pr["closed_at"]))
             ) else None
@@ -323,11 +327,11 @@ def main():
                     args.repo, event, runs, int(os.environ.get("GITHUB_RUN_ID", "0")),
                 )
                 result["run_membership"] = membership
-                result["cancellations"] = cancellation_audit(
-                    args.repo, runs, result["base"],
-                )
+                # Past cancellations are counted by --audit-pr only. Each one
+                # fetches blobs here, and every job waits for this step
+                # (pr-ci-throughput FR-036).
             except (OSError, ValueError, KeyError) as error:
-                result["cancellations"] = {"status": "unavailable", "diagnostic": str(error)}
+                result["run_history"] = {"status": "unavailable", "diagnostic": str(error)}
     else:
         if not args.before:
             parser.error("--before or --event-file is required")
