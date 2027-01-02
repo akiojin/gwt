@@ -4766,6 +4766,7 @@ impl AppRuntime {
         };
         let mut config = builder.build();
         config.suppress_execution_control = true;
+        config.keep_waits_short();
         if let Some(scratch) = pm_registry::pm_scratch_dir_for_pm_worktree(worktree) {
             config.env_vars.insert(
                 pm_registry::GWT_PM_SCRATCH_DIR_ENV.to_string(),
