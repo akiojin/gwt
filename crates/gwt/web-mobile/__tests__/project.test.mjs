@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
-import { Asks, ProjectScreen, justMoved, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
+import { Asks, ProjectScreen, hasUnsent, justMoved, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
 
 const NOW = new Date(2026, 11, 26, 18, 0);
 const at = (hour, day = 26) => new Date(2026, 11, day, hour, 5).toISOString();
@@ -1009,4 +1009,18 @@ test("a message shows the names of its files, not where they are", () => {
   const words = screen.log.querySelector(".words");
   assert.equal(words.textContent, "You: Lookshot.png");
   assert.equal(words.querySelector(".file").textContent, "shot.png");
+});
+
+// mobile-remote-access FR-038
+test("words, files and answers that did not go yet are unsent, and blanks are not", () => {
+  const words = (change = {}) => ({ message: "", files: [], outbox: { items: [] }, answers: new Map(), lines: new Map(), ...change });
+  assert.equal(hasUnsent(words()), false);
+  assert.equal(hasUnsent(words({ message: " \n", answers: new Map([["q1", ""]]), lines: new Map([["w1", " "]]) })), false);
+  for (const change of [
+    { message: "half" },
+    { files: [{ name: "shot.png" }] },
+    { outbox: { items: [{ text: "on its way" }] } },
+    { answers: new Map([["q1", ""], ["q2", "Keep"]]) },
+    { lines: new Map([["w1", "cargo te"]]) },
+  ]) assert.equal(hasUnsent(words(change)), true, Object.keys(change)[0]);
 });

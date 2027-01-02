@@ -228,6 +228,10 @@
       go(address);
       return null;
     };
+    // What is written here is lost with this page, so the page around keeps it.
+    addEventListener("input", ({ target }) => {
+      if (target.matches?.('textarea, input[type="text"], input:not([type])') && target.value.trim()) port.postMessage({ writes: true });
+    }, true);
     // Some browsers tell a page without `allow-forms` nothing of a form that is
     // sent. No form leaves this page, so its own code may as well hear of it.
     addEventListener("click", event => {

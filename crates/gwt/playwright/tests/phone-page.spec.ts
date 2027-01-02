@@ -1079,3 +1079,100 @@ test("every tab of the phone stands in the same frame", async ({ page }, info) =
   }
   expect(errors).toEqual([]);
 });
+
+/// The page as it is published: all but the first file lie in a folder of the
+/// page's own name. Answers how to publish the next one.
+async function publish(page: Page, first: string) {
+  let now = first;
+  await page.route(url => url.origin === ORIGIN && /^\/([0-9a-f]{12}\/.*)?$/.test(url.pathname), async route => {
+    const name = new URL(route.request().url()).pathname.slice(1);
+    if (name) return route.fallback({ url: `${ORIGIN}/${name.slice(13)}` });
+    const html = await readFile(path.join(CRATE, "web-mobile/index.html"), "utf8");
+    return route.fulfill({ contentType: "text/html", body: html.replace('src="page.js"', `src="${now}/page.js"`) });
+  });
+  return (next: string) => { now = next; };
+}
+
+// mobile-remote-access FR-038, AC-090
+test("a newer page waits until what the person wrote is sent", async ({ page }) => {
+  await serveKnown(page);
+  const [old, next] = ["0123456789ab", "ba9876543210"];
+  const publishes = await publish(page, old);
+  await page.setViewportSize({ width: 390, height: 780 });
+  const version = () => page.evaluate(() => document.querySelector("script[src]")!.getAttribute("src")!.split("/")[0]);
+  const receive = (frame: object) => page.evaluate(frame => (window as any).phone.receive(frame), frame);
+  const project = { kind: "mobile_project", ...VIEW, pm: { state: "ready" } };
+  const start = async () => {
+    await page.waitForFunction(() => (window as any).phone?.receive);
+    await receive({ kind: "computer", name: "example", os: "macos", pm_files: true, pm_once: true });
+    await receive(project);
+  };
+  /// The phone is put away, loses its connection, and is looked at again.
+  const comeBack = async () => {
+    const see = (state: string) => page.evaluate(state => {
+      Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, state);
+    await see("hidden");
+    await page.evaluate(() => {
+      const { phone } = window as any;
+      delete phone.receive;
+      phone.turn("failed");
+    });
+    const asked = page.waitForResponse(response => new URL(response.url()).pathname === "/");
+    await see("visible");
+    await asked;
+  };
+  await page.goto(`${ORIGIN}/`);
+  await start();
+  publishes(next);
+  const message = page.getByRole("textbox", { name: "Message to the PM" });
+  const tab = (name: string) => page.getByRole("navigation", { name: "Screens" }).getByRole("button", { name }).click();
+
+  // Words for the PM.
+  await message.fill("half a message");
+  await comeBack();
+  await start();
+  expect(await version(), "the page stays while there is a draft").toBe(old);
+  await expect(message).toHaveValue("half a message");
+
+  // A file for the PM.
+  await message.fill("");
+  await page.locator('input[type="file"]').setInputFiles([{ name: "shot.png", mimeType: "image/png", buffer: Buffer.from("x") }]);
+  await comeBack();
+  await start();
+  expect(await version(), "the page stays while a file is chosen").toBe(old);
+  await expect(page.getByRole("list", { name: "Files to send" }).getByRole("listitem")).toHaveCount(1);
+  await page.getByRole("button", { name: "Remove shot.png" }).click();
+
+  // An answer, with the question it belongs to.
+  await tab("Needs you");
+  await page.waitForTimeout(800);
+  await page.getByRole("button", { name: "Answer in your own words" }).first().click();
+  const answer = page.getByRole("textbox", { name: "Your answer" }).first();
+  await answer.fill("Call it Options");
+  await comeBack();
+  await start();
+  expect(await version(), "the page stays while an answer is written").toBe(old);
+  await expect(answer).toHaveValue("Call it Options");
+  const asked = page.locator("article", { hasText: "Which name should the settings page have?" });
+  await expect(asked.getByRole("textbox", { name: "Your answer" }), "it stays with its question").toHaveValue("Call it Options");
+  await answer.fill("");
+
+  // A line for a terminal.
+  await tab("Terminal");
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  const line = page.getByRole("textbox", { name: "Text to send" });
+  await line.fill("cargo te");
+  await comeBack();
+  await start();
+  expect(await version(), "the page stays while a line is written").toBe(old);
+  await expect(line).toHaveValue("cargo te");
+  await line.fill("");
+
+  // Nothing waits any more, so the newer page takes its place.
+  const renewed = page.waitForEvent("load");
+  await comeBack();
+  await renewed;
+  expect(await version()).toBe(next);
+});

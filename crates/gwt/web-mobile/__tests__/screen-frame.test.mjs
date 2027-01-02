@@ -322,6 +322,18 @@ function gwtFiles() {
   return files;
 }
 
+test("what the person writes in the computer's pages is known until they go", async () => {
+  const { screens, page, start, heard } = phone();
+  await start();
+  page({ connect: true });
+  await until(() => heard.length);
+  assert.equal(screens.writes, false);
+  page({ writes: true });
+  await until(() => screens.writes);
+  screens.drop();
+  assert.equal(screens.writes, false);
+});
+
 test("gwt's own pages start in the frame", async () => {
   const files = gwtFiles();
   assert.ok(Object.keys(files).length > 100 && files["/"] && files["/app.js"]);

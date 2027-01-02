@@ -9,7 +9,7 @@ import {
 import { readPicture, scan } from "./camera.js";
 import { endConversion } from "./conversion.js";
 import { HERE, THERE, There, atDesk, deviceName, forgetsSoon, isApple, isInstalled } from "./device.js";
-import { Asks, ProjectScreen, moved, timeLabel, wordsFor } from "./project.js";
+import { Asks, ProjectScreen, hasUnsent, moved, timeLabel, wordsFor } from "./project.js";
 import { Pictures, forgetPictures } from "./pictures.js";
 import { ScreenFrame, forgetFiles } from "./screen-frame.js";
 import { Losses, Together } from "./together.js";
@@ -876,7 +876,9 @@ async function pairWith(text) {
 /// Start again on a newer page, if there is one. A phone keeps files for minutes
 /// and an open page for days, so each page is published in a folder of its own
 /// name and asks the one file that never moves. Nothing the phone stored
-/// changes, and without an answer this page simply goes on.
+/// changes, and without an answer this page simply goes on. What is written and
+/// not sent lives in this page alone, so a newer one waits until it is gone
+/// (mobile-remote-access FR-038).
 async function renew() {
   const mine = /^\/([0-9a-f]{12})\/page\.js$/.exec(new URL(import.meta.url).pathname)?.[1];
   if (!mine) return;
@@ -885,7 +887,7 @@ async function renew() {
     const next = response.ok && /src="([0-9a-f]{12})\/page\.js"/.exec(await response.text())?.[1];
     // Once for each newer page, however slowly it spreads.
     if (!next || next === mine || sessionStorage.getItem("renewed") === next) return;
-    if (session || attempt?.pairs || together.links.size) return;
+    if (session || attempt?.pairs || together.links.size || [...kept.values()].some(words => hasUnsent(words) || words.writesInFrame?.())) return;
     sessionStorage.setItem("renewed", next);
     location.reload();
     await new Promise(() => {});
@@ -1105,6 +1107,7 @@ function showScreens(link, screen) {
     },
     dark: () => theme.matches,
   });
+  link.words.writesInFrame = () => Boolean(link.screens.writes && link.screens.frame?.isConnected);
   if (link.screens.connection !== link.connection && link.connection) link.screens.follows(link.connection);
   link.screens.show();
   if (screen) link.screens.choose(screen);

@@ -135,6 +135,10 @@ export class Asks {
 /// screen's size, and which one. It outlives a lost connection.
 export const keptWords = () => ({ tab: "pm", message: "", files: [], outbox: new Outbox(), answers: new Map(), notes: new Map(), terminal: null, picked: null, fits: false, size: null, lines: new Map(), names: new Map() });
 
+/// Whether the person wrote or chose something here that did not go yet.
+export const hasUnsent = ({ message, files, outbox, answers, lines }) =>
+  Boolean(message.trim() || files.length || outbox.items.length) || [...answers.values(), ...lines.values()].some(words => words.trim());
+
 /// What was typed for this project of this computer, or nothing yet. Each of
 /// the person's computers and projects has its own in `kept`.
 export function wordsFor(kept, place) {
