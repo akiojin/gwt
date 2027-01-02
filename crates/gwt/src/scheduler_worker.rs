@@ -5126,6 +5126,7 @@ fn advance_one_autonomous_issue(
                     // the GUI spawn — or refuses and records why.
                     if let Err(hold) = monitor.dispatch_review(
                         crate::AutonomousReviewDispatch {
+                            issued_at: None,
                             issue_number,
                             pr_number: pr,
                             reviewed_sha: sha,

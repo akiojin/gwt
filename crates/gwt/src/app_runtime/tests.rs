@@ -3911,6 +3911,7 @@ fn scheduler_final_spawn_preserves_live_wait_and_exempts_review() {
         feedback.scheduler_review_dispatch = case == "review";
         if case == "review" {
             feedback.pending_review_dispatch = Some(Arc::new(gwt::AutonomousReviewDispatch {
+                issued_at: None,
                 issue_number: 42,
                 pr_number: 99,
                 reviewed_sha: "reviewed-head".into(),

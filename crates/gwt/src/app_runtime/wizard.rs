@@ -6204,29 +6204,35 @@ impl AppRuntime {
             None,
         ) {
             Ok(Some(events)) => events,
-            Ok(None) => vec![OutboundEvent::project(
-                context.project_key.clone(),
-                BackendEvent::SchedulerToast {
-                    host_notice: false,
-                    notification_transition: None,
-                    notification_transition_id: None,
-                    level: "warn".to_string(),
-                    message: format!(
-                        "Independent review for #{} could not start (launch settings unavailable)",
-                        dispatch.issue_number
-                    ),
-                    issue_number: Some(dispatch.issue_number),
-                },
-            )],
+            Ok(None) => self.review_start_failed_events(
+                &context,
+                &dispatch,
+                "launch settings unavailable",
+            ),
             Err(error) if error.contains("update_drain") => {
                 self.defer_scheduler_review_dispatch_events(&context, &dispatch, None)
             }
-            Err(error) => self.scheduler_launch_failed_events(
-                Some(project_root),
-                dispatch.issue_number,
-                &error,
-            ),
+            Err(error) => self.review_start_failed_events(&context, &dispatch, &error),
         }
+    }
+
+    /// Issue #10003: the Scheduler counts and repeats reviews, so it has to
+    /// hear at once why this one could not start.
+    pub(super) fn review_start_failed_events(
+        &self,
+        context: &super::ProjectContext,
+        dispatch: &gwt::AutonomousReviewDispatch,
+        reason: &str,
+    ) -> Vec<OutboundEvent> {
+        if gwt::project_runtime::installation::review_start_waits(reason) {
+            return self.defer_scheduler_review_dispatch_events(context, dispatch, Some(reason));
+        }
+        self.answer_review_dispatch_events(
+            context,
+            dispatch.issue_number,
+            serde_json::json!({ "review_start_failed": dispatch, "reason": reason }),
+            "review-start-failed",
+        )
     }
 
     pub(super) fn defer_scheduler_review_dispatch_events(
@@ -6235,20 +6241,32 @@ impl AppRuntime {
         dispatch: &gwt::AutonomousReviewDispatch,
         refusal: Option<&str>,
     ) -> Vec<OutboundEvent> {
-        match self.publish_project_scheduler_control(
+        self.answer_review_dispatch_events(
             context,
+            dispatch.issue_number,
             serde_json::json!({
                 "review_dispatch_deferred": dispatch,
                 "refusal": refusal,
             }),
-        ) {
+            "review-dispatch-deferred",
+        )
+    }
+
+    fn answer_review_dispatch_events(
+        &self,
+        context: &super::ProjectContext,
+        issue_number: u64,
+        answer: serde_json::Value,
+        operation: &'static str,
+    ) -> Vec<OutboundEvent> {
+        match self.publish_project_scheduler_control(context, answer) {
             Ok(()) => Vec::new(),
             Err(error) => self.scheduler_control_error_events(
                 Some(&context.project_root),
                 None,
                 error,
-                "review-dispatch-deferred",
-                Some(dispatch.issue_number),
+                operation,
+                Some(issue_number),
             ),
         }
     }
@@ -8839,6 +8857,7 @@ mod review_dispatch_tests {
     #[test]
     fn review_dispatch_prompt_is_adversarial_sha_bound_and_reports_back() {
         let dispatch = gwt::AutonomousReviewDispatch {
+            issued_at: None,
             issue_number: 42,
             pr_number: 99,
             reviewed_sha: "abc123".to_string(),
@@ -8900,6 +8919,7 @@ mod review_dispatch_tests {
             playbooks: Vec::new(),
         };
         let judged = build_review_dispatch_prompt(&gwt::AutonomousReviewDispatch {
+            issued_at: None,
             design: Some(design.clone()),
             ..dispatch
         });

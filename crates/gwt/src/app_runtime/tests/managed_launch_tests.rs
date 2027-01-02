@@ -3211,10 +3211,13 @@ fn a_review_whose_start_was_stale_goes_back_to_the_scheduler() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let stale = gwt::project_runtime::installation::SCHEDULER_SPAWN_ADMISSION_STALE;
-    for (is_review, error, goes_back) in [
-        (true, stale, true),
-        (false, stale, false),
-        (true, "the tool is not installed", false),
+    // #10003: a review that could not start is told too, and is shown as failed.
+    for (is_review, error, goes_back, failed) in [
+        (true, stale, true, false),
+        (false, stale, false, true),
+        (true, "the tool is not installed", true, true),
+        (true, "failed to hold worktree", true, true),
+        (true, "'.intake-2' already exists", true, true),
     ] {
         let tab = sample_project_tab_with_window(
             "tab-1",
@@ -3247,6 +3250,7 @@ fn a_review_whose_start_was_stale_goes_back_to_the_scheduler() {
             },
         );
         let dispatch = gwt::AutonomousReviewDispatch {
+            issued_at: None,
             issue_number: 42,
             pr_number: 99,
             reviewed_sha: "abc123".into(),
@@ -3309,7 +3313,7 @@ fn a_review_whose_start_was_stale_goes_back_to_the_scheduler() {
             events
                 .iter()
                 .any(|event| matches!(event.event, BackendEvent::LaunchWizardOpenError { .. })),
-            !goes_back,
+            failed,
             "{is_review} {error}: a start that is tried again did not fail"
         );
         assert!(

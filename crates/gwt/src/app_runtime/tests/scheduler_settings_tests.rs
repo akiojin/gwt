@@ -1677,6 +1677,7 @@ fn a_review_starts_on_another_tool_than_the_work_it_reviews() {
     .unwrap();
     let reviewed_sha = git_stdout(&repo, &["rev-parse", "HEAD"]);
     let review_of = |issue_number: u64| gwt::AutonomousReviewDispatch {
+        issued_at: None,
         issue_number,
         pr_number: issue_number + 100,
         reviewed_sha: reviewed_sha.clone(),

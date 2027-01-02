@@ -2894,6 +2894,8 @@ mod tests {
             failed_criteria: vec![],
             findings: vec!["Empty input crashes".into()],
             findings_only: true,
+            unstarted: None,
+            resumed_at: None,
         });
         record.last_failure_message =
             Some("CI failed or independent review rejected — remediate".into());

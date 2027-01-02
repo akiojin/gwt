@@ -7427,6 +7427,61 @@ pub struct AutonomousReviewAttempts {
     pub findings: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub findings_only: bool,
+    /// Issue #10003: how many of `count` ended before a reviewer started.
+    /// `None` on a record from before they were counted apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unstarted: Option<u32>,
+    /// RFC3339 of the last resume that gave this head one more try.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_at: Option<String>,
+}
+
+impl AutonomousReviewAttempts {
+    fn unstarted_count(&self) -> u32 {
+        self.unstarted.unwrap_or_else(|| {
+            if self.last_error.contains(REVIEW_WINDOW_NEVER_APPEARED) {
+                self.count
+            } else {
+                0
+            }
+        })
+    }
+
+    /// No reviewer ever looked at this head: every try ended before one ran.
+    fn never_started(&self) -> bool {
+        !self.verdict_failed && self.count > 0 && self.unstarted_count() >= self.count
+    }
+
+    /// Why the last try was the last one, and what starts the review again.
+    fn spent_reason(&self, issue_number: u64, pr_number: u64, max: u32) -> String {
+        let (sha, count, error) = (&self.reviewed_sha, self.count, &self.last_error);
+        if self.never_started() {
+            format!(
+                "independent review for PR #{pr_number} at {sha} never started in {count}/{max} tries (last reason: {error}); once that is solved, scheduler.requeue with number {issue_number} and a reason starts it once more for the same head"
+            )
+        } else {
+            format!(
+                "independent review for PR #{pr_number} at {sha} failed {count}/{max} times (last error: {error}); dispatch stops until the PR head changes or the operator steers"
+            )
+        }
+    }
+}
+
+/// How a review ended that returned no verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewEnd {
+    /// It only waits for something outside the work, and spends no try.
+    Waits,
+    /// A try that ended before the reviewer ran.
+    NeverStarted,
+    Failed,
+}
+
+/// Issue #10003: the review that an operator may start once more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewStartResume {
+    pub pr_number: u64,
+    pub reviewed_sha: String,
 }
 
 /// Issue #4815: what recording a failed review window did.
@@ -7879,6 +7934,10 @@ pub struct AutonomousReviewDispatch {
     /// agent in the implementation agent's existing work-branch worktree.
     #[serde(default)]
     pub linked_issue_kind: LinkedIssueKind,
+    /// Issue #10003: `dispatched_at` of the reservation this request starts.
+    /// Set when it is handed to the GUI, so an answer names its reservation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issued_at: Option<String>,
     /// Issue #7942: the SPEC slice this PR delivers. Its id is the review's
     /// only required criterion; parent SPEC acceptance does not judge it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8006,6 +8065,8 @@ pub struct AutonomousReviewDispatchHold {
 /// the canvas before the ledger treats the spawn as one that never happened
 /// and stops counting it against `max_active`.
 pub const REVIEW_WINDOW_SPAWN_GRACE_SECS: i64 = 300;
+/// What every release of a reservation without a window says.
+const REVIEW_WINDOW_NEVER_APPEARED: &str = "never appeared";
 
 /// Authoritative Monitor transitions carried by the existing state-notice stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -16320,6 +16381,7 @@ impl SchedulerState {
                 local.last_heartbeat.clone_from(&incoming.last_heartbeat);
             }
         }
+        self.adopt_review_start_resumes(disk);
         let adopted = self.adopt_newer_legacy_git_launch_failure_migration_from_prefs(disk);
         if !adopted
             && disk.legacy_git_launch_failure_migration_version
@@ -21509,10 +21571,12 @@ impl SchedulerState {
             // It stays on the ladder and holds the SHA until the head moves;
             // remediation goes to the implementation, not to a new reviewer.
             let reviewed_sha = record.reviewed_sha.clone().unwrap_or_default();
-            let count = record
+            let previous = record
                 .review_attempts
+                .take()
+                .filter(|attempts| attempts.reviewed_sha == reviewed_sha);
+            let count = previous
                 .as_ref()
-                .filter(|attempts| attempts.reviewed_sha == reviewed_sha)
                 .map_or(0, |attempts| attempts.count)
                 .saturating_add(1);
             let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
@@ -21526,6 +21590,8 @@ impl SchedulerState {
                 failed_criteria,
                 findings,
                 findings_only,
+                unstarted: Some(previous.as_ref().map_or(0, |last| last.unstarted_count())),
+                resumed_at: previous.and_then(|last| last.resumed_at),
             });
             let pr = record
                 .pr_number
@@ -22151,10 +22217,7 @@ impl SchedulerState {
             ));
         }
         if attempts.count >= max {
-            return Some(format!(
-                "independent review for PR #{pr_number} at {} failed {}/{max} times (last error: {}); dispatch stops until the PR head changes or the operator steers",
-                attempts.reviewed_sha, attempts.count, attempts.last_error
-            ));
+            return Some(attempts.spent_reason(issue_number, pr_number, max));
         }
         let not_before = attempts.not_before.as_deref()?;
         let pending = match (
@@ -22207,7 +22270,161 @@ impl SchedulerState {
         message: impl Into<String>,
         now: &str,
     ) -> Option<AutonomousReviewFailureOutcome> {
-        self.end_review_without_verdict(issue_number, message, now, true)
+        self.end_review_without_verdict(issue_number, message, now, ReviewEnd::Failed)
+    }
+
+    /// FR-112 (Issue #10003): the GUI could not start the reviewer it was asked
+    /// for. Only the reservation that asked for it ends: a late answer to an
+    /// earlier one changes nothing. Returns whether the reservation ended.
+    pub fn record_review_start_failed(
+        &mut self,
+        dispatch: &AutonomousReviewDispatch,
+        reason: &str,
+        now: &str,
+    ) -> bool {
+        let issue_number = dispatch.issue_number;
+        let of_this_reservation = self.review_dispatch_awaits_its_window(dispatch)
+            && dispatch.issued_at.is_some()
+            && self
+                .review_windows
+                .get(&issue_number)
+                .is_some_and(|window| {
+                    Some(window.dispatched_at.as_str()) == dispatch.issued_at.as_deref()
+                })
+            && !self
+                .pending_review_dispatches
+                .iter()
+                .any(|pending| pending.issue_number == issue_number);
+        if !of_this_reservation {
+            tracing::info!(
+                issue = issue_number,
+                reason,
+                "Issues: a failed review start belongs to no current reservation"
+            );
+            return false;
+        }
+        let end = if is_monitor_spawn_hold_refusal(reason) {
+            ReviewEnd::Waits
+        } else {
+            ReviewEnd::NeverStarted
+        };
+        self.end_review_without_verdict(issue_number, reason, now, end)
+            .is_some()
+    }
+
+    /// FR-112: the review that stopped before any reviewer started, and that
+    /// an operator may start once more. `None` whenever something else holds
+    /// the Issue: a verdict, a review that ran, a stop or a live reservation.
+    pub fn review_start_resume(&self, issue_number: u64) -> Option<ReviewStartResume> {
+        let record = self.autonomous_records.get(&issue_number)?;
+        let attempts = record.review_attempts.as_ref()?;
+        let spent = record.phase == AutonomousPhase::Implementing
+            && record.review_passed.is_none()
+            && attempts.count >= self.autonomous_tuning.max_attempts
+            && attempts.never_started();
+        if !spent
+            || self.review_windows.contains_key(&issue_number)
+            || self.failed_issues.contains_key(&issue_number)
+            || self.issue_is_closed(issue_number)
+            || self.review_dispatch_exclusion_reason(issue_number).is_some()
+        {
+            return None;
+        }
+        Some(ReviewStartResume {
+            pr_number: record.pr_number?,
+            reviewed_sha: attempts.reviewed_sha.clone(),
+        })
+    }
+
+    /// Why [`Self::resume_review_start`] must not run now, if it must not.
+    pub fn review_start_resume_refusal(&self, issue_number: u64, by_agent: bool) -> Option<String> {
+        if let Some(pause) = review_pause(self.config.enabled, self.autonomous_mode, false) {
+            return Some(pause.to_string());
+        }
+        let resumes = self.autonomous_record(issue_number)?.pm_resumes;
+        (by_agent && resumes >= PM_RESUME_LIMIT).then(|| {
+            format!(
+                "agents resumed Issue #{issue_number} {resumes} times without a merge; only a person may resume it now, with scheduler.requeue from a terminal outside an agent"
+            )
+        })
+    }
+
+    /// FR-112: give `expected` exactly one more try. The implementation keeps
+    /// running, and the next scan dispatches the review. Returns whether the
+    /// review was still the one the caller looked at.
+    pub fn resume_review_start(
+        &mut self,
+        issue_number: u64,
+        expected: &ReviewStartResume,
+        reason: &str,
+        now: &str,
+        by_agent: bool,
+    ) -> bool {
+        if self.review_start_resume(issue_number).as_ref() != Some(expected)
+            || self
+                .review_start_resume_refusal(issue_number, by_agent)
+                .is_some()
+        {
+            return false;
+        }
+        let left = self.autonomous_tuning.max_attempts.saturating_sub(1);
+        let record = self.autonomous_record_mut(issue_number);
+        if let Some(attempts) = record.review_attempts.as_mut() {
+            attempts.count = left;
+            attempts.unstarted = Some(left);
+            attempts.not_before = None;
+            attempts.resumed_at = Some(now.to_string());
+        }
+        record.pm_resumes = if by_agent { record.pm_resumes + 1 } else { 0 };
+        record.steering = None;
+        record.review_dispatch_hold = Some(AutonomousReviewDispatchHold {
+            reason: format!(
+                "independent review for PR #{} starts at the next scan: resumed once",
+                expected.pr_number
+            ),
+            since: now.to_string(),
+            maker_waits: true,
+        });
+        self.push_autonomous_notice(
+            "info",
+            issue_number,
+            format!("Issue #{issue_number} review start resumed once: {reason}"),
+        );
+        true
+    }
+
+    /// Another process wrote the resume to disk while this one still holds the
+    /// spent review. A resume this process already used is never taken again.
+    fn adopt_review_start_resumes(&mut self, disk: &SchedulerPrefs) {
+        let resumed_at = |record: &AutonomousIssueRecord| {
+            (record.review_attempts.as_ref())
+                .and_then(|attempts| attempts.resumed_at.as_deref())
+                .and_then(parse_rfc3339_utc)
+        };
+        for incoming in &disk.autonomous_records {
+            let (Some(at), Some(attempts)) = (resumed_at(incoming), &incoming.review_attempts)
+            else {
+                continue;
+            };
+            let Some(spent) = self.review_start_resume(incoming.issue_number) else {
+                continue;
+            };
+            let Some(local) = self.autonomous_records.get_mut(&incoming.issue_number) else {
+                continue;
+            };
+            if spent.reviewed_sha != attempts.reviewed_sha
+                || Some(spent.pr_number) != incoming.pr_number
+                || resumed_at(local).is_some_and(|used| used >= at)
+            {
+                continue;
+            }
+            local.review_attempts.clone_from(&incoming.review_attempts);
+            local
+                .review_dispatch_hold
+                .clone_from(&incoming.review_dispatch_hold);
+            local.steering.clone_from(&incoming.steering);
+            local.pm_resumes = incoming.pm_resumes;
+        }
     }
 
     /// FR-105: a review that only waits for something outside the work, such
@@ -22219,7 +22436,7 @@ impl SchedulerState {
         message: impl Into<String>,
         now: &str,
     ) -> bool {
-        self.end_review_without_verdict(issue_number, message, now, false)
+        self.end_review_without_verdict(issue_number, message, now, ReviewEnd::Waits)
             .is_some()
     }
 
@@ -22228,8 +22445,9 @@ impl SchedulerState {
         issue_number: u64,
         message: impl Into<String>,
         now: &str,
-        failed: bool,
+        end: ReviewEnd,
     ) -> Option<AutonomousReviewFailureOutcome> {
+        let failed = end != ReviewEnd::Waits;
         let record = self.autonomous_records.get(&issue_number)?;
         if record.phase != AutonomousPhase::Reviewing || record.review_passed.is_some() {
             return None;
@@ -22258,6 +22476,10 @@ impl SchedulerState {
         let count = previous
             .map_or(0, |attempts| attempts.count)
             .saturating_add(u32::from(failed));
+        let unstarted = previous
+            .map_or(0, |attempts| attempts.unstarted_count())
+            .saturating_add(u32::from(end == ReviewEnd::NeverStarted));
+        let resumed_at = previous.and_then(|attempts| attempts.resumed_at.clone());
         // What is left and the time it is back change while it waits for room.
         let is_news = failed
             || previous.is_none_or(|attempts| {
@@ -22282,6 +22504,8 @@ impl SchedulerState {
             failed_criteria: Vec::new(),
             findings: Vec::new(),
             findings_only: false,
+            unstarted: Some(unstarted),
+            resumed_at,
         });
         // The record returns to Implementing: the PR is still open and the
         // next scan re-detects it; the ladder decides when it is dispatched.
@@ -22335,13 +22559,19 @@ impl SchedulerState {
             },
         );
         if failed && count >= max {
-            self.request_autonomous_steering(
-                issue_number,
-                format!(
-                    "independent review for PR #{pr_number} at {reviewed_sha} failed {count}/{max} times; last error: {message}; dispatch stops until the PR head changes"
-                ),
-                now,
-            );
+            let reason = self
+                .autonomous_record(issue_number)
+                .and_then(|record| record.review_attempts.as_ref())
+                .filter(|attempts| attempts.never_started())
+                .map_or_else(
+                    || {
+                        format!(
+                            "independent review for PR #{pr_number} at {reviewed_sha} failed {count}/{max} times; last error: {message}; dispatch stops until the PR head changes"
+                        )
+                    },
+                    |attempts| attempts.spent_reason(issue_number, pr_number, max),
+                );
+            self.request_autonomous_steering(issue_number, reason, now);
             return Some(AutonomousReviewFailureOutcome::Exhausted { attempt: count });
         }
         Some(AutonomousReviewFailureOutcome::Retry {
@@ -22649,9 +22879,17 @@ impl SchedulerState {
         if self
             .review_dispatch_exclusion_reason(dispatch.issue_number)
             .is_some()
+            || !self.review_dispatch_awaits_its_window(dispatch)
         {
             return false;
         }
+        self.review_start_retries.remove(&dispatch.issue_number);
+        self.push_review_dispatch(dispatch.clone());
+        true
+    }
+
+    /// Whether `dispatch` is the review under way and its pane has not appeared.
+    fn review_dispatch_awaits_its_window(&self, dispatch: &AutonomousReviewDispatch) -> bool {
         let current_review = self
             .autonomous_record(dispatch.issue_number)
             .is_some_and(|record| {
@@ -22681,12 +22919,7 @@ impl SchedulerState {
                 .is_some_and(|window| {
                     window.pr_number == dispatch.pr_number && window.window_id.is_none()
                 });
-        if !current_review || !unstarted_window {
-            return false;
-        }
-        self.review_start_retries.remove(&dispatch.issue_number);
-        self.push_review_dispatch(dispatch.clone());
-        true
+        current_review && unstarted_window
     }
 
     /// FR-105: this computer had no room for the review. Without a pause the
@@ -22934,7 +23167,12 @@ impl SchedulerState {
             reason = %reason,
             "Issues: independent review reservation released"
         );
-        self.record_review_failure(issue_number, reason, now);
+        let end = if window_id.is_some() {
+            ReviewEnd::Failed
+        } else {
+            ReviewEnd::NeverStarted
+        };
+        self.end_review_without_verdict(issue_number, reason, now, end);
         // Issue #4117 AC-7: a pane that exited without a verdict is still
         // on the canvas; close it (a vanished one is a no-op for the GUI).
         if let Some(window_id) = window_id {
@@ -25467,7 +25705,8 @@ impl SchedulerState {
         for dispatch in waiting.into_iter().rev() {
             self.pending_review_dispatches.push_front(dispatch);
         }
-        for dispatch in &dispatches {
+        for dispatch in &mut dispatches {
+            dispatch.issued_at = Some(now.to_string());
             self.review_start_retries.remove(&dispatch.issue_number);
             self.clear_review_dispatch_hold(dispatch.issue_number);
             if let Some(window) =
@@ -33545,7 +33784,7 @@ fn unbound_review_reservation_expiry(
     parse_rfc3339_utc(now)?;
     if parse_rfc3339_utc(&window.dispatched_at).is_none() {
         return Some(format!(
-            "review window has no readable dispatch time ({:?}) and never appeared",
+            "review window has no readable dispatch time ({:?}) and {REVIEW_WINDOW_NEVER_APPEARED}",
             window.dispatched_at
         ));
     }
@@ -33553,7 +33792,7 @@ fn unbound_review_reservation_expiry(
         .is_some_and(|elapsed| elapsed >= REVIEW_WINDOW_SPAWN_GRACE_SECS)
         .then(|| {
             format!(
-                "review window dispatched at {} never appeared within {REVIEW_WINDOW_SPAWN_GRACE_SECS}s",
+                "review window dispatched at {} {REVIEW_WINDOW_NEVER_APPEARED} within {REVIEW_WINDOW_SPAWN_GRACE_SECS}s",
                 window.dispatched_at
             )
         })
@@ -35005,6 +35244,7 @@ mod tests {
                 "a previously emitted legacy request must not create a new pane"
             );
             monitor.push_review_dispatch(AutonomousReviewDispatch {
+                issued_at: None,
                 issue_number: 42,
                 pr_number: 142,
                 reviewed_sha: "test-sha".into(),
@@ -37951,6 +38191,7 @@ mod tests {
             .next_launch_request("2026-07-21T00:02:00Z")
             .expect("issue 45 pending launch");
         stale.push_review_dispatch(AutonomousReviewDispatch {
+            issued_at: None,
             issue_number: 42,
             pr_number: 420,
             reviewed_sha: "merged-sha".to_string(),
@@ -68611,6 +68852,7 @@ mod tests {
 
     fn review_dispatch_for(issue_number: u64, pr_number: u64) -> AutonomousReviewDispatch {
         AutonomousReviewDispatch {
+            issued_at: None,
             issue_number,
             pr_number,
             reviewed_sha: format!("sha-{pr_number}"),
@@ -68764,6 +69006,8 @@ mod tests {
             failed_criteria: Vec::new(),
             findings: Vec::new(),
             findings_only: false,
+            unstarted: None,
+            resumed_at: None,
         });
         let attempts = review_attempts_of(&monitor, 41);
         let bindings = monitor.prefs().launch_bindings;
@@ -69373,6 +69617,199 @@ mod tests {
             "{}",
             attempts.last_error
         );
+    }
+
+    // ---------------------------------------------------------------------
+    // Issue #10003 (scheduler FR-112): reviews that end before they start.
+    // ---------------------------------------------------------------------
+
+    fn one_reviewable_issue() -> SchedulerState {
+        let mut monitor = autonomous_launched_cohort(&[(41, "tab-1::impl-41")]);
+        monitor.set_enabled(true);
+        monitor.set_max_active_agents(3);
+        monitor
+    }
+
+    fn issue_review_at(monitor: &mut SchedulerState, at: &str) -> AutonomousReviewDispatch {
+        monitor
+            .dispatch_review(review_dispatch_for(41, 410), at)
+            .expect("the review is admitted");
+        monitor.take_pending_review_dispatches_at(at).remove(0)
+    }
+
+    /// The window never appears, `times` times. Returns when the last one lapsed.
+    fn lapse_reviews(monitor: &mut SchedulerState, times: u32, from: &str) -> String {
+        let mut at = from.to_string();
+        for _ in 0..times {
+            at = rfc3339_plus_secs(&at, 3600).unwrap();
+            issue_review_at(monitor, &at);
+            at = rfc3339_plus_secs(&at, REVIEW_WINDOW_SPAWN_GRACE_SECS as u64).unwrap();
+            monitor.expire_unbound_review_reservations(&at);
+        }
+        at
+    }
+
+    fn reloaded(monitor: &SchedulerState) -> SchedulerState {
+        let prefs = serde_json::from_str(&serde_json::to_string(&monitor.prefs()).unwrap());
+        test_monitor_with_prefs(SchedulerConfig::default(), prefs.unwrap())
+    }
+
+    /// AC-080: the reason is counted at once, for its own reservation only.
+    #[test]
+    fn a_review_that_cannot_start_ends_only_its_own_reservation() {
+        for (reason, counted) in [
+            ("failed to hold worktree /w/.intake-2: operation deadline expired during file lock", 1),
+            ("git config write: operation deadline expired during file lock", 1),
+            ("fatal: '/w/.intake-2' already exists", 1),
+            (EVERY_TOOL_HELD_REFUSAL, 0),
+        ] {
+            let mut monitor = one_reviewable_issue();
+            let earlier = issue_review_at(&mut monitor, "2026-09-07T04:00:00Z");
+            assert!(monitor.requeue_review_dispatch_for_update_drain(&earlier));
+            // Asked for again, and the first answer arrives only now.
+            let current = monitor
+                .take_pending_review_dispatches_at("2026-09-07T04:00:10Z")
+                .remove(0);
+            let before = monitor.prefs();
+            assert!(!monitor.record_review_start_failed(&earlier, reason, "2026-09-07T04:00:20Z"));
+            assert_eq!(monitor.prefs(), before, "{reason}");
+
+            assert!(monitor.record_review_start_failed(&current, reason, "2026-09-07T04:00:30Z"));
+            let attempts = review_attempts_of(&monitor, 41).unwrap();
+            assert_eq!((attempts.count, attempts.unstarted), (counted, Some(counted)));
+            assert_eq!(attempts.last_error, reason);
+            assert!(attempts.not_before.is_some());
+            assert!(monitor.review_windows().is_empty(), "{reason}: the place is free");
+            assert_eq!(monitor.attempt_count(41), 0);
+            assert!(monitor.launched_windows.contains_key(&41));
+            assert!(!monitor.record_review_start_failed(&current, reason, "2026-09-07T04:00:40Z"));
+        }
+    }
+
+    /// AC-080/AC-081: from the spent tries to the one more, across restarts.
+    #[test]
+    fn a_review_that_never_started_is_resumed_once_at_a_time() {
+        let mut monitor = one_reviewable_issue();
+        let mut at = lapse_reviews(&mut monitor, 2, "2026-09-07T00:00:00Z");
+        assert_eq!(monitor.review_start_resume(41), None, "it goes on by itself");
+        at = lapse_reviews(&mut monitor, 1, &at);
+        assert_eq!(monitor.apply_review_verdict(41, "sha-410", "PASS"), None, "too late");
+
+        for resumes in 0..PM_RESUME_LIMIT {
+            monitor = reloaded(&monitor);
+            let later = rfc3339_plus_secs(&at, 7200).unwrap();
+            let hold = monitor
+                .review_dispatch_hold(41, 410, Some("sha-410"), &later)
+                .expect("waiting alone starts nothing")
+                .reason;
+            for part in ["never started in 3/3", "never appeared within 300s", "scheduler.requeue"] {
+                assert!(hold.contains(part), "{part}: {hold}");
+            }
+            let spent = monitor.review_start_resume(41).expect("resumable");
+            assert_eq!(monitor.review_start_resume_refusal(41, true), None);
+            assert!(monitor.resume_review_start(41, &spent, "fixed", &at, true));
+            assert!(!monitor.resume_review_start(41, &spent, "fixed", &at, true));
+            assert_eq!(monitor.autonomous_record(41).unwrap().pm_resumes, resumes + 1);
+            assert!(monitor.launched_windows.contains_key(&41));
+            monitor = reloaded(&monitor);
+            at = lapse_reviews(&mut monitor, 1, &at);
+        }
+        let spent = monitor.review_start_resume(41).expect("spent again");
+        let refusal = monitor.review_start_resume_refusal(41, true).unwrap();
+        assert!(refusal.contains("only a person"), "{refusal}");
+        assert!(!monitor.resume_review_start(41, &spent, "again", &at, true));
+        assert!(monitor.resume_review_start(41, &spent, "a person", &at, false));
+        assert_eq!(monitor.autonomous_record(41).unwrap().pm_resumes, 0);
+
+        // The resumed review is judged as any other.
+        issue_review_at(&mut monitor, &rfc3339_plus_secs(&at, 60).unwrap());
+        monitor.record_review_verdict(41, false);
+        let attempts = review_attempts_of(&monitor, 41).unwrap();
+        assert!(attempts.verdict_failed);
+        assert_eq!(monitor.review_start_resume(41), None);
+    }
+
+    /// AC-082: nothing but a review that never started is resumed.
+    #[test]
+    fn other_ends_of_a_review_are_not_resumed() {
+        type Change = fn(&mut SchedulerState, &str);
+        let changes: [(&str, Change); 7] = [
+            ("a reviewer ran", |monitor, at| {
+                let record = monitor.autonomous_record_mut(41);
+                record.review_attempts.as_mut().unwrap().count = 1;
+                record.review_attempts.as_mut().unwrap().unstarted = Some(1);
+                issue_review_at(monitor, at);
+                monitor.record_review_failure(41, "the pane died", at);
+                monitor.autonomous_record_mut(41).review_attempts.as_mut().unwrap().count = 3;
+            }),
+            ("a FAIL verdict", |monitor, _| {
+                let attempts = monitor.autonomous_record_mut(41).review_attempts.as_mut();
+                attempts.unwrap().verdict_failed = true;
+            }),
+            ("a legacy record of another failure", |monitor, _| {
+                let attempts = monitor.autonomous_record_mut(41).review_attempts.as_mut();
+                let attempts = attempts.unwrap();
+                attempts.unstarted = None;
+                attempts.last_error = "review window tab-1::r left the canvas without a verdict".into();
+            }),
+            ("a review under way", |monitor, _| {
+                monitor.begin_review(41, 410, "sha-410".to_string());
+            }),
+            ("delivered", |monitor, _| {
+                monitor.set_autonomous_phase(41, AutonomousPhase::Delivering);
+            }),
+            ("removed from the queue", |monitor, at| {
+                monitor.terminal_queue_remove(&[41], at);
+            }),
+            ("the implementation failed", |monitor, _| {
+                monitor.failed_issues.insert(41, "stopped".into());
+            }),
+        ];
+        for (name, change) in changes {
+            let mut monitor = one_reviewable_issue();
+            let at = lapse_reviews(&mut monitor, 3, "2026-09-07T00:00:00Z");
+            let spent = monitor.review_start_resume(41).expect("resumable");
+            change(&mut monitor, &rfc3339_plus_secs(&at, 7200).unwrap());
+            let before = monitor.prefs();
+            assert!(!monitor.resume_review_start(41, &spent, "again", &at, false), "{name}");
+            assert_eq!(monitor.prefs(), before, "{name}");
+        }
+        let pauses: [fn(&mut SchedulerState); 2] = [
+            |monitor| monitor.set_enabled(false),
+            |monitor| monitor.set_autonomous_mode(false),
+        ];
+        for pause in pauses {
+            let mut monitor = one_reviewable_issue();
+            lapse_reviews(&mut monitor, 3, "2026-09-07T00:00:00Z");
+            pause(&mut monitor);
+            // Turning the automation off may end the record's turn itself.
+            assert!(
+                monitor.review_start_resume(41).is_none()
+                    || monitor.review_start_resume_refusal(41, false).is_some()
+            );
+        }
+    }
+
+    /// AC-081: the driver holds the spent review in memory while the operation
+    /// writes the resume to disk. It takes each resume once.
+    #[test]
+    fn a_running_driver_takes_a_review_resume_once() {
+        let mut driver = one_reviewable_issue();
+        let at = lapse_reviews(&mut driver, 3, "2026-09-07T00:00:00Z");
+        let mut operation = reloaded(&driver);
+        let spent = operation.review_start_resume(41).unwrap();
+        assert!(operation.resume_review_start(41, &spent, "fixed", &at, true));
+        let disk = operation.prefs();
+
+        driver.rebase_daemon_driver_prefs(&disk);
+        assert_eq!(review_attempts_of(&driver, 41).unwrap().count, 2);
+        let record = driver.autonomous_record(41).unwrap();
+        assert_eq!((record.pm_resumes, &record.steering), (1, &None));
+
+        // The same file read again after the try was used brings nothing back.
+        lapse_reviews(&mut driver, 1, &at);
+        driver.rebase_daemon_driver_prefs(&disk);
+        assert_eq!(review_attempts_of(&driver, 41).unwrap().count, 3);
     }
 
     /// Issue #7688 AC-3: a live review window binds whether the canvas names

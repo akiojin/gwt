@@ -1081,6 +1081,7 @@ mod tests {
                 state
                     .pending_review_dispatches
                     .push_back(AutonomousReviewDispatch {
+                        issued_at: None,
                         issue_number: issue,
                         pr_number: issue,
                         reviewed_sha: "abc".into(),

@@ -7208,15 +7208,6 @@ impl AppRuntime {
         .collect()
     }
 
-    pub(crate) fn scheduler_launch_failed_events(
-        &mut self,
-        project_root: Option<&Path>,
-        issue_number: u64,
-        message: &str,
-    ) -> Vec<OutboundEvent> {
-        self.scheduler_launch_failed_delivery_events(project_root, issue_number, message, None)
-    }
-
     pub(crate) fn scheduler_launch_failed_delivery_events(
         &mut self,
         project_root: Option<&Path>,
@@ -19149,6 +19140,12 @@ impl AppRuntime {
                         Err(startup::RestoreRefusal::LaunchNotStarted),
                     );
                     self.restore_launch_windows.remove(&window_id);
+                    // This reviewer ran and ended. The canvas shows its pane,
+                    // and that counts it: it is no start that failed.
+                    if let Some(feedback) = self.pending_launch_feedback_contexts.get_mut(&window_id)
+                    {
+                        feedback.pending_review_dispatch = None;
+                    }
                     self.apply_owner_terminal_launch_projection(
                         &context, &window_id, session_id, session, status, detail,
                     )
@@ -19606,6 +19603,9 @@ impl AppRuntime {
                 message: detail.into(),
             },
         )];
+        if let Some(dispatch) = feedback.pending_review_dispatch.as_deref() {
+            events.extend(self.review_start_failed_events(context, dispatch, detail));
+        }
         if let Some(issue_number) = issue {
             let message = if gwt::scheduler::is_git_https_auth_error(detail) {
                 gwt::scheduler::git_https_auth_setup_message(detail)

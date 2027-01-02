@@ -4877,6 +4877,7 @@ mod tests {
         ));
 
         let dispatch = gwt::AutonomousReviewDispatch {
+            issued_at: None,
             issue_number: 42,
             pr_number: 84,
             reviewed_sha: "abc123".to_string(),

@@ -4358,6 +4358,11 @@ enum SchedulerControl {
         dispatch: crate::AutonomousReviewDispatch,
         refusal: Option<String>,
     },
+    /// Issue #10003: the reviewer of `dispatch` could not be started.
+    ReviewStartFailed {
+        dispatch: crate::AutonomousReviewDispatch,
+        reason: String,
+    },
     /// SPEC #3200 FR-015: a review agent reported its verdict for a reviewed SHA.
     ReviewVerdict {
         issue_number: u64,
@@ -5439,6 +5444,19 @@ fn try_apply_scheduler_control(
     }
 }
 
+/// The review request that the GUI answers, when it names one.
+fn answered_review_dispatch(
+    dispatch: &serde_json::Value,
+) -> Option<crate::AutonomousReviewDispatch> {
+    serde_json::from_value(dispatch.clone())
+        .ok()
+        .filter(|dispatch: &crate::AutonomousReviewDispatch| {
+            dispatch.issue_number != 0
+                && dispatch.pr_number != 0
+                && !dispatch.reviewed_sha.trim().is_empty()
+        })
+}
+
 fn typed_failure_outcome(outcome: crate::SchedulerResumeWriterConflictOutcome) -> Option<bool> {
     match outcome {
         crate::SchedulerResumeWriterConflictOutcome::Requeued => Some(true),
@@ -5681,6 +5699,10 @@ fn apply_routine_scheduler_control(
                 Some(refusal) => monitor.requeue_refused_review_dispatch(&dispatch, &refusal, now),
                 None => monitor.requeue_review_dispatch_for_update_drain(&dispatch),
             };
+            false
+        }
+        SchedulerControl::ReviewStartFailed { dispatch, reason } => {
+            monitor.record_review_start_failed(&dispatch, &reason, now);
             false
         }
         SchedulerControl::ReviewVerdict {
@@ -7606,6 +7628,18 @@ fn issue_5062_host_drain_can_requeue_a_review_delivery_through_control() {
     assert!(
         matches!(decode_scheduler_control(payload), Some(SchedulerControl::ReviewDispatchDeferred { refusal: Some(refusal), .. }) if refusal == "no room")
     );
+    // Issue #10003: a start that failed names its reservation and its reason.
+    let payload = serde_json::json!({
+        "event": "control", "source_pid": u32::MAX,
+        "payload": { "reason": "no disk", "review_start_failed": {
+            "issue_number": 5062, "pr_number": 42, "reviewed_sha": "abc123",
+            "issued_at": "2027-01-02T12:49:30Z",
+            "required_criteria": [], "diff": "", "linked_issue_kind": "issue",
+        } },
+    });
+    assert!(
+        matches!(decode_scheduler_control(payload), Some(SchedulerControl::ReviewStartFailed { dispatch, reason }) if reason == "no disk" && dispatch.issued_at.as_deref() == Some("2027-01-02T12:49:30Z"))
+    );
 }
 
 #[cfg(test)]
@@ -8855,15 +8889,15 @@ fn decode_scheduler_control_in_repo(
                     at,
                 });
             }
+            if let Some(dispatch) = payload.get("review_start_failed") {
+                let reason = payload.get("reason").and_then(serde_json::Value::as_str)?;
+                return Some(SchedulerControl::ReviewStartFailed {
+                    dispatch: answered_review_dispatch(dispatch)?,
+                    reason: reason.to_string(),
+                });
+            }
             if let Some(dispatch) = payload.get("review_dispatch_deferred") {
-                let dispatch: crate::AutonomousReviewDispatch =
-                    serde_json::from_value(dispatch.clone()).ok()?;
-                if dispatch.issue_number == 0
-                    || dispatch.pr_number == 0
-                    || dispatch.reviewed_sha.trim().is_empty()
-                {
-                    return None;
-                }
+                let dispatch = answered_review_dispatch(dispatch)?;
                 let refusal = payload
                     .get("refusal")
                     .and_then(serde_json::Value::as_str)
@@ -16827,6 +16861,7 @@ exit 0
             .pending_launch_delivery_id(42)
             .expect("durable launch delivery");
         monitor.push_review_dispatch(crate::AutonomousReviewDispatch {
+            issued_at: None,
             issue_number: 42,
             pr_number: 420,
             reviewed_sha: "reviewed-sha".to_string(),

@@ -3,7 +3,7 @@ id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
 version: 40
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -193,7 +193,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-020: (failure taxonomy): monitor はゲート / 実行の失敗を MUST 次のとおり分類して扱わねばならない: (1) remediable（CI 赤 / テスト失敗 / reviewer comment 相当）→ Deliver Fix ループで bounded retry（attempt counter に計上）し、N 到達まで needs-human にしない、(2) terminal（独立レビューの adversarial FAIL）→ MUST 即時 `needs-human`（再試行しない）、(3) transient infra（クラッシュ / ネットワーク断等）→ bounded backoff retry（FR-022）。本分類は FR-009 のいずれかが fail した際の処理規律であり、remediable と terminal を取り違えてはならない。（2026-12-10 のオーナー裁定で置き換え：失敗の区分は 4 分類（利用不能起因、インフラ起因、成果由来、判定不能）とし、PM への報告の区分とする。やり直すか担当を替えるかは PM が決める（裁定の要点 (5)）。この行のうち、失敗を 3 つに分ける部分は置き換え。この行の自動の再試行が、PM の判断を待たずにどこまで残るかは未決（specs/core/scheduler.md の未決事項 6）。後継は specs/core/scheduler.md の FR-013・FR-014・FR-047〜FR-049。削除せず明記して残す）
 - FR-021: (per-issue attempt counter の永続化): monitor は autonomous-eligible Issue ごとに失敗試行回数を数える attempt counter を `IssueMonitorPrefs`/state（`issue_monitor.rs`）に MUST 永続化し、monitor の再起動・再スキャンを跨いで MUST 維持しなければならない。
 - FR-022: (transient failure の bounded retry): transient infra 失敗に対し、monitor は永続的に Issue を放棄せず、設定された bounded backoff（スケジュール / 上限は `IssueMonitorPrefs` 設定値）を伴う自動再試行を上限 N の範囲で MUST 行わねばならない。各再試行は FR-021 の attempt counter に MUST 算入し、N 到達時は FR-023 に従い escalate する。（2026-12-10 のオーナー裁定との関係：やり直しの上限は残し、上限で対応待ちとする。やり直すか担当を替えるかは PM が決める（裁定の要点 (5)）。PM の判断を待たずに自動でやり直すのは、基盤が原因の失敗と窓が消えた場合だけで、同じ担当のまま予算の中で行う。成果が原因の失敗は PM が決めるまで起動しない（2026-12-10 12:51 オーナー裁定、specs/core/scheduler.md FR-014））
-- FR-023: (max-attempts escalation と再起動停止): attempt counter が上限 N に達した Issue について、monitor は MUST 当該 Issue を `needs-human` へ escalate し、以降 MUST 自動再起動を停止し、能動通知を発行し inbox に試行回数と最終理由を surface しなければならない。修復不能 Issue が無限に再起動されることが MUST 起きてはならない。（v13 の補足：PM は対応待ちの課題を 2 回まで再開できる。マージに至らなければ、以後は人だけが再開できる。specs/core/scheduler.md FR-068）
+- FR-023: (max-attempts escalation と再起動停止): attempt counter が上限 N に達した Issue について、monitor は MUST 当該 Issue を `needs-human` へ escalate し、以降 MUST 自動再起動を停止し、能動通知を発行し inbox に試行回数と最終理由を surface しなければならない。修復不能 Issue が無限に再起動されることが MUST 起きてはならない。（v13 の補足：PM は対応待ちの課題を 2 回まで再開できる。マージに至らなければ、以後は人だけが再開できる。specs/core/scheduler.md FR-068）（v40 r3 の補足：独立レビューが始まる前に失敗し続けて止まった時は、課題を対応待ちにせず、レビューだけを止める。再開は specs/core/scheduler.md FR-112）
 - FR-024: (Deliver Fix ループの上限): Deliver Fix ループの反復回数は MUST 明示的に bounded であり、per-issue attempt counter（FR-021）にマップして、flaky CI 上で無制限にループしないことを MUST 保証しなければならない。
 
 ### G. stuck/idle 検知とスロット回収
@@ -767,3 +767,4 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v30 r1（2026-12-27、#3561）意味変更。答えを待つ間の表示を実装し、答えが届かない時は 10 秒でもう一度押せるようにした（FR-064、AC-079、AC-081、AC-121、AC-123）。始められない時は、Home の一覧にも今の状態を返す（FR-066）。
 - v40 r1（2026-12-28、Windows の実機で見つけた事）意味変更。始める途中の担当を人が止めた時に、失敗として知らせず、窓を閉じるようにした（FR-178、AC-193）。
 - v40 r2（2026-12-31、#8121）：明確化。FR-163 の「GUI プロセス」に Linux のスレッドを含めない事を書いた。スレッドが増えるたびに測り始めへ戻り、担当が数分始まらなかった。
+- v40 r3（2027-01-02、#10003）：明確化。FR-023 に、始まる前に止まった独立レビューの再開の決まりがある場所（specs/core/scheduler.md FR-112）を書いた。

@@ -5482,7 +5482,7 @@ fn run_monitor_verification_declare<E: CliEnv>(
 /// An immediate scan is requested afterwards so the recovered issue re-enters
 /// the claim path now rather than at the next interval tick.
 fn run_monitor_requeue<E: CliEnv>(
-    env: &E,
+    env: &mut E,
     project_root: Option<&std::path::Path>,
     number: u64,
     reason: &str,
@@ -5492,6 +5492,14 @@ fn run_monitor_requeue<E: CliEnv>(
     let project_root = scheduler_project_root(env, project_root)?;
     let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+    // Only a person resumes past the PM's limit, so every agent session counts
+    // toward it, not just the PM's.
+    let by_agent = super::pm::ambient_session_id().is_some();
+    if let Some(code) =
+        run_monitor_resume_review_start(env, &project_root, number, reason, &now, by_agent, out)?
+    {
+        return Ok(code);
+    }
     // Issue #4077 AC-3: read the claim hold before releasing the local one. A
     // foreign claim outlives this operation, and answering `requeued` while it
     // is live is the false `queued` the PM read for 29 minutes.
@@ -5499,9 +5507,6 @@ fn run_monitor_requeue<E: CliEnv>(
     // Issue #3992 AC-5: the same projection is the only place a stranded
     // `launched` row is visible from here, so one read answers both.
     let projection = monitor_status_projection(&project_root);
-    // Only a person resumes past the PM's limit, so every agent session counts
-    // toward it, not just the PM's.
-    let by_agent = super::pm::ambient_session_id().is_some();
     let blocked_by_claim = projection
         .as_ref()
         .and_then(|status| agent_status_blocked_by_claim(status, number));
@@ -5732,6 +5737,146 @@ fn run_monitor_requeue<E: CliEnv>(
     // The release itself is committed even when the follow-up scan authority is
     // unavailable; scan delivery is reported truthfully in the JSON fields.
     Ok(0)
+}
+
+/// FR-112 (Issue #10003): start the review once more that stopped before any
+/// reviewer ran. `None` when something else holds the Issue, or its review
+/// has no open head to return to, so the ordinary recovery goes on.
+fn run_monitor_resume_review_start<E: CliEnv>(
+    env: &mut E,
+    project_root: &std::path::Path,
+    number: u64,
+    reason: &str,
+    now: &str,
+    by_agent: bool,
+    out: &mut String,
+) -> Result<Option<i32>, SpecOpsError> {
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
+    let prefs = crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
+    let Some(review) = monitor.review_start_resume(number) else {
+        return Ok(None);
+    };
+    let refusal = match monitor.review_start_resume_refusal(number, by_agent) {
+        Some(refusal) => Some(refusal),
+        None => match review_is_still_wanted(env, number, &review) {
+            Ok(true) => review_agent_may_run(project_root, number),
+            Ok(false) => return Ok(None),
+            Err(unread) => Some(unread),
+        },
+    };
+    let refusal = match refusal {
+        Some(refusal) => Some(refusal),
+        None => crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
+            let resumed = monitor.resume_review_start(number, &review, reason, now, by_agent);
+            if resumed {
+                *prefs = monitor.prefs();
+            }
+            Ok(resumed)
+        })
+        .map_err(io_as_api_error)?
+        .1
+        .then_some(())
+        .map_or_else(|| Some("the review changed meanwhile".to_string()), |()| None),
+    };
+    let answer = match &refusal {
+        Some(detail) => serde_json::json!({
+            "number": number,
+            "status": "refused",
+            "refusal": "review_start",
+            "pr_number": review.pr_number,
+            "reviewed_sha": review.reviewed_sha,
+            "detail": format!("the review that never started was not resumed: {detail}"),
+        }),
+        None => {
+            let delivery = scheduler_scan_delivery(request_immediate_monitor_scan(project_root));
+            serde_json::json!({
+                "number": number,
+                "status": "requeued",
+                "reason": reason,
+                "released_hold": "review_start",
+                "pr_number": review.pr_number,
+                "reviewed_sha": review.reviewed_sha,
+                "released_at": now,
+                "scan_requested": delivery.scan_requested,
+                "scan_delivery": delivery.scan_delivery,
+                "scan_error": delivery.scan_error,
+                "pane_teardown": "none",
+            })
+        }
+    };
+    out.push_str(&answer.to_string());
+    out.push('\n');
+    Ok(Some(i32::from(refusal.is_some())))
+}
+
+/// Whether the Issue and the PR are open at the head the review was for. What
+/// cannot be read is an error, and never a yes.
+fn review_is_still_wanted<E: CliEnv>(
+    env: &mut E,
+    number: u64,
+    review: &crate::scheduler::ReviewStartResume,
+) -> Result<bool, String> {
+    let gwt_github::client::FetchResult::Updated(issue) = env
+        .client()
+        .fetch(IssueNumber(number), None)
+        .map_err(|error| format!("Issue #{number} could not be read: {error}"))?
+    else {
+        return Err(format!("Issue #{number} could not be read"));
+    };
+    let pr_number = review.pr_number;
+    let pr = env
+        .fetch_pr_head(pr_number)
+        .map_err(|error| format!("PR #{pr_number} could not be read: {error}"))?;
+    let head = pr
+        .head_sha
+        .ok_or_else(|| format!("the head of PR #{pr_number} could not be read"))?;
+    Ok(issue.state == IssueState::Open
+        && pr.open_head_repository.is_some()
+        && head == review.reviewed_sha)
+}
+
+/// Why another reviewer of the Issue may still run, if one may.
+fn review_agent_may_run(project_root: &std::path::Path, number: u64) -> Option<String> {
+    let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let inventory = crate::session_inventory::observe_machine_sessions(&sessions_dir);
+    let repo_hash = gwt_core::repo_hash::detect_repo_identity(project_root)
+        .map(|identity| identity.hash.as_str().to_string());
+    let elsewhere = |hash: &Option<String>| {
+        hash.as_ref()
+            .zip(repo_hash.as_ref())
+            .is_some_and(|(theirs, ours)| theirs != ours)
+    };
+    if let Some(reviewer) = inventory.sessions.iter().find(|observed| {
+        observed.role == crate::session_inventory::MachineSessionRole::Review
+            && observed.session.issue_number.is_none_or(|issue| issue == number)
+            && !elsewhere(&observed.repo_hash)
+    }) {
+        return Some(format!(
+            "its reviewer still runs (Session {})",
+            reviewer.session.session_id
+        ));
+    }
+    inventory.uncertainties.iter().find_map(|uncertain| {
+        let of_other_work = uncertain.session_id.as_ref().is_some_and(|id| {
+            gwt_agent::Session::load(&sessions_dir.join(format!("{id}.toml"))).is_ok_and(
+                |session| {
+                    !session.review_dispatch
+                        || session.linked_issue_number.is_some_and(|issue| issue != number)
+                        || elsewhere(&session.repo_hash)
+                },
+            )
+        });
+        (!of_other_work).then(|| {
+            format!(
+                "whether its reviewer still runs could not be read ({}: {})",
+                uncertain.runtime_path.display(),
+                uncertain.reason
+            )
+        })
+    })
 }
 
 /// Issue #4161 AC-5: the refusal an operation that puts an issue back in the
@@ -7607,6 +7752,7 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
     .map_err(|error| SpecOpsError::Operation(error.to_string()))?
     .ok_or_else(|| SpecOpsError::Operation("merged PR diff is unavailable".into()))?;
     let dispatch = crate::AutonomousReviewDispatch {
+        issued_at: None,
         issue_number,
         pr_number,
         reviewed_sha: reviewed_sha.to_string(),
@@ -23275,6 +23421,185 @@ command = "my-agent-cli"
                 .unwrap_or_default(),
             vec![4077]
         );
+    }
+
+    const UNSTARTED_REVIEW_SHA: &str = "abc123";
+
+    /// Issue #10003: the state the three lapsed reviews of #9974 left behind.
+    /// The record is from before the unstarted tries were counted apart.
+    fn capped_unstarted_review(
+        home: &std::path::Path,
+    ) -> (PathBuf, PathBuf, crate::cli::TestEnv) {
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut record = crate::AutonomousIssueRecord::new(42);
+        record.phase = crate::AutonomousPhase::Implementing;
+        record.pr_number = Some(99);
+        record.review_attempts = Some(
+            serde_json::from_value(serde_json::json!({
+                "reviewed_sha": UNSTARTED_REVIEW_SHA,
+                "count": 3,
+                "last_error": "review window dispatched at 2027-01-02T12:49:30Z never appeared within 300s",
+                "last_failed_at": "2027-01-02T12:54:57Z",
+            }))
+            .expect("legacy review attempts"),
+        );
+        crate::save_scheduler_prefs(
+            &prefs_path,
+            &crate::SchedulerPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
+                    issue_number: 42,
+                    window_id: "tab-1::agent-live".to_string(),
+                }],
+                autonomous_records: vec![record],
+                ..crate::SchedulerPrefs::default()
+            },
+        )
+        .expect("save prefs");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        env.client.seed(IssueSnapshot {
+            author_login: None,
+            number: IssueNumber(42),
+            title: "Work".to_string(),
+            body: "- [ ] AC-1: works".to_string(),
+            labels: vec![],
+            state: IssueState::Open,
+            updated_at: UpdatedAt::new("2027-01-02T00:00:00Z"),
+            comments: vec![],
+        });
+        seed_unstarted_review_pr(&mut env, true, UNSTARTED_REVIEW_SHA);
+        (repo, prefs_path, env)
+    }
+
+    fn seed_unstarted_review_pr(env: &mut crate::cli::TestEnv, open: bool, head_sha: &str) {
+        let inventory = gwt_git::pr_status::parse_pr_inventory_json(
+            r#"[{"number":99,"title":"Work","url":"","state":"OPEN","headRefName":"work/issue-42","baseRefName":"develop"}]"#,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        )
+        .expect("PR inventory")
+        .remove(0);
+        env.completion_prs.insert(
+            99,
+            gwt_git::pr_status::PrCompletionSnapshot {
+                state: gwt_git::pr_status::PrState::Open,
+                head_sha: head_sha.to_string(),
+                inventory,
+            },
+        );
+        env.open_head_repositories.clear();
+        if open {
+            env.open_head_repositories.insert(99, "example/repo".to_string());
+        }
+    }
+
+    fn requeue_unstarted_review(env: &mut crate::cli::TestEnv, repo: &std::path::Path) -> (i32, String) {
+        let mut out = String::new();
+        let code = run(
+            env,
+            IssueCommand::MonitorRequeue {
+                project_root: Some(repo.to_path_buf()),
+                number: 42,
+                reason: "the disk is fast again".to_string(),
+                force: false,
+            },
+            &mut out,
+        )
+        .expect("requeue runs");
+        (code, out)
+    }
+
+    /// Issue #10003 AC-2 / scheduler AC-081: the head gets one more review
+    /// while its implementation keeps running.
+    #[test]
+    fn requeue_gives_a_review_that_never_started_one_more_try() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let (repo, prefs_path, mut env) = capped_unstarted_review(tmp.path());
+
+        let (code, out) = requeue_unstarted_review(&mut env, &repo);
+
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("\"released_hold\":\"review_start\""), "{out}");
+        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("prefs");
+        assert_eq!(prefs.launched_issues.len(), 1, "the implementation goes on");
+        let attempts = prefs.autonomous_records[0].review_attempts.clone().unwrap();
+        assert_eq!((attempts.count, attempts.not_before), (2, None));
+
+        // The try is there already: asking again does not add another.
+        let (_, out) = requeue_unstarted_review(&mut env, &repo);
+        assert!(!out.contains("review_start"), "{out}");
+    }
+
+    /// Issue #10003 AC-3 / scheduler AC-082: what was not confirmed live
+    /// leaves the record as it is.
+    #[test]
+    fn requeue_leaves_an_unconfirmed_review_start_alone() {
+        type Change = fn(&mut crate::cli::TestEnv, &std::path::Path);
+        let changes: [(&str, &str, Change); 7] = [
+            ("another head", "launch_live", |env, _| {
+                seed_unstarted_review_pr(env, true, "def456");
+            }),
+            ("the PR is closed", "launch_live", |env, _| {
+                seed_unstarted_review_pr(env, false, UNSTARTED_REVIEW_SHA);
+            }),
+            ("the Issue is closed", "launch_live", |env, _| {
+                env.client
+                    .set_state(IssueNumber(42), IssueState::Closed, None)
+                    .expect("close");
+            }),
+            ("the PR is unread", "could not be read", |env, _| {
+                env.completion_prs.clear();
+            }),
+            ("the project is stopped", "the project is stopped", |_, prefs_path| {
+                crate::try_mutate_scheduler_prefs(prefs_path, |prefs| {
+                    prefs.enabled = false;
+                    Ok(())
+                })
+                .expect("stop");
+            }),
+            ("a reviewer runs", "its reviewer still runs", |_, _| {
+                save_reviewer_session("reviewer", true);
+            }),
+            ("a reviewer is unreadable", "could not be read", |_, _| {
+                save_reviewer_session("reviewer", false);
+            }),
+        ];
+        for (name, answer, change) in changes {
+            let tmp = TempDir::new().expect("tempdir");
+            let _home = ScopedGwtHome::set(tmp.path().join("home"));
+            let (repo, prefs_path, mut env) = capped_unstarted_review(tmp.path());
+            change(&mut env, &prefs_path);
+            let before = std::fs::read(&prefs_path).expect("prefs bytes");
+            let (code, out) = requeue_unstarted_review(&mut env, &repo);
+            assert_eq!(code, 1, "{name}: {out}");
+            assert!(out.contains(answer), "{name}: {out}");
+            assert_eq!(std::fs::read(&prefs_path).unwrap(), before, "{name}");
+        }
+    }
+
+    /// A reviewer of Issue #42 in this process, or one whose process cannot be
+    /// told.
+    fn save_reviewer_session(id: &str, identified: bool) {
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let mut session =
+            gwt_agent::Session::new(&sessions, "work/issue-42", gwt_agent::AgentId::ClaudeCode);
+        session.id = id.to_string();
+        session.linked_issue_number = Some(42);
+        session.review_dispatch = true;
+        session.save(&sessions).expect("save session");
+        let pid = std::process::id();
+        let mut runtime = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running);
+        runtime.host_started_at = crate::process::host_process_start_time(pid);
+        if identified {
+            runtime.child_pid = Some(pid);
+            runtime.child_started_at = crate::process::host_process_start_time(pid);
+        }
+        runtime
+            .save(&gwt_agent::runtime_state_path_for_pid(&sessions, pid, id))
+            .expect("save runtime");
     }
 
     /// Issue #3645 AC-1 / #3628 AC-2: the recovery an operator reaches for when
