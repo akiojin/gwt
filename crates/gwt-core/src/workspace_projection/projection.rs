@@ -282,6 +282,11 @@ impl WorkspaceProjection {
         entry: &BoardEntry,
         state_cutoff: Option<UtcTimestamp>,
     ) {
+        // What is kept here goes into the history of the Work, a tracked file.
+        let entry = &BoardEntry {
+            body: crate::public_identity::hide_private_places(&entry.body),
+            ..entry.clone()
+        };
         if !self.board_refs.iter().any(|id| id == &entry.id) {
             self.board_refs.push(entry.id.clone());
         }

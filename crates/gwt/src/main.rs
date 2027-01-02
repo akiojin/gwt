@@ -3418,7 +3418,7 @@ enum UserEvent {
     WaitingDecisionsCounted {
         scan: u64,
         waiting: gwt::cli::tray::menu::WaitingDecisions,
-        tasks: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<u64>>,
+        tasks: std::collections::BTreeMap<PathBuf, gwt::task_state::TaskNotes>,
     },
     /// When agents at rest worked last: the Session and the time, by their
     /// combined window ids.
@@ -6556,6 +6556,7 @@ mod tests {
             project_route: Default::default(),
             project_aggregates: Default::default(),
             sent_side_list: None,
+            sent_standings: HashMap::new(),
             agent_rests: HashMap::new(),
             task_sites: Default::default(),
             notices: Default::default(),

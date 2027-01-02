@@ -2105,6 +2105,7 @@ fn sample_runtime_with_events(
         project_states: super::initial_project_states(&project_tab_incarnations),
         project_aggregates: HashMap::new(),
         sent_side_list: None,
+        sent_standings: HashMap::new(),
         agent_rests: HashMap::new(),
         task_sites: Default::default(),
         notices: Default::default(),
@@ -13265,6 +13266,8 @@ mod managed_codex_config_tests;
 mod managed_launch_tests;
 #[cfg(test)]
 mod monitor_feedback_tests;
+#[cfg(test)]
+mod next_generation_tests;
 #[cfg(test)]
 mod notice_list_tests;
 #[cfg(test)]

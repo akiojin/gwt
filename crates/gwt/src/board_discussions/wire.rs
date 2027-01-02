@@ -18,14 +18,13 @@ use gwt_core::{
 use gwt_github::client::http::DiscussionComment;
 use serde::{Deserialize, Serialize};
 
-use crate::session_launch::short_session;
-
 const POST: &str = "<!-- gwt-board:v2 ";
 const TOPIC: &str = "<!-- gwt-board-topic:v2 ";
 const END: &str = " -->";
 const BODY: &str = "<!-- gwt-board-body -->";
 /// GitHub refuses bodies over 65,536 characters; leave room for the metadata.
 const MAX_BODY_BYTES: usize = 60_000;
+const UNSAFE_STAMP: &str = "unsafe_writer_stamp";
 const REMOTE_COMMENT_ID: &str = "github-discussion-comment:";
 
 /// The Discussion a post belongs to: one per Issue, plus one for the posts of
@@ -131,10 +130,22 @@ struct Meta {
     audience: Vec<String>,
 }
 
-/// `Err` when the post cannot fit one comment; it then stays local and is
-/// shown as not sent instead of losing its end silently.
+/// Old writers included the short session in the heading, even for plain
+/// text. They also copied any signatures in the body verbatim.
+pub fn may_have_legacy_stamp(entry: &BoardEntry) -> bool {
+    entry.origin_session_id.is_some()
+        || crate::session_launch::board_post_content(&entry.body)
+            .map_or(true, |(_, legacy)| legacy)
+}
+
+/// Posts that cannot be shared safely or fit one comment stay local.
 pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result<String, String> {
-    let mask = |text: &str| mask_shared_text(text, root);
+    let (body, _) = crate::session_launch::board_post_content(&entry.body)
+        .map_err(|_| UNSAFE_STAMP.to_string())?;
+    crate::process::say_local_names().map_err(|error| error.to_string())?;
+    let mask = |text: &str| {
+        gwt_core::public_identity::hide_private_places(&mask_shared_text(text, root))
+    };
     let mask_all = |values: &[String]| values.iter().map(|value| mask(value)).collect::<Vec<_>>();
     let optional = |value: &Option<String>| value.as_deref().map(mask);
     // References are typed by the author too, so only what is one leaves.
@@ -219,21 +230,26 @@ pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result
     };
     // One App writes for everyone, so the heading says who spoke.
     let author = heading(&mask(&entry.author_display_name()));
-    let session = entry
-        .origin_session_id
-        .as_deref()
-        .map(|id| format!(" · session {}", heading(&short_session(id))))
-        .unwrap_or_default();
     let mut comment = format!(
-        "{POST}{}{END}\n**{author}**{session} · {label}\n",
+        "{POST}{}{END}\n**{author}** · {label}\n",
         hidden_json(&meta),
     );
     if let Some(title) = &meta.title {
         comment.push_str(&format!("\n### {}\n", heading(title)));
     }
-    comment.push_str(&format!("\n{BODY}\n{}", quiet_mentions(&mask(&entry.body))));
+    comment.push_str(&format!("\n{BODY}\n{}", quiet_mentions(&mask(&body))));
     if comment.len() > MAX_BODY_BYTES {
         return Err("too_long".into());
+    }
+    // A fragment pasted into a heading or metadata is not a removable pair.
+    // hidden_json escapes the opening angle bracket in the metadata.
+    static STAMP_FRAGMENT: OnceLock<regex::Regex> = OnceLock::new();
+    let fragment = STAMP_FRAGMENT.get_or_init(|| {
+        regex::Regex::new(r"(?i)(?:<|\\u003c)!--\s*gwt-agent-work|(?:·\s*|[（(])session\s+[\w-]{8}")
+            .expect("Board writer stamp fragments")
+    });
+    if fragment.is_match(&comment) {
+        return Err(UNSAFE_STAMP.into());
     }
     Ok(comment)
 }
@@ -535,10 +551,8 @@ mod tests {
         ];
         let sent = encode(&post, None, root).unwrap();
         assert!(!sent.contains("session-secret"));
-        assert!(
-            sent.contains("** · session session- · decision\n"),
-            "{sent}"
-        );
+        assert!(!sent.contains("session-"), "{sent}");
+        assert!(sent.contains("** · decision\n"), "{sent}");
         assert!(sent.contains("`@types/node` and @\u{200b}someone"));
         assert!(sent.contains("\n@keep\n"));
         assert!(sent.contains("### A ‹!-- title --> @\u{200b}owner"));
@@ -562,6 +576,38 @@ mod tests {
         };
         assert_eq!(conclusion_id, checked);
         assert!(!evidence.concat().contains("someone"), "{evidence:?}");
+    }
+
+    #[test]
+    fn copied_writer_stamps_require_a_matching_pair_and_a_readable_post() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let marker = r#"<!-- gwt-agent-work {"provider":"Codex","session_id":"12345678-long","phase":"write"} -->"#;
+        let label = "— Codex · session 12345678";
+        let encode_body = |body: &str| encode(&entry(BoardEntryKind::Decision, body), None, root.path());
+        let quoted = format!("Intro\r\n> {marker}\r\n> {label}\r\nEnd");
+        assert!(encode_body(&quoted).unwrap().ends_with("Intro\r\nEnd"));
+        for body in [
+            format!("{marker}\n{label}"),
+            format!("Intro\n{marker}\nUnrelated prose"),
+            format!("Intro\n{label}"),
+            format!("Intro {marker}\n{label}"),
+            format!("Intro 12345678\n{marker}\n{label}"),
+        ] {
+            assert_eq!(encode_body(&body).unwrap_err(), "unsafe_writer_stamp");
+        }
+    }
+
+    #[test]
+    fn a_copied_signature_cannot_leave_in_the_hidden_title_or_inline() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let mut post = entry(BoardEntryKind::Decision, "See the trace");
+        post.title_summary = Some(r#"<!-- gwt-agent-work {"session_id":"12345678-private"} -->"#.into());
+        assert_eq!(encode(&post, None, root.path()).unwrap_err(), "unsafe_writer_stamp");
+        post.title_summary = None;
+        post.body = "Previous: — PM (orchid-pc) · session cec416d2".into();
+        assert_eq!(encode(&post, None, root.path()).unwrap_err(), "unsafe_writer_stamp");
     }
 
     #[test]

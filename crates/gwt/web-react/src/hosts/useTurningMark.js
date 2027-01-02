@@ -12,7 +12,9 @@ let watchedDocument = null;
 export function onOneBeat(element) {
   for (const motion of element.getAnimations?.({ subtree: true }) ?? []) {
     // To give one that stands still its time would start it.
-    if (motion.playState !== "paused" && motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
+    if (motion.startTime !== 0 && motion.playState !== "paused" && motion.effect?.getTiming().iterations === Infinity) {
+      motion.startTime = 0;
+    }
   }
 }
 

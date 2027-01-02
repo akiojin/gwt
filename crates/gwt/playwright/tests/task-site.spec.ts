@@ -1,8 +1,17 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, test as browserTest, type Page, type TestInfo } from "@playwright/test";
 import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 
 // task-site: a task is a building, and a project is a street of them. The gwt
 // side is a WebSocket that says what is on record; the pictures repeat it.
+const test = browserTest.extend<{ checkPageErrors: void }>({
+  checkPageErrors: [async ({ page }, use) => {
+    const errors: string[] = [];
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    page.on("pageerror", error => errors.push(error.message));
+    await use();
+    expect(errors).toEqual([]);
+  }, { auto: true }],
+});
 
 // A photo of the page for the visual check.
 async function photo(page: Page, info: TestInfo, name: string) {
@@ -44,6 +53,7 @@ async function open(page: Page, path: string, { built = 0, running = 1 } = {}) {
           autonomous_issues: [{ issue_number: 8231, phase: "implementing", ...row }] } });
         (window as any).__site = { record, ask: () => {
           notes.question = { id: "d1", issue: 8231, question: "Should a finished command keep its tab?", options: ["Keep it", "Close it"], recommendation: "Keep it" };
+          (window as any).__gwtAsked(8231, notes.question);
           this.emit({ kind: "task_notes_changed" });
         } };
         setTimeout(() => {
@@ -77,6 +87,75 @@ const record = (page: Page, row: object) => page.evaluate(row => (window as any)
 const fits = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 // Whatever moves now inside one of the pictures.
 const moving = (page: Page, inside: string) => page.locator(inside).evaluate(element => element.getAnimations({ subtree: true }).length);
+
+// Sample browser paint events after two frames for the initial layout/paint.
+async function paintsWhileIdle(page: Page) {
+  const session = await page.context().newCDPSession(page);
+  type Event = { pid: number; tid: number; ts: number };
+  const paints: Event[] = [], frames: Event[] = [];
+  session.on("Tracing.dataCollected", ({ value }) => {
+    for (const event of value) {
+      if (event.name === "Paint" && event.ph === "X") paints.push(event);
+      if (event.name === "BeginMainThreadFrame") frames.push(event);
+    }
+  });
+  try {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await session.send("Tracing.start", { categories: "devtools.timeline,disabled-by-default-devtools.timeline.frame" });
+    await page.waitForTimeout(8 * 130);
+    const complete = new Promise<void>(resolve => session.once("Tracing.tracingComplete", () => resolve()));
+    await session.send("Tracing.end");
+    await complete;
+    frames.sort((left, right) => left.ts - right.ts);
+    // Multiple layers can paint in the same rendering update.
+    return new Set(paints.map(paint => frames.findLast(frame =>
+      frame.pid === paint.pid && frame.tid === paint.tid && frame.ts <= paint.ts) ?? paint)).size;
+  } finally {
+    await session.detach();
+  }
+}
+
+test("changes the street's poses without repainting the page between updates", async ({ page }) => {
+  await page.addInitScript(() => {
+    const startTime = Object.getOwnPropertyDescriptor(Animation.prototype, "startTime")!;
+    let duplicateAlignments = 0;
+    Object.defineProperty(window, "duplicateAlignments", { get: () => duplicateAlignments });
+    Object.defineProperty(Animation.prototype, "startTime", {
+      ...startTime,
+      set(value: number | null) {
+        if (value === 0 && startTime.get!.call(this) === 0 && this instanceof CSSAnimation) duplicateAlignments += 1;
+        startTime.set!.call(this, value);
+      },
+    });
+  });
+  await open(page, "?view=issues", { built: 16, running: 3 });
+  const person = page.locator(".town__plot .site-person").first();
+  await expect(person).toBeInViewport();
+  const pose = () => person.evaluate(element =>
+    getComputedStyle(element, "::before").translate + getComputedStyle(element).backgroundPositionX);
+  const firstPose = await pose();
+  await expect.poll(pose).not.toBe(firstPose);
+  // Start after the carrier has entered the street and its layers are visible.
+  await expect.poll(() => page.locator(".town__street > .site-person").evaluate(person =>
+    person.getBoundingClientRect().left - person.parentElement!.getBoundingClientRect().left)).toBeGreaterThanOrEqual(0);
+  expect(await page.evaluate(() => (window as any).duplicateAlignments)).toBe(0);
+  expect(await paintsWhileIdle(page)).toBe(0);
+
+  // A street outside the viewport has no moving figures to paint.
+  await page.addStyleTag({ content: ".town { margin-block-start: 200vh; }" });
+  await expect.poll(() => moving(page, ".town__street")).toBe(0);
+  expect(await paintsWhileIdle(page)).toBe(0);
+});
+
+test("keeps a working site's paints within the 130ms beat", async ({ page }) => {
+  await open(page, "?issue=8232", { running: 3 });
+  const ground = page.locator(".site__ground");
+  await expect(ground.locator(".site-person[data-trade=carrier]")).toHaveCount(1);
+  await expect.poll(() => moving(page, ".site__ground")).toBeGreaterThan(0);
+  // Eight beats, with one extra rendering update allowed at the sample's edge.
+  await page.waitForFunction(() => Number(document.timeline.currentTime) >= 16 * 130);
+  expect(await paintsWhileIdle(page)).toBeLessThanOrEqual(9);
+});
 
 // The words on the picture that a person or a building covers, however these move.
 const covered = (page: Page) => page.evaluate(async () => {
@@ -161,7 +240,7 @@ for (const [name, viewport] of Object.entries(SIZES)) {
         .map(motion => [(motion as CSSAnimation).animationName, motion.startTime]));
       const together = async () => {
         await expect.poll(async () => (await beats()).filter(([, start]) => start !== 0)).toEqual([]);
-        expect((await beats()).map(([name]) => name)).toEqual(expect.arrayContaining(["site-works", "task-mark-hits"]));
+        expect((await beats()).map(([name]) => name)).toEqual(expect.arrayContaining(["site-works-strip", "task-mark-hits"]));
       };
       await together();
       // They still do after the page was hidden for a while.

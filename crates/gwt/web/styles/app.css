@@ -7639,8 +7639,8 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-home__msg[data-continued] > .gwt-home__face { height: 0; visibility: hidden; }
 .gwt-home__msg[data-home-replying] > .gwt-home__face { height: 40px; visibility: visible; }
 .gwt-home__msg[data-continued] .gwt-home__words { border-radius: var(--radius-lg); }
-.gwt-home__msg[data-continued] .gwt-home__meta { display: contents; }
-.gwt-home__msg--pm[data-continued] .gwt-home__tools {
+.gwt-home__msg[data-continued] .gwt-home__meta:not(:has(time)) { display: contents; }
+.gwt-home__msg--pm[data-continued] .gwt-home__meta:not(:has(time)) .gwt-home__tools {
   position: absolute;
   inset-block-start: var(--space-1);
   inset-inline-end: 0;

@@ -1545,7 +1545,10 @@ mod tests {
     fn only_conversations_that_were_taken_over_can_be_read() {
         isolated!(root);
         let messages: Vec<(&str, String)> = (0..60)
-            .map(|index| ("user", format!("Message {index}")))
+            .map(|index| {
+                let role = if index == 59 { "assistant" } else { "user" };
+                (role, format!("Message {index}"))
+            })
             .collect();
         let messages: Vec<(&str, &str)> = messages
             .iter()
@@ -1558,10 +1561,18 @@ mod tests {
         let page = read_page(&second.id, None, None).unwrap();
         assert_eq!(page.session, first.id);
         assert_eq!(page.tool, "Claude Code");
-        assert_eq!(page.messages.last().unwrap().text, "Message 59");
+        let last = page.messages.last().unwrap();
+        assert_eq!(last.text, "Message 59");
+        assert_eq!(last.id, "m59");
+        assert_eq!(last.role, PmConversationRole::Assistant);
+        assert_eq!(last.timestamp.as_deref(), Some("2026-12-25T01:59:00Z"));
         assert!(page.has_older);
         let older = read_page(&second.id, None, Some(&page.messages[0].id)).unwrap();
-        assert_eq!(older.messages[0].text, "Message 0");
+        let first_message = &older.messages[0];
+        assert_eq!(first_message.text, "Message 0");
+        assert_eq!(first_message.id, "m0");
+        assert_eq!(first_message.role, PmConversationRole::User);
+        assert_eq!(first_message.timestamp.as_deref(), Some("2026-12-25T01:00:00Z"));
         assert!(!older.has_older);
 
         assert_eq!(read_page(&third.id, None, None).unwrap().session, second.id);

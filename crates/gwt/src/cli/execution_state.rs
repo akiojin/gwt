@@ -51,6 +51,7 @@ use gwt_github::{client::ApiError, SpecOpsError};
 use serde::{Deserialize, Serialize};
 
 use crate::scheduler::{SchedulerRuntimeStopRequest, SchedulerWaitSubject};
+use crate::worktree_inventory::WorktreeEntry;
 
 use super::CliEnv;
 
@@ -4066,7 +4067,7 @@ fn append_holder_worktree_facts(
 
 /// Issue #3934: diagnose any owner in this repository without owning it.
 pub fn diagnose_owner(worktree: &Path, owner: ExecutionOwnerKey) -> OwnerExecutionDiagnosis {
-    diagnose_owner_with(worktree, owner, true)
+    OwnerDiagnosisPass::new(worktree).diagnose(owner)
 }
 
 /// Issue #7851: the same diagnosis for a fleet-wide read. A persisted
@@ -4076,14 +4077,38 @@ pub fn diagnose_owner_without_settlement_recheck(
     worktree: &Path,
     owner: ExecutionOwnerKey,
 ) -> OwnerExecutionDiagnosis {
-    diagnose_owner_with(worktree, owner, false)
+    diagnose_owner_with(&OwnerDiagnosisPass::new(worktree), owner, false)
+}
+
+/// One read-only execution observation of a project's Issues. Modern ledgers
+/// are read per owner; the legacy fallback can visit the same folders for
+/// every owner without a ledger (issue-auto-improve-monitor AC-8121b).
+pub(crate) struct OwnerDiagnosisPass<'a> {
+    root: &'a Path,
+    legacy_worktrees: OnceCell<Vec<WorktreeEntry>>,
+    legacy_records: RefCell<HashMap<PathBuf, Option<Box<ExecutionControlRecord>>>>,
+}
+
+impl<'a> OwnerDiagnosisPass<'a> {
+    pub(crate) fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            legacy_worktrees: OnceCell::new(),
+            legacy_records: RefCell::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn diagnose(&self, owner: ExecutionOwnerKey) -> OwnerExecutionDiagnosis {
+        diagnose_owner_with(self, owner, true)
+    }
 }
 
 fn diagnose_owner_with(
-    worktree: &Path,
+    pass: &OwnerDiagnosisPass<'_>,
     owner: ExecutionOwnerKey,
     recheck_settlement: bool,
 ) -> OwnerExecutionDiagnosis {
+    let worktree = pass.root;
     let mut diagnosis = OwnerExecutionDiagnosis {
         schema_version: 1,
         owner_kind: owner.kind,
@@ -4123,7 +4148,7 @@ fn diagnose_owner_with(
     let contents = match read_owner_ledger_from_dir(&context.owner_dir) {
         Ok(Some(contents)) => contents,
         Ok(None) => {
-            diagnose_legacy_active_owner(&context.worktree, owner, &mut diagnosis);
+            diagnose_legacy_active_owner(&context.worktree, owner, &mut diagnosis, pass);
             return diagnosis;
         }
         Err(error) => {
@@ -4393,32 +4418,49 @@ fn diagnose_owner_with(
     diagnosis
 }
 
+#[cfg(test)]
+thread_local! {
+    static LEGACY_OWNER_RECORD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn read_legacy_active_record(
+    worktree: &Path,
+) -> Result<Option<Box<ExecutionControlRecord>>, String> {
+    #[cfg(test)]
+    LEGACY_OWNER_RECORD_READS.with(|reads| reads.set(reads.get() + 1));
+    let contents =
+        read_record_contents(worktree).map_err(|error| format!("{}: {error}", worktree.display()))?;
+    Ok(contents
+        .and_then(|contents| serde_json::from_str::<ExecutionControlRecord>(&contents).ok())
+        .filter(|record| record.status == ExecutionControlStatus::Active)
+        .map(hydrate_recovery_envelopes)
+        .map(Box::new))
+}
+
 /// Read-only pre-generation diagnosis, including a PM in another worktree.
 fn diagnose_legacy_active_owner(
     worktree: &Path,
     owner: ExecutionOwnerKey,
     diagnosis: &mut OwnerExecutionDiagnosis,
+    pass: &OwnerDiagnosisPass<'_>,
 ) {
     let inspect = |path: &Path, diagnosis: &mut OwnerExecutionDiagnosis| {
-        let contents = match read_record_contents(path) {
-            Ok(Some(contents)) => contents,
-            Ok(None) => return false,
-            Err(error) => {
-                diagnosis
-                    .warnings
-                    .push(format!("{}: {error}", path.display()));
-                return false;
-            }
+        use std::collections::hash_map::Entry;
+        let mut records = pass.legacy_records.borrow_mut();
+        let record = match records.entry(path.to_path_buf()) {
+            Entry::Occupied(existing) => existing.into_mut(),
+            Entry::Vacant(entry) => match read_legacy_active_record(path) {
+                Ok(record) => entry.insert(record),
+                Err(error) => {
+                    diagnosis.warnings.push(error);
+                    return false;
+                }
+            },
         };
-        let Ok(record) = serde_json::from_str::<ExecutionControlRecord>(&contents)
-            .map(hydrate_recovery_envelopes)
-        else {
+        let Some(record) = record.as_deref() else {
             return false;
         };
-        if record.owner_kind != owner.kind
-            || record.owner_number != owner.number
-            || record.status != ExecutionControlStatus::Active
-        {
+        if record.owner_kind != owner.kind || record.owner_number != owner.number {
             return false;
         }
         // A damaged generation pointer is not a legacy execution.
@@ -4444,7 +4486,7 @@ fn diagnose_legacy_active_owner(
             diagnosis.recommended_recovery_reason =
                 "A generation pointer exists without its owner ledger; this is damaged generation authority, not a legacy execution."
                     .to_string();
-        } else if !integrity_ok(&record) {
+        } else if !integrity_ok(record) {
             diagnosis.recommended_recovery = "unavailable".to_string();
             diagnosis.recommended_recovery_reason =
                 "The legacy Active execution failed integrity validation; it cannot be imported safely."
@@ -4455,15 +4497,20 @@ fn diagnose_legacy_active_owner(
     if inspect(worktree, diagnosis) {
         return;
     }
-    match crate::worktree_inventory::enumerate_worktrees(worktree, None) {
-        Ok(worktrees) => {
-            for entry in worktrees {
-                if entry.path != worktree && inspect(&entry.path, diagnosis) {
-                    break;
-                }
+    let worktrees = match pass.legacy_worktrees.get() {
+        Some(worktrees) => worktrees,
+        None => match crate::worktree_inventory::enumerate_worktrees(worktree, None) {
+            Ok(worktrees) => pass.legacy_worktrees.get_or_init(|| worktrees),
+            Err(error) => {
+                diagnosis.warnings.push(error.to_string());
+                return;
             }
+        },
+    };
+    for entry in worktrees {
+        if entry.path != worktree && inspect(&entry.path, diagnosis) {
+            break;
         }
-        Err(error) => diagnosis.warnings.push(error.to_string()),
     }
 }
 
@@ -26435,6 +26482,22 @@ mod tests {
         assert!(!crate::cli::trusted_store::under_trusted_management(
             &legacy_worktree
         ));
+
+        let issues = [6101, 6102, 6103, 6104, owner.number, 6105, 6106, 6107];
+        let before = LEGACY_OWNER_RECORD_READS.with(std::cell::Cell::get);
+        let observed = crate::scheduler_worker::read_execution_observations(&main, &issues);
+        assert_eq!(observed.len(), issues.len());
+        for (number, observation) in observed {
+            assert_eq!(observation.process_held, number == owner.number);
+        }
+        assert_eq!(
+            LEGACY_OWNER_RECORD_READS.with(std::cell::Cell::get) - before,
+            2,
+            "one scheduler observation of eight owners reads each of the two worktrees once"
+        );
+        fs::remove_file(&legacy_path).unwrap();
+        let next = crate::scheduler_worker::read_execution_observations(&main, &issues);
+        assert!(!next[&owner.number].process_held);
     }
 
     #[test]

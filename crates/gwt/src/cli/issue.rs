@@ -181,7 +181,9 @@ pub(super) fn run_with_data<E: CliEnv>(
             crate::spec_assignments::refuse_ambiguous_claims(env.repo_path(), &body)
                 .map_err(SpecOpsError::Validation)?;
             let body =
-                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
+                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref())
+                    .map_err(super::io_as_api_error)?;
+            let title = crate::process::public_text(&title).map_err(super::io_as_api_error)?;
             let snapshot = env.client().create_issue(&title, &body, &labels)?;
             crate::work_results::record_created(env.repo_path(), snapshot.number.0);
             super::intake_outcome::auto_record_issue_operation(
@@ -203,10 +205,12 @@ pub(super) fn run_with_data<E: CliEnv>(
             guard_pm_owner_check(env.repo_path(), owner_check.as_ref())?;
             crate::spec_assignments::refuse_ambiguous_claims(env.repo_path(), &body)
                 .map_err(SpecOpsError::Validation)?;
+            let title = crate::process::public_text(&title).map_err(super::io_as_api_error)?;
             let theme = registration_theme(env, theme_check.as_ref())?;
             let caller_is_pm = super::pm::caller_is_registered_pm(env.repo_path());
             let body =
-                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
+                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref())
+                    .map_err(super::io_as_api_error)?;
             let registered = if caller_is_pm {
                 crate::themes::find_registered_issue(env.client(), &title, &body)?
             } else {
@@ -1103,6 +1107,27 @@ fn attach_named_monitor_launches(project_root: &Path, output: &mut serde_json::V
     }
 }
 
+/// How each task stands, in the words of the screens, beside the state its row
+/// has in the queue (work-item-model-unification FR-018).
+fn attach_task_standings(
+    project_root: &std::path::Path,
+    status: &mut crate::SchedulerAgentStatus,
+    output: &mut serde_json::Value,
+) {
+    let notes = crate::pm_current::task_notes(project_root, None, &Default::default());
+    let now = gwt_core::timestamp::UtcTimestamp::now().timestamp_millis();
+    let now_ms = u64::try_from(now).unwrap_or(0);
+    let windows = crate::persistence::workspace_state_path(project_root);
+    if let Ok(saved) = crate::load_workspace_state(&windows) {
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        crate::task_state::with_ended_agents(status, saved.windows, &sessions, now_ms);
+    }
+    let standings = crate::task_state::of_status(status, &notes, now_ms);
+    for (index, (_, standing)) in standings.iter().enumerate() {
+        output["inbox"][index]["task"] = serde_json::json!(standing);
+    }
+}
+
 fn run_monitor_status<E: CliEnv>(
     env: &E,
     project_root: Option<&std::path::Path>,
@@ -1133,6 +1158,7 @@ fn run_monitor_status<E: CliEnv>(
     if !status.needs_human.is_empty() {
         output["needs_human_authority"] = needs_human_authority;
     }
+    attach_task_standings(&project_root, &mut status, &mut output);
     output["project_root"] = serde_json::json!(project_root);
     output["caller_host_identity"] = serde_json::json!(crate::process::current_host_identity());
     output["reliability"] =
@@ -2651,7 +2677,7 @@ fn run_monitor_queue_push<E: CliEnv>(
                     refusal_detail: Some(format!(
                         "issue #{number} is claimed by {} ({} claim, lease expires {}); \
                          pass force: true to take it over",
-                        blocking.owner,
+                        crate::process::claim_computer_name(&blocking.owner),
                         claim_status_word(&blocking.status),
                         blocking.expires_at
                     )),
@@ -3875,6 +3901,7 @@ fn run_monitor_reconcile<E: CliEnv>(
                 hold_reason: None,
                 last_output_at: None,
                 session_id: window.session_id.clone(),
+                task_agent: None,
             })
             .collect(),
     };
@@ -5195,13 +5222,78 @@ fn run_monitor_failover<E: CliEnv>(
     let project_root = scheduler_project_root(env, project_root)?;
     let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+    // Issue #9844: the Issue can only start again once its old agent has ended.
+    // Name that exact process first, outside the shared prefs lock.
+    let mut observed = crate::SchedulerState::with_prefs(
+        crate::SchedulerConfig::default(),
+        crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?,
+    );
+    let observed_identity = observed.launch_identity(number);
+    let runtime_stop_request = if observed_identity.active
+        && matches!(
+            observed.failover_restart(&target, reason, &now),
+            crate::SchedulerFailoverOutcome::Restarting { .. }
+        ) {
+        let window_id = observed_identity.window_id.as_deref();
+        // The saved canvas can lag behind; the execution holder names the runtime.
+        let session = monitor_target_session(&project_root, number, window_id)
+            .ok()
+            .flatten();
+        crate::monitor_duplicate_runtime::capture_stop_request(
+            &project_root,
+            number,
+            window_id.unwrap_or_default(),
+            session.as_deref(),
+            &now,
+        )
+        .and_then(|request| {
+            // A person can have carried the Issue on in a window of their own.
+            if let (None, Some(request)) = (&session, &request) {
+                let workspace = crate::persistence::load_workspace_state(
+                    &crate::persistence::workspace_state_path(&project_root),
+                )?;
+                if workspace
+                    .windows
+                    .iter()
+                    .any(|window| window.session_id.as_ref() == Some(&request.session_id))
+                {
+                    return Err(io::Error::other(
+                        "the agent that holds the Issue works in another window",
+                    ));
+                }
+            }
+            Ok(request)
+        })
+    } else {
+        Ok(None)
+    };
+    // An agent whose launch is not complete yet, or records that are left over,
+    // name no exact process. The work still goes on elsewhere, and the answer
+    // says that the window has to be closed first.
+    let (runtime_stop_request, unknown_process) = match runtime_stop_request {
+        Ok(request) => (request, None),
+        Err(error) => {
+            tracing::warn!(target: "gwt.monitor.runtime", issue_number = number, %error, "failover can't name the process it replaces");
+            (None, Some(error.to_string()))
+        }
+    };
     let (prefs, (outcome, identity)) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
         let mut monitor =
             crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         let identity = monitor.launch_identity(number);
         let outcome = monitor.failover_restart(&target, reason, &now);
         if matches!(outcome, crate::SchedulerFailoverOutcome::Restarting { .. }) {
+            if identity != observed_identity {
+                return Err(io::Error::other(
+                    "Monitor launch identity changed during failover inspection; refresh the snapshot before retrying",
+                ));
+            }
             *prefs = monitor.prefs();
+            if let Some(request) = &runtime_stop_request {
+                if !prefs.monitor_runtime_stop_requests.contains(request) {
+                    prefs.monitor_runtime_stop_requests.push(request.clone());
+                }
+            }
         }
         Ok((outcome, identity))
     })
@@ -5241,7 +5333,19 @@ fn run_monitor_failover<E: CliEnv>(
             "scan_requested": delivery.scan_requested,
             "scan_delivery": delivery.scan_delivery,
             "scan_error": delivery.scan_error,
-            "pane_teardown": if stopped_window_id.is_some() {
+            "runtime_stop": if runtime_stop_request.is_some() {
+                "requested"
+            } else if unknown_process.is_some() {
+                "unknown_process"
+            } else {
+                "not_requested"
+            },
+            "runtime_stop_detail": unknown_process,
+            "pane_teardown": if runtime_stop_request.is_some() {
+                "the owning host ends the old agent's exact process, which frees its slot; the pane that is left can be closed separately"
+            } else if unknown_process.is_some() {
+                "gwt could not tell which process the old agent is: close its window with pane.close, since the slot stays taken until that process ends"
+            } else if stopped_window_id.is_some() {
                 "close the returned window with pane.close — it is no longer bound to the issue, so the close cannot requeue it"
             } else {
                 "none"
@@ -5849,6 +5953,7 @@ fn run_monitor_release_stranded_launch(
                             hold_reason: None,
                             last_output_at: None,
                             session_id: window.session_id.clone(),
+                            task_agent: None,
                         })
                         .collect(),
                 },
@@ -7322,6 +7427,48 @@ fn merged_review_acceptance_matches(
             .is_some_and(|snapshot| snapshot.matches(&criteria))
 }
 
+fn read_merged_evidence_history(
+    prefs_path: &std::path::Path,
+    repository_name: &str,
+) -> std::io::Result<crate::merged_evidence_grant::ReviewHistory> {
+    use crate::scheduler::MergedEvidenceReviewOutcome;
+    let settled = crate::scheduler::load_settled_scheduler_prefs(prefs_path);
+    let is_settled = settled.is_some();
+    let prefs = match settled {
+        Some(prefs) => prefs,
+        None => crate::load_scheduler_prefs(prefs_path)?,
+    };
+    let mut history = crate::merged_evidence_grant::ReviewHistory {
+        settled: is_settled,
+        ..Default::default()
+    };
+    for record in &prefs.autonomous_records {
+        for review in &record.merged_evidence_reviews {
+            let comment = review.authorization_comment_id;
+            match review.outcome {
+                MergedEvidenceReviewOutcome::Pass | MergedEvidenceReviewOutcome::Fail => {
+                    let key = crate::merged_evidence_grant::evidence_key(
+                        repository_name,
+                        record.issue_number,
+                        &review.reviewed_sha,
+                        &review.evidence_revision,
+                    );
+                    if history.decided.insert(comment, key.clone()).is_some_and(|prior| prior != key) {
+                        return Err(std::io::Error::other(
+                            "the merged evidence verdict history contains conflicting comments",
+                        ));
+                    }
+                }
+                MergedEvidenceReviewOutcome::Pending => {
+                    history.oldest_pending = Some(history.oldest_pending.map_or(comment, |old| old.min(comment)));
+                }
+                MergedEvidenceReviewOutcome::Interrupted => {}
+            }
+        }
+    }
+    Ok(history)
+}
+
 fn run_monitor_review_merged_evidence<E: CliEnv>(
     env: &mut E,
     issue_number: u64,
@@ -7356,8 +7503,8 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
     }
     let root = scheduler_project_root(env, None)?;
     let issue = read_merged_review_issue(env, issue_number)?;
-    let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root))
-        .map_err(io_as_api_error)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&root);
+    let prefs = crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?;
     let acceptance = merged_review_acceptance(&issue);
     let record = prefs
         .autonomous_records
@@ -7447,14 +7594,35 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
             evidence_revision,
         ),
         Some(&writer),
-    );
-    let comment = env
-        .client()
-        .create_comment(IssueNumber(issue_number), &body)?;
+    ).map_err(super::io_as_api_error)?;
+    let repository = format!("{owner}/{repo}");
+    let repository_name = repository.clone();
+    let read_review_history = || read_merged_evidence_history(&prefs_path, &repository_name);
+    let grant_path = crate::merged_evidence_grant::path(&root);
+    let comment_id = crate::merged_evidence_grant::publish(
+        &grant_path,
+        crate::merged_evidence_grant::ReviewTarget {
+            repository,
+            issue_number,
+            pr_number,
+            reviewed_sha: reviewed_sha.to_string(),
+            evidence_revision: evidence_revision.to_string(),
+            pm_session: resident_pm.clone(),
+        },
+        gwt_core::timestamp::UtcTimestamp::now().timestamp(),
+        read_review_history,
+        || {
+            env.client()
+                .create_comment(IssueNumber(issue_number), &body)
+                .map(|comment| comment.id.0)
+                .map_err(std::io::Error::other)
+        },
+    )
+    .map_err(io_as_api_error)?;
     let payload = serde_json::json!({"merged_evidence_review": {
         "resident_pm_session": resident_pm,
         "dispatch": dispatch,
-        "authorization_comment_id": comment.id.0,
+        "authorization_comment_id": comment_id,
         "evidence_revision": evidence_revision,
     }});
     let payload =
@@ -7467,12 +7635,12 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
     .map_err(|error| {
         SpecOpsError::Operation(format!(
             "PM comment {} was published; review admission failed: {error}",
-            comment.id.0
+            comment_id
         ))
     })?;
     out.push_str(&format!(
         "authorized merged evidence review in comment {}\n",
-        comment.id.0
+        comment_id
     ));
     Ok(0)
 }
@@ -7597,8 +7765,9 @@ fn write_design_check<E: CliEnv>(
     else {
         return;
     };
-    let body = crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
-    if let Err(error) = env.comment_on_pr(pr_number, &body) {
+    let submitted = crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref())
+        .and_then(|body| env.comment_on_pr(pr_number, &body));
+    if let Err(error) = submitted {
         out.push_str(&format!(
             "the design check was not written on PR #{pr_number}: {error}\n"
         ));
@@ -8023,10 +8192,14 @@ fn run_issue_edit<E: CliEnv>(
         return Ok(write_issue_edit_refusal(out, number, &refusal));
     }
 
-    let body = body
-        .map(|body| crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref()));
+    let body = match body.map(|body| {
+        crate::session_launch::stamp_edited_github_body(&body, &current.body, env.github_writer().as_ref())
+    }).transpose() {
+        Ok(body) => body,
+        Err(error) => return Ok(write_issue_edit_refusal(out, number, &error.to_string())),
+    };
     let fields = gwt_github::client::IssueFieldsPatch {
-        title,
+        title: title.as_deref().map(crate::process::public_text).transpose().map_err(super::io_as_api_error)?,
         body,
         labels,
     };
@@ -8128,7 +8301,10 @@ fn run_issue_set_state<E: CliEnv>(
         .map(str::trim)
         .filter(|body| !body.is_empty())
     {
-        Some(body) => Some(env.client().create_comment(issue, body)?.id.0),
+        Some(body) => {
+            let body = crate::process::public_text(body).map_err(super::io_as_api_error)?;
+            Some(env.client().create_comment(issue, &body)?.id.0)
+        }
         None => None,
     };
     let completed = matches!(settlement, IssueSettlement::Completed(_));
@@ -8301,7 +8477,7 @@ fn run_issue_settle<E: CliEnv>(
                 out,
                 number,
                 &format!(
-                    "criterion {} is proven by a measurement, and nobody is named who took it. Have it measured, then repeat with measured_by (the session, machine or role that measured, no personal name: the record goes to the Issue) and what was measured in evidence.",
+                    "criterion {} is proven by a measurement, and nobody is named who took it. Have it measured, then repeat with measured_by (the session, the kind of machine or the role that measured, no name of a person or a computer: the record goes to the Issue) and what was measured in evidence.",
                     judgment.id
                 ),
             ));
@@ -8451,7 +8627,7 @@ fn run_issue_settle<E: CliEnv>(
             settlement::DeliveryCheck::BeforeSettlement,
             &gwt_git::integration_base_branch(env.repo_path()),
             settlement::fetched_issue_owner_delivery(env.repo_path(), number),
-        )
+        ).map_err(super::io_as_api_error)?
     } else {
         None
     };
@@ -8758,7 +8934,8 @@ fn run_issue_comment<E: CliEnv>(
     body: &str,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let body = crate::session_launch::stamp_github_body(body, env.github_writer().as_ref());
+    let body = crate::session_launch::stamp_github_body(body, env.github_writer().as_ref())
+        .map_err(super::io_as_api_error)?;
     let comment = env.client().create_comment(IssueNumber(number), &body)?;
     out.push_str(&format!(
         "created comment {} on #{}\n",
@@ -11500,9 +11677,286 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn merged_evidence_publication_refuses_recovered_prefs_without_the_committed_history() {
+        use crate::merged_evidence_grant::{self as grants, ReviewTarget};
+        use crate::scheduler::{AutonomousIssueRecord, MergedEvidenceReview};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let project = gwt_core::paths::gwt_home().join("repo");
+        fs::create_dir_all(&project).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project);
+        fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
+        let mut seed = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
+        seed["agent_roster"] = serde_json::json!({"schema_version":1,"revision":1,"members":[{
+            "agent_member_id":"a4263a32-14e9-4bb0-ab78-ec3d4816e811", "agent_id":"codex",
+            "name":"Fixture Agent", "enabled":true, "created_at":"2026-10-01T00:00:00Z"
+        }]});
+        let seed = serde_json::to_vec_pretty(&seed).unwrap();
+        fs::write(&prefs_path, &seed).unwrap();
+        fs::write(prefs_path.with_extension("committed.json"), &seed).unwrap();
+        crate::agent_registry::ensure_active_for_project(&project).unwrap();
+
+        let target = |revision: &str| ReviewTarget {
+            repository: "example/project".into(),
+            issue_number: 42,
+            pr_number: 43,
+            reviewed_sha: "a".repeat(40),
+            evidence_revision: revision.into(),
+            pm_session: "fixture-pm".into(),
+        };
+        let old = target("comment:1");
+        let grant_path = grants::path(&project);
+        let read = || read_merged_evidence_history(&prefs_path, "EXAMPLE/Project");
+        assert_eq!(grants::publish(&grant_path, old.clone(), 100, read, || Ok(10)).unwrap(), 10);
+
+        let review = |id, revision: &str| -> MergedEvidenceReview {
+            serde_json::from_value(serde_json::json!({
+                "authorization_comment_id": id, "evidence_revision": revision,
+                "reviewed_sha": "a".repeat(40), "previous_fail_id": "",
+                "verdict_token_hash": "fixture", "outcome": "fail",
+            })).unwrap()
+        };
+        let mut record = AutonomousIssueRecord::new(42);
+        record.merged_evidence_reviews = vec![review(9, "comment:0"), review(10, "comment:1")];
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+            prefs.autonomous_records = vec![record.clone()];
+            Ok(())
+        }).unwrap();
+        assert!(read().unwrap().settled);
+
+        let now = 1100;
+        assert_eq!(grants::publish(&grant_path, target("comment:2"), now, read, || Ok(11)).unwrap(), 11);
+        let restarted = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::load_scheduler_prefs(&prefs_path).unwrap(),
+        );
+        assert_eq!(restarted.prefs().autonomous_records[0].merged_evidence_reviews.len(), 2);
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+            prefs.autonomous_records[0].merged_evidence_reviews.push(review(11, "comment:2"));
+            Ok(())
+        }).unwrap();
+        assert_eq!(grants::publish(&grant_path, target("comment:3"), now + 1, read, || Ok(12)).unwrap(), 12);
+
+        let saved = fs::read(&grant_path).unwrap();
+        let refuses_lost_history = || {
+            assert!(grants::publish(&grant_path, old.clone(), now + 1, read, || {
+                panic!("an authorization was repeated without the committed verdict history")
+            }).is_err());
+            assert_eq!(fs::read(&grant_path).unwrap(), saved);
+        };
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+            prefs.autonomous_records[0].merged_evidence_reviews.truncate(1);
+            Ok(())
+        }).unwrap();
+        assert!(read().unwrap().settled);
+        refuses_lost_history();
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+            prefs.autonomous_records.clear();
+            Ok(())
+        }).unwrap();
+        assert!(read().unwrap().decided.is_empty());
+        refuses_lost_history();
+        fs::write(&prefs_path, b"fixture unreadable scheduler preferences").unwrap();
+        refuses_lost_history();
+    }
+
+    const SPEC_EDIT_LEGACY_FOOTER: &str = concat!(
+        "<!-- gwt-agent-work {\"provider\":\"fixture-private-desktop-9946\",\"session_id\":\"dec0de00-fixture-pm\",\"phase\":\"write\",\"role\":\"pm\",\"project\":\"example\"} -->\n",
+        "— PM of example (fixture-private-desktop-9946) · session dec0de00\n"
+    );
+
+    const SPEC_EDIT_EXAMPLES: &str = concat!(
+        "Outside the managed section: /Users/example/work stays here.\n\n",
+        "> <!-- gwt-agent-work {example only} -->\n",
+        "> — PM of example · session dec0de00\n\n",
+        "````markdown\n",
+        "<!-- gwt-agent-work {broken example only} -->\n",
+        "— PM of example · session 01234567\n",
+        "````\n\n",
+        "Inline example: `<!-- gwt-agent-work {example only} -->`.\n\n",
+    );
+
+    fn spec_edit_fixture(footer: &str) -> String {
+        format!(
+            "<!-- gwt-spec id=7 version=1 -->\n<!-- sections:\nspec=body\n-->\n\n<!-- artifact:spec BEGIN -->\nOriginal body\n<!-- artifact:spec END -->\n\n{SPEC_EDIT_EXAMPLES}{footer}"
+        )
+    }
+
+    fn spec_edit_command(previous: &str, body: &str) -> IssueCommand {
+        IssueCommand::SpecEditSectionBody {
+            number: 7,
+            section: "spec".into(),
+            body: body.into(),
+            expected_sha256: Some(gwt_github::section_sha256(previous)),
+        }
+    }
+
+    #[test]
+    fn spec_edit_preserves_unstamped_exterior_and_markdown_examples() {
+        let (tmp, mut env) = seeded_edit_env(&["gwt-spec"]);
+        let _home = ScopedGwtHome::set(tmp.path());
+        env.github_writer = Some(session_writer());
+        let mut issue = fetched(&env, 7);
+        issue.body = spec_edit_fixture("");
+        env.client.seed(issue);
+        let mut out = String::new();
+
+        let code = run(&mut env, spec_edit_command("Original body", "Section addition."), &mut out).unwrap();
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(fetched(&env, 7).body, spec_edit_fixture("").replace("Original body", "Section addition."));
+    }
+
+    #[test]
+    fn spec_edit_corrects_only_the_legacy_footer_and_does_not_stamp_again() {
+        let (tmp, mut env) = seeded_edit_env(&["gwt-spec"]);
+        let _home = ScopedGwtHome::set(tmp.path());
+        env.github_writer = Some(session_writer());
+        env.client.sign_in("fixture-app[bot]");
+        let mut issue = fetched(&env, 7);
+        issue.author_login = Some("fixture-app[bot]".into());
+        issue.body = spec_edit_fixture(SPEC_EDIT_LEGACY_FOOTER);
+        env.client.seed(issue);
+        let mut out = String::new();
+
+        let code = run(&mut env, spec_edit_command("Original body", "Section addition."), &mut out).unwrap();
+        assert_eq!(code, 0, "{out}");
+        let updated = fetched(&env, 7).body;
+        let prefix = spec_edit_fixture("").replace("Original body", "Section addition.");
+        let footer = updated.strip_prefix(&prefix).expect("unchanged exterior");
+        assert!(!footer.contains("dec0de00"), "{footer}");
+        assert!(!footer.contains("fixture-private-desktop-9946"), "{footer}");
+        assert!(!footer.contains("session_id"), "{footer}");
+        assert_eq!(footer.matches("<!-- gwt-agent-work ").count(), 1);
+        assert!(footer.ends_with("— PM of example\n"), "{footer}");
+
+        assert_eq!(
+            run(&mut env, spec_edit_command("Section addition.", "Another edit."), &mut out).unwrap(), 0
+        );
+        assert_eq!(fetched(&env, 7).body, updated.replace("Section addition.", "Another edit."));
+    }
+
+    #[test]
+    fn spec_edit_rejects_malformed_or_ambiguous_stamp_before_mutation() {
+        for footer in [
+            "<!-- gwt-agent-work {\"session_id\": \"broken\", } -->\n",
+            "— PM of example · session dec0de00\n",
+            &format!("{SPEC_EDIT_LEGACY_FOOTER}\nProse after a stamp.\n"),
+        ] {
+            let (tmp, mut env) = seeded_edit_env(&["gwt-spec"]);
+            let _home = ScopedGwtHome::set(tmp.path());
+            env.client.sign_in("fixture-app[bot]");
+            let mut issue = fetched(&env, 7);
+            issue.author_login = Some("fixture-app[bot]".into());
+            issue.body = spec_edit_fixture(footer);
+            env.client.seed(issue.clone());
+
+            let mut out = String::new();
+            let error = run(&mut env, spec_edit_command("Original body", "Changed"), &mut out).unwrap_err();
+            assert!(error.to_string().contains("writer stamp"), "{error}");
+            assert_eq!(fetched(&env, 7).body, issue.body);
+            assert!(!env.client.call_log().iter().any(|call| call.starts_with("patch_body")), "{:?}", env.client.call_log());
+        }
+    }
+
+    #[test]
+    fn spec_edit_refuses_unauthorized_footer_correction_before_staging_comments() {
+        let (tmp, mut env) = seeded_edit_env(&["gwt-spec"]);
+        let _home = ScopedGwtHome::set(tmp.path());
+        env.client.sign_in("fixture-no-authority");
+        let mut issue = fetched(&env, 7);
+        issue.author_login = Some("fixture-app[bot]".into());
+        issue.body = spec_edit_fixture(SPEC_EDIT_LEGACY_FOOTER);
+        env.client.seed(issue.clone());
+
+        let mut out = String::new();
+        let content = "A fixture paragraph.\n\n".repeat(3600);
+        let error = run(&mut env, spec_edit_command("Original body", &content), &mut out).unwrap_err();
+        assert!(error.to_string().contains("permission"), "{error}");
+        assert_eq!(fetched(&env, 7).body, issue.body);
+        assert!(fetched(&env, 7).comments.is_empty());
+        assert!(!env.client.call_log().iter().any(|call| call.starts_with("patch_body")
+            || call.starts_with("create_comment") || call.starts_with("delete_comment")), "{:?}", env.client.call_log());
+    }
+
+    #[test]
+    fn spec_edit_rejects_a_change_that_exposes_an_example_as_a_writer_stamp() {
+        let (tmp, mut env) = seeded_edit_env(&["gwt-spec"]);
+        let _home = ScopedGwtHome::set(tmp.path());
+        env.client.sign_in("fixture-app[bot]");
+        let mut issue = fetched(&env, 7);
+        issue.author_login = Some("fixture-app[bot]".into());
+        let previous_section = "````markdown\nExample starts here";
+        issue.body = format!(
+            "<!-- gwt-spec id=7 version=1 -->\n<!-- sections:\nspec=body\n-->\n\n<!-- artifact:spec BEGIN -->\n{previous_section}\n<!-- artifact:spec END -->\n\n{SPEC_EDIT_LEGACY_FOOTER}````\n"
+        );
+        env.client.seed(issue.clone());
+
+        let mut out = String::new();
+        let content = "A fixture paragraph.\n\n".repeat(3600);
+        let error = run(&mut env, spec_edit_command(previous_section, &content), &mut out)
+            .unwrap_err();
+        assert!(error.to_string().contains("writer stamp"), "{error}");
+        assert_eq!(fetched(&env, 7).body, issue.body);
+        assert!(!env.client.call_log().iter().any(|call| call.starts_with("patch_body")
+            || call.starts_with("create_comment") || call.starts_with("delete_comment")), "{:?}", env.client.call_log());
+    }
+
+    #[test]
+    fn spec_edit_review_three_refuses_legacy_stamp_exposed_in_a_later_part() {
+        let (tmp, mut env) = seeded_edit_env(&["gwt-spec"]);
+        let _home = ScopedGwtHome::set(tmp.path());
+        let mut issue = fetched(&env, 7);
+        issue.body = spec_edit_fixture("");
+        env.client.seed(issue.clone());
+
+        let fence = "````markdown\n";
+        let filler = "x".repeat(gwt_github::routing::COMMENT_PART_BUDGET_BYTES - fence.len() - 2);
+        let content = format!("{fence}{filler}\n{SPEC_EDIT_LEGACY_FOOTER}````\n");
+        let mut out = String::new();
+        let error = run(&mut env, spec_edit_command("Original body", &content), &mut out)
+            .unwrap_err();
+        assert!(error.to_string().contains("writer stamp"), "{error}");
+        assert_eq!(fetched(&env, 7).body, issue.body);
+        assert!(fetched(&env, 7).comments.is_empty());
+        assert!(!env.client.call_log().iter().any(|call| call.starts_with("patch_")
+            || call.starts_with("create_") || call.starts_with("delete_")), "{:?}", env.client.call_log());
+    }
+
+    #[test]
+    fn spec_edit_readback_rollback_restores_content_without_republishing_the_legacy_footer() {
+        let (tmp, mut env) = seeded_edit_env(&["gwt-spec"]);
+        let _home = ScopedGwtHome::set(tmp.path());
+        env.client.sign_in("fixture-app[bot]");
+        let mut issue = fetched(&env, 7);
+        issue.author_login = Some("fixture-app[bot]".into());
+        issue.body = spec_edit_fixture(SPEC_EDIT_LEGACY_FOOTER);
+        env.client.seed(issue);
+        env.client.corrupt_next_create_comment();
+
+        let mut out = String::new();
+        let content = "A fixture paragraph.\n\n".repeat(3600);
+        let error = run(&mut env, spec_edit_command("Original body", &content), &mut out)
+            .unwrap_err();
+        assert!(error.to_string().contains("readback"), "{error}");
+        let issue = fetched(&env, 7);
+        let prefix = spec_edit_fixture("");
+        let footer = issue.body.strip_prefix(&prefix).expect("restored section and exterior");
+        assert!(footer.ends_with("— PM of example\n"), "{footer}");
+        assert!(!footer.contains("session_id"), "{footer}");
+        assert!(!footer.contains("fixture-private-desktop-9946"), "{footer}");
+        assert!(issue.comments.is_empty());
+        assert_eq!(
+            env.client.call_log().iter().filter(|call| call.starts_with("patch_body")).count(),
+            2,
+        );
+    }
+
     #[test]
     fn issue_writes_stamp_the_agent_once_across_create_comment_and_edit() {
-        let (_tmp, mut env) = seeded_edit_env(&["bug"]);
+        let (tmp, mut env) = seeded_edit_env(&["bug"]);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
         env.github_writer = Some(session_writer());
         let mut out = String::new();
         let code = run(
@@ -11520,9 +11974,10 @@ mod tests {
         assert_eq!(code, 0, "{out}");
         let created = fetched(&env, 8);
         let body = created.body.clone();
+        assert!(!body.contains("77070000"));
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— Grok Build · session 77070000")
+                .filter(|line| line.trim() == "— Grok Build")
                 .count(),
             1,
             "{body}"
@@ -11541,11 +11996,12 @@ mod tests {
         assert_eq!(code, 0, "{out}");
         let comment = fetched(&env, 7).comments.pop().expect("comment");
         assert!(comment.body.contains("コメント"));
+        assert!(!comment.body.contains("77070000"));
         assert_eq!(
             comment
                 .body
                 .lines()
-                .filter(|line| line.trim() == "— Grok Build · session 77070000")
+                .filter(|line| line.trim() == "— Grok Build")
                 .count(),
             1
         );
@@ -11569,9 +12025,10 @@ mod tests {
         let edited = fetched(&env, 7);
         assert!(edited.body.starts_with("編集本文"));
         let body = edited.body.clone();
+        assert!(!body.contains("77070000"));
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— Grok Build · session 77070000")
+                .filter(|line| line.trim() == "— Grok Build")
                 .count(),
             1,
             "{body}"
@@ -15831,7 +16288,7 @@ esac
             .as_str()
             .expect("a refusal carries its reason");
         assert!(
-            detail.contains("other-host:other-user:1") && detail.contains("force: true"),
+            detail.contains("claimed by other-host (") && detail.contains("force: true"),
             "the reason names the holder and the override: {detail}"
         );
         assert_eq!(
@@ -17088,6 +17545,38 @@ esac
     }
 
     #[test]
+    fn scheduler_status_gives_the_pm_and_cli_the_current_wait() {
+        use crate::{task_state::TaskAgent, WindowProcessStatus};
+
+        let temp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut monitor = crate::SchedulerState::with_prefs(Default::default(), Default::default());
+        monitor.inbox = vec![serde_json::from_value(serde_json::json!({
+            "issue": { "number": 9167, "title": "A task", "labels": [], "state": "open" },
+            "state": "launched",
+        }))
+        .unwrap()];
+        let mut status = monitor.agent_status();
+        let reason = "claude usage limit reached \u{2014} resumes after 2026-12-27T08:17:00Z";
+        let agents = vec![
+            TaskAgent::new(WindowProcessStatus::Error, false, false, Some("Old failure")),
+            TaskAgent::new(WindowProcessStatus::Waiting, true, true, Some(reason)),
+        ];
+        status.task_agents = Some([(9167, agents)].into());
+        let mut output = serde_json::json!(status);
+        attach_task_standings(&repo, &mut status, &mut output);
+        assert_eq!(output["inbox"][0]["state"], "launched");
+        assert_eq!(
+            output["inbox"][0]["task"],
+            serde_json::json!({
+                "state": "stuck", "pause": "waits", "reason": reason, "next": "gwt"
+            })
+        );
+    }
+
+    #[test]
     fn scheduler_status_excludes_only_cache_proven_closed_board_owners() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
@@ -17130,6 +17619,7 @@ esac
             max_active_last_change: None,
             source: crate::SchedulerStatusSource::Daemon,
             active_launches_incomplete: false,
+            task_agents: Default::default(),
             queue: vec![2338],
             active_launches: vec![2338],
             occupied_slot_count: Some(1),
@@ -17200,6 +17690,7 @@ esac
             max_active_last_change: None,
             source: crate::SchedulerStatusSource::Daemon,
             active_launches_incomplete: false,
+            task_agents: Default::default(),
             queue: vec![2338],
             active_launches: Vec::new(),
             occupied_slot_count: Some(0),
@@ -17362,6 +17853,7 @@ esac
                 max_active_last_change: None,
                 source: crate::SchedulerStatusSource::Daemon,
                 active_launches_incomplete: false,
+                task_agents: Default::default(),
                 queue: vec![2338],
                 active_launches: Vec::new(),
                 occupied_slot_count: Some(0),
@@ -17498,6 +17990,7 @@ esac
             max_active_last_change: None,
             source: crate::SchedulerStatusSource::Daemon,
             active_launches_incomplete: false,
+            task_agents: Default::default(),
             queue: vec![2338],
             active_launches: Vec::new(),
             occupied_slot_count: Some(0),
@@ -22588,6 +23081,7 @@ command = "my-agent-cli"
             max_active_last_change: None,
             source: crate::SchedulerStatusSource::Daemon,
             active_launches_incomplete: false,
+            task_agents: Default::default(),
             queue: Vec::new(),
             active_launches: Vec::new(),
             occupied_slot_count: Some(0),

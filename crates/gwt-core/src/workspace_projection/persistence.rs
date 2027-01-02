@@ -12382,12 +12382,16 @@ pub fn workspace_work_event_from_board_entry(
     // Work title is preserved (the body must not become the title). The body is
     // retained only as `summary`. This stops "the summary is a status snapshot,
     // not what the Work is".
-    event.title = entry
+    // The history is a tracked file of the repository.
+    let title_summary = entry
         .title_summary
+        .as_deref()
+        .map(crate::public_identity::hide_private_places);
+    event.title = title_summary
         .clone()
         .or_else(|| Some(projection.title.clone()));
-    event.intent = entry.title_summary.clone();
-    event.summary = Some(entry.body.clone());
+    event.intent = title_summary;
+    event.summary = Some(crate::public_identity::hide_private_places(&entry.body));
     event.status_category = Some(match entry.kind {
         BoardEntryKind::Blocked => WorkspaceStatusCategory::Blocked,
         BoardEntryKind::Next
@@ -12484,9 +12488,15 @@ pub fn resolve_workspace_work_event_from_board_entry(
         work_item_id,
         entry.updated_at,
     );
-    event.title = non_empty_clone(entry.title_summary.as_deref());
-    event.intent = non_empty_clone(entry.title_summary.as_deref());
-    event.summary = non_empty_clone(Some(entry.body.as_str()));
+    let title_summary = entry
+        .title_summary
+        .as_deref()
+        .map(crate::public_identity::hide_private_places);
+    event.title = non_empty_clone(title_summary.as_deref());
+    event.intent = event.title.clone();
+    event.summary = non_empty_clone(Some(
+        crate::public_identity::hide_private_places(&entry.body).as_str(),
+    ));
     event.status_category = Some(match entry.kind {
         BoardEntryKind::Blocked => WorkspaceStatusCategory::Blocked,
         BoardEntryKind::Next

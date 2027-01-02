@@ -73,6 +73,42 @@ fn assert_issue_variables(payload: &serde_json::Value, number: u64) {
     assert_eq!(payload["variables"]["number"], number);
 }
 
+#[test]
+fn issue_body_update_permission_requires_an_explicit_issue_grant() {
+    let transport = FakeTransport::new();
+    for (kind, allowed) in [
+        ("Issue", serde_json::json!(true)),
+        ("Issue", serde_json::json!(false)),
+        ("Issue", serde_json::Value::Null),
+        ("PullRequest", serde_json::json!(true)),
+    ] {
+        transport.enqueue(ok_body(
+            &serde_json::json!({"data":{"repository":{"issue":{
+                "__typename": kind, "viewerCanUpdate": allowed
+            }}}}).to_string(),
+        ));
+    }
+    let client = client_with(transport);
+    let number = IssueNumber(2001);
+    assert!(client.viewer_can_update_issue(number).unwrap());
+    assert!(!client.viewer_can_update_issue(number).unwrap());
+    assert!(client.viewer_can_update_issue(number).is_err());
+    assert!(client.viewer_can_update_issue(number).is_err());
+
+    let recorded = client.transport().recorded();
+    assert_eq!(recorded.len(), 4);
+    for request in &recorded {
+        assert_eq!(request.method, HttpMethod::Post);
+        assert_eq!(request.url, "https://api.github.com/graphql");
+        let payload: serde_json::Value =
+            serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+        assert_issue_variables(&payload, number.0);
+        let query = payload["query"].as_str().unwrap();
+        assert!(query.trim_start().starts_with("query("));
+        assert!(graphql_mentions_field(query, "viewerCanUpdate"));
+    }
+}
+
 fn created(body: &str) -> HttpResponse {
     HttpResponse {
         status: 201,
@@ -163,6 +199,164 @@ fn fetch_collects_comments_beyond_first_hundred() {
         serde_json::from_str(requests[1].body.as_deref().unwrap()).unwrap();
     assert_eq!(second["variables"]["after"], "page-1");
     assert!(second["query"].as_str().unwrap().contains("after:$after"));
+}
+
+#[test]
+fn staged_cleanup_rejects_reference_only_on_a_later_page_with_the_same_timestamp() {
+    let later_body =
+        cleanup_fixture_issue_body().replace("tasks=body", "tasks=body\nnotes=comment:11");
+    assert_staged_cleanup_pages(Some(&later_body), "T1", Some("Issue body"));
+}
+
+#[test]
+fn staged_cleanup_rejects_later_page_with_a_different_issue_timestamp() {
+    assert_staged_cleanup_pages(
+        Some(cleanup_fixture_issue_body()),
+        "T2",
+        Some("Issue update time"),
+    );
+}
+
+#[test]
+fn staged_cleanup_requires_the_issue_body_on_every_page() {
+    assert_staged_cleanup_pages(None, "T1", Some("Issue body"));
+}
+
+#[test]
+fn staged_cleanup_compares_all_consistent_comment_pages_before_deleting() {
+    assert_staged_cleanup_pages(Some(cleanup_fixture_issue_body()), "T1", None);
+}
+
+fn cleanup_fixture_issue_body() -> &'static str {
+    "<!-- gwt-spec id=7 version=1 -->\n<!-- sections:\ntasks=body\n-->\n\n<!-- artifact:tasks BEGIN -->\nOriginal tasks\n<!-- artifact:tasks END -->\n"
+}
+
+fn staged_cleanup_issue_page(
+    body: Option<&str>,
+    updated_at: &str,
+    comments: serde_json::Value,
+    next_cursor: Option<&str>,
+) -> HttpResponse {
+    ok_body(
+        &serde_json::json!({"data":{"repository":{"issue":{
+            "__typename": "Issue", "number":7, "title":"SPEC 7", "state":"OPEN",
+            "body":body, "updatedAt":updated_at,
+            "comments":{"nodes":comments,"pageInfo":{
+                "hasNextPage":next_cursor.is_some(), "endCursor":next_cursor
+            }}
+        }}}})
+        .to_string(),
+    )
+}
+
+fn assert_staged_cleanup_pages(later_body: Option<&str>, later_time: &str, reason: Option<&str>) {
+    let transport = FakeTransport::new();
+    let original = cleanup_fixture_issue_body();
+    for _ in 0..2 {
+        transport.enqueue(staged_cleanup_issue_page(
+            Some(original),
+            "T1",
+            serde_json::json!([]),
+            None,
+        ));
+    }
+    transport.enqueue(created(
+        r#"{"id":11,"body":"staged fragment","updated_at":"C1"}"#,
+    ));
+    transport.enqueue(HttpResponse {
+        status: 422,
+        headers: Vec::new(),
+        body: r#"{"message":"second part was refused"}"#.into(),
+    });
+    transport.enqueue(staged_cleanup_issue_page(
+        Some(original),
+        "T1",
+        serde_json::json!([]),
+        Some("next"),
+    ));
+    transport.enqueue(staged_cleanup_issue_page(
+        later_body,
+        later_time,
+        serde_json::json!([{"databaseId":11,"body":"staged fragment","updatedAt":"C1"}]),
+        None,
+    ));
+    if reason.is_none() {
+        transport.enqueue(HttpResponse {
+            status: 204,
+            headers: Vec::new(),
+            body: String::new(),
+        });
+    }
+    transport.enqueue(staged_cleanup_issue_page(
+        Some(original),
+        "T1",
+        serde_json::json!([]),
+        None,
+    ));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ops = gwt_github::SpecOps::new(
+        client_with(transport),
+        gwt_github::Cache::new(tmp.path().to_path_buf()),
+    );
+    let error = ops
+        .write_section(
+            IssueNumber(7),
+            &gwt_github::sections::SectionName("tasks".into()),
+            &"A staged fixture line.\n\n".repeat(4000),
+        )
+        .unwrap_err();
+    let requests = ops.client().transport().recorded();
+    let deletes = requests
+        .iter()
+        .filter(|request| request.method == HttpMethod::Delete)
+        .collect::<Vec<_>>();
+    if let Some(reason) = reason {
+        assert!(deletes.is_empty(), "{deletes:?}");
+        let gwt_github::SpecOpsError::StagedCleanupIncomplete { cause, details } = error else {
+            panic!("expected the original failure and cleanup details, got {error}");
+        };
+        assert!(
+            matches!(cause.as_ref(), gwt_github::SpecOpsError::Api(_)),
+            "{cause}"
+        );
+        assert!(
+            details.contains("comment:11") && details.contains(reason),
+            "{details}"
+        );
+    } else {
+        assert!(matches!(error, gwt_github::SpecOpsError::Api(_)), "{error}");
+        assert_eq!(deletes.len(), 1, "{requests:?}");
+        assert!(deletes[0].url.ends_with("/issues/comments/11"));
+    }
+    assert_eq!(requests[5].method, HttpMethod::Post);
+    let request: serde_json::Value =
+        serde_json::from_str(requests[5].body.as_deref().unwrap()).unwrap();
+    assert_eq!(request["variables"]["after"], "next");
+}
+
+#[test]
+fn ordinary_issue_fetch_preserves_its_behavior_when_useful_comment_pages_are_available() {
+    let transport = FakeTransport::new();
+    let original = cleanup_fixture_issue_body();
+    transport.enqueue(staged_cleanup_issue_page(
+        Some(original),
+        "T1",
+        serde_json::json!([]),
+        Some("next"),
+    ));
+    transport.enqueue(staged_cleanup_issue_page(
+        Some("A later Issue body"),
+        "T2",
+        serde_json::json!([{"databaseId":11,"body":"staged fragment","updatedAt":"C1"}]),
+        None,
+    ));
+    let client = client_with(transport);
+    let FetchResult::Updated(snapshot) = client.fetch(IssueNumber(7), None).unwrap() else {
+        panic!("the normal read is unconditional");
+    };
+    assert_eq!(snapshot.body, original);
+    assert_eq!(snapshot.comments[0].id, CommentId(11));
 }
 
 #[test]

@@ -13,6 +13,8 @@ import { parseHTML } from "linkedom";
 
 import { mountHubApp } from "../hub-app.js";
 import { HOME_HISTORY_LIMIT, conversationHistory } from "../home-conversation.js";
+import { clockOf, dateAndClock } from "../time-format.js";
+import { timeLabel } from "../../web-mobile/project.js";
 
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const alpha = { id: "tab-a", project_key: "0123456789abcdef", title: "Alpha", kind: "git" };
@@ -126,6 +128,66 @@ test("the short answer of a PM to what the person wrote is not folded, also behi
   assert.deepEqual(folds.map(node => node.querySelector("summary").textContent.replace(/PM(?!,).*$/, "PM")), ["Checked 3 times, nothing newBeta PM, Alpha PM"]);
   const shown = [...document.querySelectorAll(".gwt-home__timeline > .gwt-home__msg .gwt-home__words")].map(node => node.textContent).slice(1);
   assert.deepEqual(shown, ["Any new?", "No change.", "I look now.", "Nothing new."]);
+});
+
+// SPEC pm-conversation-home FR-062 (AC-063), Issue #9954.
+const timesOf = root => [...root.querySelectorAll(".gwt-home__msg:not([data-home-greeting])")].map(node => ({
+  words: node.querySelector(".gwt-home__words")?.textContent, name: node.querySelector(".gwt-home__meta-name")?.textContent ?? null,
+  at: node.querySelector("time")?.textContent ?? null, outside: !node.querySelector(".gwt-home__words time"),
+}));
+test("every message of both sides says by the clock when it was said, and only the first of a run its name", async () => {
+  const { document, load } = fixture();
+  const night = new Date();
+  night.setHours(0, 1, 0, 0);
+  const today = night.toISOString(), before = minutes => new Date(night - minutes * 60_000).toISOString();
+  const messages = [
+    { id: "m1", role: "user", text: "First", timestamp: before(5) }, { id: "m2", role: "user", text: "Second", timestamp: before(4) },
+    { id: "m3", role: "assistant", text: "Third", timestamp: before(3) }, { id: "m4", role: "assistant", text: "Fourth", timestamp: today },
+    { id: "m5", role: "assistant", text: "Fifth" },
+  ];
+  const conversation = [project(alpha, [], { conversation: { availability: "ready", messages } })];
+  const expected = [
+    { words: "First", name: "You", at: dateAndClock(before(5)) }, { words: "Second", name: null, at: dateAndClock(before(4)) },
+    { words: "Third", name: "Alpha PM", at: dateAndClock(before(3)) }, { words: "Fourth", name: null, at: clockOf(today) },
+  ].map(line => ({ ...line, outside: true }));
+  load([alpha], conversation);
+  await settle();
+  const shown = () => timesOf(document);
+  assert.deepEqual(shown().filter(({ words }) => words !== "Fifth"), expected);
+  assert.equal(shown().find(({ words }) => words === "Fifth").at, null, "a time that is not known is not made up");
+  load([alpha], conversation);
+  await settle();
+  assert.deepEqual(shown().filter(({ words }) => words !== "Fifth"), expected, "the same after the history was read again");
+
+  // The phone writes the same moment in its own way: "12:01 AM", or the day.
+  const minute = label => new Date(`2026-01-01 ${label.replace(/\s/g, " ")}`).getTime();
+  assert.equal(minute(timeLabel(today)), minute(shown().find(({ words }) => words === "Fourth").at));
+  assert.ok(shown().find(({ words }) => words === "First").at.startsWith(`${timeLabel(before(5))}, `));
+});
+
+test("a PM message without a time does not borrow the one of the message it answers", async () => {
+  const { app, document, load, sends, socket } = fixture();
+  load([alpha], [project(alpha, [])]);
+  app.home.actions.submit("Any news?", alpha.project_key);
+  socket.deliver({ kind: "pane_send_result", request_id: sends()[0].request_id, ok: true });
+  const messages = [{ id: "q", role: "user", text: "Any news?" }, { id: "a", role: "assistant", text: "Two tasks are merged." }];
+  load([alpha], [project(alpha, [], { names: { q: sends()[0].name }, conversation: { availability: "ready", messages } })]);
+  await settle();
+  const [mine, reply] = timesOf(document);
+  assert.deepEqual([mine.words, Boolean(mine.at)], ["Any news?", true], "when it was sent from here is known");
+  assert.deepEqual([reply.words, reply.at], ["Two tasks are merged.", null]);
+});
+
+test("a question and its answer say by the clock when they were", async () => {
+  const { home, load, answers, socket, topics } = fixture();
+  load([alpha], [project(alpha, [dNew])]);
+  const meta = topics()[0].querySelector(".gwt-home__meta");
+  assert.match(meta.textContent, /asked 26 minutes ago/);
+  assert.match(meta.querySelector("time").textContent, /^(\w+ \d+, (\d{4}, )?)?\d\d:\d\d$/);
+  await click(topics()[0].querySelector('[data-home-option="0"]'));
+  socket.deliver({ kind: "decision_result", id: alpha.project_key, request_id: answers()[0].request_id, decision_id: "d-new", action: "answer", ok: true, error: null, decisions: queue([]) });
+  await settle();
+  assert.match(home().querySelector("[data-home-answered] time").textContent, /^\d\d:\d\d$/);
 });
 
 // SPEC decision-queue FR-031 (AC-020).

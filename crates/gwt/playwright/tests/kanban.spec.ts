@@ -1148,7 +1148,7 @@ test.describe("Issue Bridge load recovery", () => {
 
     const issueSurface = page.locator(".surface-knowledge");
     await expect(issueSurface.locator('[data-issue-number="3098"] .task-row__state')).toHaveText("Error");
-    await expect(issueSurface.locator('[data-issue-number="3098"] [data-key="reason"]')).toHaveText("Agent failed");
+    await expect(issueSurface.locator('[data-issue-number="3098"] [data-key="reason"]')).toHaveText("The agent reported an error without any details.");
 
     // Issue #5284: the outage button opens the center item and outranks
     // whichever per-issue launch first occupied `last_error`.

@@ -4,6 +4,7 @@ pub mod recovery;
 
 use std::{
     fs, io,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -209,6 +210,7 @@ pub fn launch_config_to_go_on(
             crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV.to_string(),
             scratch.to_string_lossy().into_owned(),
         );
+        config.keep_waits_short();
         config.suppress_execution_control = true;
     }
     if session.review_dispatch {
@@ -362,7 +364,10 @@ struct NamedIssueRecord {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     name: String,
     provider: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publication: Option<WriterPublication>,
     phase: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pr_number: Option<u64>,
@@ -374,13 +379,32 @@ struct NamedIssueRecord {
     pm_session_id: Option<String>,
 }
 
+/// Scoped to one published body. This identifies a writer for deduplication
+/// only. It does not attest to their authority to perform an operation.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WriterPublication {
+    scope: uuid::Uuid,
+    writer: String,
+}
+
+impl WriterPublication {
+    fn new(scope: uuid::Uuid, machine: &gwt_core::sharing::MachineId, session: &str) -> Self {
+        let writer = gwt_core::public_identity::marker(
+            machine,
+            &format!("gwt GitHub body writer\n{scope}\n{session}"),
+        );
+        Self { scope, writer }
+    }
+}
+
 /// Who is writing a GitHub Issue or PR body (Issue #7707). Everyone writes
 /// with one GitHub account, so the body names the session and its PM.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GithubWriter {
     /// Only a body from the time when agents had names has one.
     pub name: String,
-    /// The tool of an agent, or the computer of a PM.
+    /// The tool of an agent. A PM has `gwt` here: which computer it runs on is
+    /// nothing for a public text.
     pub detail: String,
     pub role: GithubWriterRole,
     pub session_id: String,
@@ -398,6 +422,9 @@ pub enum GithubWriterRole {
     Issues,
 }
 
+/// What a writer without a tool of its own is called.
+const NO_TOOL: &str = "gwt";
+
 /// Enough of a session ID to find the session.
 pub(crate) fn short_session(id: &str) -> String {
     id.chars().take(8).collect()
@@ -405,6 +432,21 @@ pub(crate) fn short_session(id: &str) -> String {
 
 impl GithubWriter {
     fn visible_line(&self) -> String {
+        let pm = match &self.project {
+            Some(project) => format!("PM of {project}"),
+            None => "PM".to_string(),
+        };
+        match self.role {
+            GithubWriterRole::Issues => "— gwt Issues".to_string(),
+            GithubWriterRole::Pm => format!("— {pm}"),
+            GithubWriterRole::Agent if self.pm_session_id.is_some() || self.project.is_some() => {
+                format!("— {} · {pm}", self.detail)
+            }
+            GithubWriterRole::Agent => format!("— {}", self.detail),
+        }
+    }
+
+    fn legacy_visible_line(&self) -> String {
         let session = short_session(&self.session_id);
         let pm = match &self.project {
             Some(project) => format!("PM of {project}"),
@@ -415,9 +457,7 @@ impl GithubWriter {
             GithubWriterRole::Agent if !self.name.is_empty() => {
                 format!("— {}（{}）", self.name, self.detail)
             }
-            GithubWriterRole::Pm if !self.name.is_empty() => {
-                format!("— PM {}（{}）", self.name, self.detail)
-            }
+            GithubWriterRole::Pm if !self.name.is_empty() => format!("— PM {}", self.name),
             GithubWriterRole::Agent => match &self.pm_session_id {
                 Some(id) => format!(
                     "— {} · session {session} · {pm} (session {})",
@@ -426,7 +466,7 @@ impl GithubWriter {
                 ),
                 None => format!("— {} · session {session}", self.detail),
             },
-            GithubWriterRole::Pm => format!("— {pm} ({}) · session {session}", self.detail),
+            GithubWriterRole::Pm => format!("— {pm} · session {session}"),
         }
     }
 
@@ -461,14 +501,14 @@ pub fn github_writer_for_session(repo: &Path, session: &gwt_agent::Session) -> G
         .flatten()
         .map(|(_, name)| name);
     let detail = if is_pm {
-        crate::process::current_hostname()
+        String::new()
     } else {
         session.display_name.trim().to_string()
     };
     GithubWriter {
         name: String::new(),
         detail: if detail.is_empty() {
-            "gwt".to_string()
+            NO_TOOL.to_string()
         } else {
             detail
         },
@@ -526,57 +566,385 @@ fn registered_pm_session(repo: &Path) -> Option<String> {
     .map(|registration| registration.session_id)
 }
 
-/// Append one writer signature. The same writer is not added twice, and of
-/// several later writers only the last one stays beside the first.
-pub fn stamp_github_body(body: &str, writer: Option<&GithubWriter>) -> String {
-    let Some(writer) = writer else {
-        return body.to_string();
-    };
-    let visible = writer.visible_line();
-    let already_signed = body.lines().any(|line| line.trim() == visible)
-        || (!writer.session_id.is_empty()
-            && named_records_in(body)
-                .iter()
-                .any(|record| record.session_id == writer.session_id));
-    if already_signed {
-        return body.to_string();
-    }
-    let record = NamedIssueRecord {
-        name: writer.name.clone(),
-        provider: writer.detail.clone(),
-        session_id: writer.session_id.clone(),
-        phase: writer.phase.clone(),
-        pr_number: None,
-        role: Some(writer.role_token().to_string()),
-        project: writer.project.clone(),
-        pm_session_id: writer.pm_session_id.clone(),
-    };
-    let metadata = serde_json::to_string(&record).expect("github writer metadata serializes");
-    let kept = without_last_editor(body);
-    let trimmed = kept.trim_end();
-    if trimmed.is_empty() {
-        format!("{NAMED_ACTIVITY_PREFIX}{metadata} -->\n{visible}\n")
+/// github-identity-separation FR-023 AC-022. Public signatures carry only
+/// the role, tool and the document's own writer labels.
+pub fn stamp_github_body(body: &str, writer: Option<&GithubWriter>) -> io::Result<String> {
+    let (content, records) = split_github_body(body)?;
+    stamp_github_writers(&content, records, writer)
+}
+
+/// Prepare persisted sections of a completion comment for publication again.
+pub(crate) fn refresh_github_stamp(body: &str) -> io::Result<String> {
+    let (content, records) = split_github_body(body)?;
+    if records.iter().any(has_legacy_writer_identity) {
+        stamp_github_writers(&content, records, None)
     } else {
-        format!("{trimmed}\n\n{NAMED_ACTIVITY_PREFIX}{metadata} -->\n{visible}\n")
+        crate::process::public_text(body)
     }
 }
 
-/// `body` without the signature of its latest editor. The first writer's
-/// stays, so a body that many sessions edit does not grow with each of them.
-fn without_last_editor(body: &str) -> String {
-    let lines: Vec<&str> = body.lines().collect();
-    let written = lines
+/// The fetched body owns the original and most recent writer records. The
+/// replacement supplies the prose and is also checked for unsafe old stamps.
+pub fn stamp_edited_github_body(
+    body: &str,
+    previous: &str,
+    writer: Option<&GithubWriter>,
+) -> io::Result<String> {
+    let (content, _) = split_github_body(body)?;
+    let (_, records) = split_github_body(previous)?;
+    stamp_github_writers(&content, records, writer)
+}
+
+fn stamp_github_writers(
+    content: &str,
+    records: Vec<NamedIssueRecord>,
+    writer: Option<&GithubWriter>,
+) -> io::Result<String> {
+    let needs_identity = writer.is_some_and(|writer| !writer.session_id.is_empty())
+        || records.iter().any(|record| !record.session_id.is_empty());
+    let machine = needs_identity.then(crate::request_task_sharing::this_machine)
+        .transpose()
+        .map_err(|error| io::Error::new(error.kind(), format!("load the GitHub writer identity: {error}")))?;
+    let signed = sign_github_body(content, records, writer, machine.as_ref());
+    crate::process::public_text(&signed)
+}
+
+fn sign_github_body(
+    content: &str,
+    mut records: Vec<NamedIssueRecord>,
+    writer: Option<&GithubWriter>,
+    machine: Option<&gwt_core::sharing::MachineId>,
+) -> String {
+    if let Some(writer) = writer {
+        let mut first_or_last = records.first().into_iter().chain(records.last());
+        if !first_or_last.any(|record| {
+            record_matches_writer(record, &writer.session_id, machine)
+                || (writer.role == GithubWriterRole::Issues
+                    && record.role.as_deref() == Some("issues"))
+        }) {
+            records.push(NamedIssueRecord {
+                provider: writer.detail.clone(),
+                session_id: writer.session_id.clone(),
+                phase: writer.phase.clone(),
+                role: Some(writer.role_token().to_string()),
+                project: writer.project.clone(),
+                ..Default::default()
+            });
+        }
+    }
+    render_github_body(content, records, machine)
+}
+
+fn split_github_body(body: &str) -> io::Result<(String, Vec<NamedIssueRecord>)> {
+    let mut lines = body.lines().peekable();
+    let mut content = Vec::new();
+    let mut records = Vec::new();
+    while let Some(line) = lines.next() {
+        if let Some(record) = named_record_in(line) {
+            if lines.peek().is_some_and(|line| writer_visible_line_matches(line, &record)) {
+                lines.next();
+            }
+            records.push(record);
+        } else {
+            if writer_marker_offsets(line).next().is_some() || looks_legacy_writer_line(line) {
+                return Err(unrecognized_writer_stamp());
+            }
+            content.push(line);
+        }
+    }
+    if records.is_empty() {
+        return Ok((body.to_owned(), records));
+    }
+    let mut content = content.join("\n");
+    if contains_writer_session(&content, &records) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the GitHub body still contains a legacy writer's session identity",
+        ));
+    }
+    if body.ends_with('\n') {
+        content.push('\n');
+    }
+    Ok((content, records))
+}
+
+fn contains_writer_session(content: &str, records: &[NamedIssueRecord]) -> bool {
+    records.iter().any(|record| {
+        [Some(record.session_id.as_str()), record.pm_session_id.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(short_session)
+            .any(|short| short.chars().count() == 8 && content.contains(&short))
+    })
+}
+
+/// github-identity-separation FR-054. A copied signature does not identify
+/// the Board author. Remove only complete pairs, even inside quoted text,
+/// and report whether the original carried a legacy identity.
+pub(crate) fn board_post_content(body: &str) -> io::Result<(String, bool)> {
+    let mut content = String::new();
+    let mut records = Vec::new();
+    let mut lines = writer_stamp_lines(body);
+    while let Some((range, line)) = lines.next() {
+        if writer_marker_offsets(line).next().is_some() {
+            let marker = line.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
+            let record = named_record_in(marker).ok_or_else(unrecognized_writer_stamp)?;
+            let (_, label) = lines.next().ok_or_else(unrecognized_writer_stamp)?;
+            if !writer_visible_line_matches(label, &record) {
+                return Err(unrecognized_writer_stamp());
+            }
+            records.push(record);
+        } else if looks_legacy_writer_line(line) {
+            return Err(unrecognized_writer_stamp());
+        } else {
+            content.push_str(&body[range]);
+        }
+    }
+    // An empty post cannot be decoded to confirm a write after a lost reply.
+    if content.trim().is_empty() || contains_writer_session(&content, &records) {
+        return Err(unrecognized_writer_stamp());
+    }
+    Ok((content, records.iter().any(has_legacy_writer_identity)))
+}
+
+fn has_legacy_writer_identity(record: &NamedIssueRecord) -> bool {
+    !record.session_id.is_empty()
+        || !record.name.is_empty()
+        || record.pm_session_id.is_some()
+        || (record.role.as_deref() == Some("pm") && record.provider != NO_TOOL)
+}
+
+fn writer_visible_line_matches(line: &str, record: &NamedIssueRecord) -> bool {
+    let writer = writer_from_record(record);
+    let public = writer.visible_line();
+    let legacy_session = short_session(&record.session_id);
+    let line = visible_stamp_text(line);
+    [
+        writer.legacy_visible_line(),
+        format!("{public} · session {legacy_session}"),
+        format!("{public} ({}) · session {legacy_session}", record.provider),
+        format!("{public} · Writer 1"),
+        format!("{public} · Writer 2"),
+        public,
+    ]
+    .iter()
+    .any(|known| visible_stamp_text(known) == line)
+}
+
+fn writer_marker_offsets(body: &str) -> impl Iterator<Item = usize> + '_ {
+    body.match_indices("<!--").filter_map(|(offset, marker)| {
+        body[offset + marker.len()..]
+            .trim_start()
+            .starts_with("gwt-agent-work")
+            .then_some(offset)
+    })
+}
+
+fn looks_legacy_writer_line(line: &str) -> bool {
+    visible_stamp_text(line).strip_prefix("— ").is_some_and(|line| {
+        [" · session ", " (session ", "（session "]
+            .iter()
+            .any(|label| line.contains(label))
+    })
+}
+
+fn unrecognized_writer_stamp() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "the GitHub body contains an unrecognized writer stamp; remove or correct it before publishing",
+    )
+}
+
+fn writer_example_ranges(body: &str) -> Vec<Range<usize>> {
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for (event, range) in Parser::new(body).into_offset_iter() {
+        if matches!(
+            event,
+            Event::Start(Tag::BlockQuote(_) | Tag::CodeBlock(_)) | Event::Code(_)
+        ) {
+            // Markdown emits outer blocks before the examples they contain.
+            if let Some(previous) = ranges.last_mut().filter(|previous| previous.end >= range.start) {
+                previous.end = previous.end.max(range.end);
+            } else {
+                ranges.push(range);
+            }
+        }
+    }
+    ranges
+}
+
+fn in_writer_example(ranges: &[Range<usize>], offset: usize) -> bool {
+    ranges
+        .get(ranges.partition_point(|range| range.end <= offset))
+        .is_some_and(|range| range.contains(&offset))
+}
+
+fn writer_stamp_lines(body: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    body.split_inclusive('\n').scan(0, |offset, line| {
+        let start = *offset;
+        *offset += line.len();
+        Some((start..*offset, line.trim_end_matches(['\r', '\n'])))
+    })
+}
+
+/// A section supplies document content. Writer metadata belongs to the
+/// publication itself, except when quoted as an example.
+pub(crate) fn validate_github_spec_section(body: &str) -> io::Result<()> {
+    let examples = writer_example_ranges(body);
+    if writer_marker_offsets(body).any(|offset| !in_writer_example(&examples, offset))
+        || writer_stamp_lines(body).any(|(range, line)| {
+            !in_writer_example(&examples, range.start + line.len() - line.trim_start().len())
+                && looks_legacy_writer_line(line)
+        })
+    {
+        return Err(unrecognized_writer_stamp());
+    }
+    Ok(())
+}
+
+/// A SPEC section update may resend the Issue body with its existing stamp.
+/// Only a recognized trailing legacy stamp can be corrected in that write.
+pub(crate) fn prepare_spec_github_body(
+    body: &str,
+    authorize_correction: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Option<String>> {
+    let examples = writer_example_ranges(body);
+    let mut markers = writer_marker_offsets(body)
+        .filter(|offset| !in_writer_example(&examples, *offset))
+        .peekable();
+    let mut lines = writer_stamp_lines(body);
+    let mut stamps = Vec::new();
+    while let Some((range, line)) = lines.next() {
+        if markers.peek().is_some_and(|offset| *offset < range.end) {
+            let marker = markers.next().expect("writer marker was just found");
+            let record = named_record_in(line)
+                .filter(|_| marker == range.start)
+                .ok_or_else(unrecognized_writer_stamp)?;
+            let (label_range, label) = lines.next().ok_or_else(unrecognized_writer_stamp)?;
+            if in_writer_example(&examples, label_range.start)
+                || !writer_visible_line_matches(label, &record)
+                || markers.peek().is_some_and(|offset| *offset < label_range.end)
+            {
+                return Err(unrecognized_writer_stamp());
+            }
+            stamps.push((range.start..label_range.end, record));
+        } else if !in_writer_example(&examples, range.start + line.len() - line.trim_start().len())
+            && looks_legacy_writer_line(line)
+        {
+            return Err(unrecognized_writer_stamp());
+        }
+    }
+
+    if !stamps.iter().any(|(_, record)| has_legacy_writer_identity(record)) {
+        return Ok(None);
+    }
+    let start = stamps[0].0.start;
+    let end = stamps.last().expect("legacy writer stamp exists").0.end;
+    if stamps.len() > 2
+        || stamps
+            .windows(2)
+            .any(|pair| !body[pair[0].0.end..pair[1].0.start].trim().is_empty())
+        || !body[end..].trim().is_empty()
+        || stamps.iter().any(|(_, record)| {
+            [Some(record.session_id.as_str()), record.pm_session_id.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(short_session)
+                .filter(|short| short.chars().count() == 8)
+                .any(|short| {
+                    body[..start].match_indices(&short)
+                        .any(|(offset, _)| !in_writer_example(&examples, offset))
+                })
+        })
+    {
+        return Err(unrecognized_writer_stamp());
+    }
+
+    authorize_correction()?;
+    let records = stamps.into_iter().map(|(_, record)| record).collect();
+    let footer = stamp_github_writers("", records, None)?;
+    Ok(Some(format!("{}{footer}{}", &body[..start], &body[end..])))
+}
+
+fn visible_stamp_text(line: &str) -> String {
+    line.trim()
+        .trim_start_matches(|c: char| c == '>' || c.is_whitespace())
+        .replace(['*', '_', '~', '`'], "")
+        .trim()
+        .to_owned()
+}
+
+fn render_github_body(
+    content: &str,
+    mut records: Vec<NamedIssueRecord>,
+    machine: Option<&gwt_core::sharing::MachineId>,
+) -> String {
+    if records.is_empty() {
+        return content.to_owned();
+    }
+    if records.len() > 2 {
+        records.drain(1..records.len() - 1);
+    }
+    let scope = records
         .iter()
-        .enumerate()
-        .filter_map(|(at, line)| Some((at, named_record_in(line)?)))
-        .skip(1)
-        .filter(|(_, record)| record.phase == "write");
-    let Some((at, record)) = written.last() else {
-        return body.to_string();
-    };
-    let visible = writer_from_record(&record).visible_line();
-    let end = at + 1 + usize::from(lines.get(at + 1).is_some_and(|line| line.trim() == visible));
-    [&lines[..at], &lines[end..]].concat().join("\n")
+        .find_map(|record| record.publication.as_ref().map(|record| record.scope))
+        .unwrap_or_else(uuid::Uuid::new_v4);
+    let mut result = content.trim_end().to_owned();
+    if !result.is_empty() {
+        result.push_str("\n\n");
+    }
+    let multiple_writers = records.len() > 1;
+    for (index, record) in records.into_iter().enumerate() {
+        let record = public_writer_record(record, scope, machine);
+        let metadata = serde_json::to_string(&record)
+            .expect("github writer metadata serializes")
+            .replace("--", "\\u002d\\u002d");
+        let label = writer_from_record(&record).visible_line();
+        let writer = if multiple_writers {
+            format!(" · Writer {}", index + 1)
+        } else {
+            String::new()
+        };
+        result.push_str(&format!("{NAMED_ACTIVITY_PREFIX}{metadata} -->\n{label}{writer}\n"));
+    }
+    result
+}
+
+fn public_writer_record(
+    mut record: NamedIssueRecord,
+    scope: uuid::Uuid,
+    machine: Option<&gwt_core::sharing::MachineId>,
+) -> NamedIssueRecord {
+    if record.publication.is_none() && !record.session_id.is_empty() {
+        record.publication = machine.map(|machine| {
+            WriterPublication::new(scope, machine, &record.session_id)
+        });
+    }
+    if record.role.as_deref() == Some("pm") {
+        record.provider = NO_TOOL.to_string();
+    }
+    record.name.clear();
+    record.session_id.clear();
+    record.pm_session_id = None;
+    record
+}
+
+fn record_matches_writer(
+    record: &NamedIssueRecord,
+    session: &str,
+    machine: Option<&gwt_core::sharing::MachineId>,
+) -> bool {
+    if session.is_empty() {
+        return false;
+    }
+    if record.session_id == session {
+        return true;
+    }
+    record.publication.as_ref().zip(machine).is_some_and(|(record, machine)| {
+        WriterPublication::new(record.scope, machine, session).writer == record.writer
+    })
 }
 
 fn named_record(
@@ -606,16 +974,6 @@ fn named_record_in(line: &str) -> Option<NamedIssueRecord> {
 
 fn named_records_in(body: &str) -> Vec<NamedIssueRecord> {
     body.lines().filter_map(named_record_in).collect()
-}
-
-fn named_record_from_body(body: &str) -> Option<NamedIssueRecord> {
-    named_records_in(body).into_iter().next_back()
-}
-
-pub(crate) fn github_body_is_stamped_by_pm(body: &str, session_id: &str) -> bool {
-    named_record_from_body(body).is_some_and(|record| {
-        record.session_id == session_id && record.role.as_deref() == Some("pm")
-    })
 }
 
 fn writer_from_record(record: &NamedIssueRecord) -> GithubWriter {
@@ -653,20 +1011,25 @@ fn record_named_comment<C: gwt_github::IssueClient + ?Sized>(
             ))
         }
     };
+    let machine = crate::request_task_sharing::this_machine()
+        .map_err(|error| gwt_github::ApiError::Unexpected(format!("record GitHub activity: {error}")))?;
     let told = snapshot
         .comments
         .iter()
         .flat_map(|comment| named_records_in(&comment.body))
         .rfind(|existing| existing.phase == record.phase && existing.pr_number == record.pr_number)
         .is_some_and(|last| {
-            last.session_id == record.session_id
+            record_matches_writer(&last, &record.session_id, Some(&machine))
                 // Starting the same tool again is no news.
                 || (record.phase == ASSIGNMENT && last.provider == record.provider)
         });
     if told {
         return Ok(false);
     }
-    let metadata = serde_json::to_string(&record).expect("named Issue metadata serializes");
+    let record = public_writer_record(record, uuid::Uuid::new_v4(), Some(&machine));
+    let metadata = serde_json::to_string(&record)
+        .expect("named Issue metadata serializes")
+        .replace("--", "\\u002d\\u002d");
     let body = format!("{NAMED_ACTIVITY_PREFIX}{metadata} -->\n\n{narrative}\n");
     if record.phase == COMPLETED {
         // The merge and the certification go on in the same comment.
@@ -703,7 +1066,7 @@ pub fn record_named_issue_assignment<C: gwt_github::IssueClient + ?Sized>(
     if previous_tool == Some(record.provider.as_str()) {
         return Ok(false);
     }
-    let who = session_label(&record);
+    let who = &record.provider;
     let narrative = match (previous_tool, crate::narrative::in_japanese()) {
         (Some(previous), true) => format!("{previous} から {who}に引き継ぎ。"),
         (Some(previous), false) => format!("Handed over from {previous} to {who}."),
@@ -711,15 +1074,6 @@ pub fn record_named_issue_assignment<C: gwt_github::IssueClient + ?Sized>(
         (None, false) => format!("{who} started to work on it."),
     };
     record_named_comment(client, session, record, &narrative)
-}
-
-fn session_label(record: &NamedIssueRecord) -> String {
-    let (tool, session) = (&record.provider, short_session(&record.session_id));
-    if crate::narrative::in_japanese() {
-        format!("{tool}（session {session}）")
-    } else {
-        format!("{tool} (session {session})")
-    }
 }
 
 /// Name the producing session in the owner's append-only GitHub history.
@@ -735,7 +1089,7 @@ pub fn record_named_issue_activity<C: gwt_github::IssueClient + ?Sized>(
     let Some(record) = named_record(session, phase, pr_number) else {
         return Ok(false);
     };
-    let who = session_label(&record);
+    let who = &record.provider;
     let narrative = match (activity, crate::narrative::in_japanese()) {
         (NamedIssueActivity::PrCreated { number }, true) => {
             format!("{who}が PR #{number} を作成。")
@@ -750,13 +1104,10 @@ pub fn record_named_issue_activity<C: gwt_github::IssueClient + ?Sized>(
 }
 
 /// Keep the producing session with the PR, independent of a live pane.
-pub fn with_named_pr_author(body: &str, session: Option<&gwt_agent::Session>) -> String {
-    let Some(session) = session else {
-        return body.to_string();
+pub fn with_named_pr_author(body: &str, session: Option<&gwt_agent::Session>) -> io::Result<String> {
+    let Some(session) = session.filter(|session| !session.review_dispatch) else {
+        return stamp_github_body(body, None);
     };
-    if session.review_dispatch {
-        return body.to_string();
-    }
     let repo = session
         .project_state_root
         .as_deref()
@@ -764,16 +1115,6 @@ pub fn with_named_pr_author(body: &str, session: Option<&gwt_agent::Session>) ->
     let mut writer = github_writer_for_session(repo, session);
     writer.phase = "pr_author".to_string();
     stamp_github_body(body, Some(&writer))
-}
-
-pub fn preserve_named_pr_author(body: &str, previous: &str) -> String {
-    let Some(record) = named_records_in(previous)
-        .into_iter()
-        .find(|record| record.phase == "pr_author")
-    else {
-        return body.to_string();
-    };
-    stamp_github_body(body, Some(&writer_from_record(&record)))
 }
 
 pub fn initialize_launch_session(
@@ -1022,6 +1363,8 @@ mod tests {
     #[test]
     fn named_issue_history_records_start_handover_pr_and_completion_once() {
         use gwt_github::{FakeIssueClient, IssueNumber, IssueSnapshot, IssueState, UpdatedAt};
+        let home = tempfile::tempdir().unwrap();
+        let _isolated = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let client = FakeIssueClient::new();
         client.seed(IssueSnapshot {
             author_login: None,
@@ -1062,12 +1405,17 @@ mod tests {
         );
         let comments = client.comments(IssueNumber(42));
         assert_eq!(comments.len(), 4);
+        assert!(comments.iter().all(|comment| {
+            !comment.body.contains("first-se")
+                && !comment.body.contains("successo")
+                && !comment.body.contains("session_id")
+        }));
         assert!(comments[0]
             .body
-            .contains("Codex（session first-se）が作業を開始"));
+            .contains("Codexが作業を開始"));
         assert!(comments[1]
             .body
-            .contains("Codex から Claude Code（session successo）に引き継ぎ"));
+            .contains("Codex から Claude Codeに引き継ぎ"));
         assert!(comments[2].body.contains("が PR #43 を作成"));
         assert!(comments[3].body.contains("が対応を完了"));
 
@@ -1083,22 +1431,25 @@ mod tests {
         });
         let last = client.comments(IssueNumber(42)).pop().unwrap().body;
         assert!(
-            last.contains("Handed over from Codex to Claude Code (session successo)."),
+            last.contains("Handed over from Codex to Claude Code."),
             "{last}"
         );
     }
 
     #[test]
-    fn named_pr_body_keeps_the_producing_session() {
+    fn named_pr_body_keeps_the_producing_role_privately() {
+        let home = tempfile::tempdir().unwrap();
+        let _isolated = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let mut session =
             gwt_agent::Session::new("/tmp/work", "work/issue-42", gwt_agent::AgentId::Codex);
         session.id = "1a2b3c4d-5e6f".into();
-        let body = with_named_pr_author("Existing body", Some(&session));
+        let body = with_named_pr_author("Existing body", Some(&session)).unwrap();
         assert!(body.starts_with("Existing body"));
-        assert!(body.contains("— Codex · session 1a2b3c4d\n"));
+        assert!(body.contains("— Codex\n"));
+        assert!(!body.contains("1a2b3c4d"));
         assert!(body.contains("\"phase\":\"pr_author\""));
-        assert_eq!(with_named_pr_author(&body, Some(&session)), body);
-        assert_eq!(with_named_pr_author("legacy", None), "legacy");
+        assert_eq!(with_named_pr_author(&body, Some(&session)).unwrap(), body);
+        assert_eq!(with_named_pr_author("legacy", None).unwrap(), "legacy");
     }
 
     fn agent_writer(session: &str) -> GithubWriter {
@@ -1117,64 +1468,103 @@ mod tests {
         body.lines().filter(|line| line.trim() == visible).count()
     }
 
+    fn sign_fixture_body(
+        body: &str,
+        writer: Option<&GithubWriter>,
+        machine: Option<&gwt_core::sharing::MachineId>,
+    ) -> String {
+        let (content, records) = split_github_body(body).unwrap();
+        sign_github_body(&content, records, writer, machine)
+    }
+
+    fn publication_machine() -> gwt_core::sharing::MachineId {
+        "fake-installation".to_string().try_into().unwrap()
+    }
+
     #[test]
-    fn github_body_signature_names_the_session_and_its_pm_once() {
-        const LINE: &str = "— Claude Code · session 1a2b3c4d · PM of tool (session 5f0c1a2b)";
+    fn github_body_signature_keeps_the_role_and_tool_without_session_ids() {
+        let machine = publication_machine();
         let writer = agent_writer("1a2b3c4d-agent");
-        let stamped = stamp_github_body("本文", Some(&writer));
+        let stamped = sign_fixture_body("本文", Some(&writer), Some(&machine));
         assert!(stamped.starts_with("本文\n\n<!-- gwt-agent-work "));
         assert!(stamped.contains("\"role\":\"agent\""));
-        assert!(!stamped.contains("\"name\""));
-        assert_eq!(lines(&stamped, LINE), 1);
-        assert_eq!(stamp_github_body(&stamped, Some(&writer)), stamped);
-        let edited = stamped.replace("本文", "更新した本文");
-        assert_eq!(stamp_github_body(&edited, Some(&writer)), edited);
-        assert_eq!(stamp_github_body("人間の本文", None), "人間の本文");
+        for private in ["session_id", "1a2b3c4d", "5f0c1a2b"] {
+            assert!(!stamped.contains(private));
+        }
+        assert_eq!(lines(&stamped, "— Claude Code · PM of tool"), 1);
+        assert_eq!(sign_fixture_body(&stamped, Some(&writer), Some(&machine)), stamped);
+        let other = sign_fixture_body("別の本文", Some(&writer), Some(&machine));
+        let first = named_records_in(&stamped).pop().unwrap().publication.unwrap();
+        let second = named_records_in(&other).pop().unwrap().publication.unwrap();
+        assert_ne!(first.scope, second.scope);
+        assert_ne!(first.writer, second.writer);
+        assert_eq!(sign_fixture_body("人間の本文", None, Some(&machine)), "人間の本文");
     }
 
     #[test]
     fn github_body_keeps_its_first_writer_and_the_latest_editor() {
+        let machine = publication_machine();
         let mut body = "本文".to_string();
-        for session in ["author", "second", "third"] {
-            body = stamp_github_body(&body, Some(&agent_writer(session)));
+        for session in ["original-session", "second-session", "third-session"] {
+            body = sign_fixture_body(&body, Some(&agent_writer(session)), Some(&machine));
         }
-        let sessions: Vec<_> = named_records_in(&body)
-            .into_iter()
-            .map(|record| record.session_id)
-            .collect();
-        assert_eq!(sessions, ["author", "third"]);
-        assert_eq!(body.matches("— Claude Code").count(), 2, "{body}");
+        let records = named_records_in(&body);
+        assert_eq!(records.len(), 2);
+        assert!(record_matches_writer(&records[0], "original-session", Some(&machine)));
+        assert!(record_matches_writer(&records[1], "third-session", Some(&machine)));
+        assert_eq!(lines(&body, "— Claude Code · PM of tool · Writer 1"), 1);
+        assert_eq!(lines(&body, "— Claude Code · PM of tool · Writer 2"), 1);
+        assert_eq!(
+            sign_fixture_body(&body, Some(&agent_writer("third-session")), Some(&machine)),
+            body
+        );
         assert!(body.starts_with("本文\n"));
     }
 
-    /// A body from the time when agents had names stays as it was.
     #[test]
-    fn github_body_keeps_an_old_named_author() {
-        let old = "説明\n\n<!-- gwt-agent-work {\"name\":\"Maya\",\"provider\":\"Codex\",\"session_id\":\"s\",\"phase\":\"pr_author\",\"role\":\"agent\"} -->\n— Maya（Codex）\n";
-        let body = preserve_named_pr_author("書き直した説明", old);
-        assert_eq!(lines(&body, "— Maya（Codex）"), 1);
-        assert_eq!(preserve_named_pr_author(&body, old), body);
+    fn github_body_reads_legacy_ownership_and_keeps_the_ids_out_of_republished_signatures() {
+        let old = "text\n\n<!-- gwt-agent-work {\"provider\":\"desk-9\",\"session_id\":\"5f0c1a2b-pm\",\"phase\":\"pr_author\",\"role\":\"pm\",\"project\":\"tool\"} -->\n**— PM of tool (desk-9) · ses*si*on 5f0c1a2b**\n";
+        let machine = publication_machine();
+        assert_eq!(named_records_in(old)[0].session_id, "5f0c1a2b-pm");
+        let updated = sign_fixture_body(old, None, Some(&machine));
+        assert_eq!(lines(&updated, "— PM of tool"), 1);
+        for private in ["desk-9", "5f0c1a2b", "session_id"] {
+            assert!(!updated.contains(private), "{updated}");
+        }
+        assert!(record_matches_writer(
+            &named_records_in(&updated)[0], "5f0c1a2b-pm", Some(&machine)
+        ));
     }
 
     #[test]
-    fn github_body_signature_uses_the_pm_host_and_issues_writer() {
-        const PM: &str = "— PM of tool (ccs-win-125) · session 5f0c1a2b";
+    fn github_body_loses_the_folders_of_a_person() {
+        assert_eq!(
+            stamp_github_body("It failed in /Users/hanako/work/a.rs.", None).unwrap(),
+            "It failed in ~/work/a.rs."
+        );
+    }
+
+    #[test]
+    fn github_body_signature_tells_the_pm_and_issues_writer_apart() {
+        const PM: &str = "— PM of tool";
+        let machine = publication_machine();
         let pm = GithubWriter {
-            detail: "ccs-win-125".to_string(),
+            detail: "gwt".to_string(),
             role: GithubWriterRole::Pm,
             pm_session_id: None,
             ..agent_writer("5f0c1a2b-pm")
         };
-        let stamped = stamp_github_body("裁定", Some(&pm));
-        assert!(github_body_is_stamped_by_pm(&stamped, "5f0c1a2b-pm"));
+        let stamped = sign_fixture_body("裁定", Some(&pm), Some(&machine));
+        assert!(!stamped.contains("5f0c1a2b"));
         assert_eq!(lines(&stamped, PM), 1);
         let issues = issues_github_writer();
-        let settlement = stamp_github_body("close します", Some(&issues));
+        let settlement = sign_fixture_body("close します", Some(&issues), Some(&machine));
         assert_eq!(lines(&settlement, "— gwt Issues"), 1);
         assert!(settlement.contains("\"role\":\"issues\""));
-        assert_eq!(stamp_github_body(&settlement, Some(&issues)), settlement);
-        let both = stamp_github_body(&stamped, Some(&issues));
-        assert_eq!((lines(&both, PM), lines(&both, "— gwt Issues")), (1, 1));
+        assert_eq!(sign_fixture_body(&settlement, Some(&issues), Some(&machine)), settlement);
+        let both = sign_fixture_body(&stamped, Some(&issues), Some(&machine));
+        assert_eq!(lines(&both, "— PM of tool · Writer 1"), 1);
+        assert_eq!(lines(&both, "— gwt Issues · Writer 2"), 1);
     }
 
     #[test]
@@ -1249,8 +1639,9 @@ mod tests {
         let pm = current_github_writer(&repo).expect("pm session");
         assert_eq!(pm.role, GithubWriterRole::Pm);
         assert_eq!(pm.project.as_deref(), Some("tool"));
-        assert_eq!(pm.detail, crate::process::current_hostname());
-        assert!(!pm.detail.is_empty());
+        assert_eq!(pm.detail, "gwt");
+        let signed = stamp_github_body("text", Some(&pm)).unwrap();
+        assert!(!signed.contains(&crate::process::current_hostname()));
     }
 
     #[test]

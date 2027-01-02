@@ -350,7 +350,7 @@ test("an answered question stays in the chat, also after a reload, and can be ta
     conversation: { conversation_id: "c", has_older: true, messages: [said("m1", 30, "First"), said("m2", 10, "Second")] } });
   const lines = [...document.querySelectorAll(".gwt-home__timeline > article:not([data-home-greeting])")].map(node => node.textContent);
   assert.equal(lines.length, 4, "neither the PM's own answer nor one from before what is read");
-  assert.match(lines[1], /Question b\? #7Answered: Keep it 20/);
+  assert.match(lines[1], /Question b\? #7Answered: Keep it (\w+ \d+, (\d{4}, )?)?\d\d:\d\d(?!\d)/, "with the time of the answer (FR-062)");
   assert.match(lines[3], /Question e\?.*Answered: Send it/);
   assert.equal(document.querySelectorAll("[data-home-take-back]").length, 1);
   await press(document.querySelector("[data-home-take-back]"));
