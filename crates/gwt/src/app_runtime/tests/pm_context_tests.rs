@@ -4486,10 +4486,14 @@ fn resumable_claude_account(home: &Path) -> gwt_agent::ExecutionAccount {
 fn a_restart_refused_for_now_keeps_its_conversation() {
     let capacity = "Machine Agent capacity observation is unavailable; wait for the next fresh measurement";
     let place = "The saved Session worktree already has a live or pending owner pane";
+    let closing = "the canonical PM worktree is still closing or requires reconciliation";
+    let reserved = "PM A retains a live or unknown reservation; resume its conversation or stop it first";
     for (detail, cleaned, auto_start) in [
         (capacity, true, false),
         (capacity, false, false),
         (place, true, false),
+        (closing, true, false),
+        (reserved, true, false),
         (capacity, true, true),
     ] {
         eprintln!("{detail}, cleaned: {cleaned}, auto_start: {auto_start}");
@@ -4603,12 +4607,24 @@ fn a_move_refused_for_now_still_takes_its_conversation_along() {
     assert_eq!(started_over(), 1, "a new conversation");
 }
 
+/// launch-resolver FR-039: what waits by the setting alone ends with it, and
+/// with the window that the person closes. What a person asked for goes on.
+#[test]
+fn a_refused_restart_comes_back_only_while_it_is_wanted() {
+    let detail = "Machine Agent census is uncertain; wait for the next fresh measurement";
+    check_pm_restart(true, true, false, Some(RestartFailure::Unwanted { detail }));
+}
+
 enum RestartFailure {
     /// `cleaned`: the owner confirms that nothing of the launch is left.
     ForNow {
         detail: &'static str,
         cleaned: bool,
         auto_start: bool,
+    },
+    /// Refused for now with auto-start on, and then not wanted any more.
+    Unwanted {
+        detail: &'static str,
     },
     Cleaned,
     CleanupPending,
@@ -4876,6 +4892,49 @@ fn check_pm_restart(
         let goes_on: Vec<bool> = launches.map(|launch| launch.pm_restart_resume).collect();
         assert_eq!(goes_on, [true], "one start, with the same conversation");
         assert!(told().is_empty(), "no new conversation was told of");
+        return;
+    }
+    if let Some(RestartFailure::Unwanted { detail }) = failure_mode {
+        use super::super::pm::PmEnsureTrigger;
+        gwt::pm_registry::set_pm_auto_start(&repo, true).unwrap();
+        let cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        runtime.handle_remote_owner_launch_complete(super::super::RemoteOwnerLaunchComplete {
+            context: runtime.test_context(),
+            window_id: id.clone(),
+            generation: pending.generation,
+            owner_pane_id: pending.owner_pane_id.clone(),
+            operation_id: pending.operation_id.clone(),
+            client_cell: pending.client_cell.clone(),
+            cancel_ack: std::sync::Arc::new(tokio::sync::Mutex::new(cancellation)),
+            restore_refusal: None,
+            restore_feedback: None,
+            result: Err(detail.into()),
+        });
+        let context = runtime.test_context();
+        assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+        runtime.close_window_events(&id);
+        assert!(
+            runtime.pending_pm_launch_retry_tabs.is_empty(),
+            "the person closed its window"
+        );
+        // The look by the setting, and then the one that a person asks for,
+        // meet an update of the tool.
+        runtime.agent_maintenance.busy = true;
+        for by_hand in [false, true] {
+            if by_hand {
+                runtime.restart_pm(&context, false).unwrap();
+            } else {
+                runtime.ensure_pm_agent_for_tab("tab-1", PmEnsureTrigger::Automatic);
+            }
+            drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+            assert!(!runtime.pm_start_in_flight(&context));
+            let trigger = runtime.queued_pm_ensure_trigger("tab-1");
+            assert_eq!(
+                trigger != PmEnsureTrigger::Automatic,
+                by_hand,
+                "the setting decides unless a person asked"
+            );
+        }
         return;
     }
     if let Some(mode) = failure_mode {

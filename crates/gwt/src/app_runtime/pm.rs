@@ -115,6 +115,8 @@ pub(crate) struct PmFallbackRestarts {
     /// is released before the start, which can fail, so it is kept until one is
     /// registered: that one reads the handover, whichever start it was.
     left_behind: Option<LeftBehind>,
+    /// The start on its way was asked for. Any other ends with the setting.
+    asked_for: bool,
     /// The next start is one that waited for the person's answer to a notice.
     after_an_answer: bool,
 }
@@ -160,6 +162,12 @@ impl PmFallbackRestarts {
 
     pub(super) fn left_behind(&self) -> Option<&str> {
         Some(&self.left_behind.as_ref()?.session)
+    }
+
+    /// The left conversation, where the next start goes on with it.
+    fn goes_on(&self) -> Option<&str> {
+        let left = self.left_behind.as_ref().filter(|left| left.goes_on)?;
+        Some(&left.session)
     }
 
     fn is_waiting(&self, now: Instant) -> bool {
@@ -522,6 +530,8 @@ fn pm_place_may_be_taken(detail: &str) -> bool {
     [
         "PM conversation retains live or unknown runtime evidence",
         "The saved Session worktree already has a live or pending owner pane",
+        "the canonical PM worktree is still closing or requires reconciliation",
+        "retains a live or unknown reservation",
     ]
     .iter()
     .any(|refusal| detail.contains(refusal))
@@ -953,6 +963,7 @@ impl AppRuntime {
             state.pm_to_bring_back = None;
             state.pm_fallback_restarts.deferred_source = None;
             state.pm_fallback_restarts.after_an_answer = false;
+            state.pm_fallback_restarts.asked_for = trigger != PmEnsureTrigger::Automatic;
             if trigger != PmEnsureTrigger::Automatic {
                 state.pm_place_looks = Default::default();
             }
@@ -1221,8 +1232,10 @@ impl AppRuntime {
             let comes_back = session.is_some() && to_bring_back == session.as_ref();
             comes_back
                 || was_the_pm && waits_for_room
-                || state.pm_place_looks.count > 0
-                    && (was_the_pm || state.failed_pm_windows.contains(id))
+                || state.pm_place_looks.count > 0 && was_the_pm
+                || state.failed_pm_windows.contains(id)
+                    && (state.pm_place_looks.count > 0
+                        || state.pm_fallback_restarts.goes_on().is_some())
         });
         if let Some(state) = given_up {
             state.pm_place_looks = Default::default();
@@ -1345,11 +1358,8 @@ impl AppRuntime {
 
     /// The conversation of a start that was refused only for now.
     fn conversation_that_goes_on(&self, project_root: &Path) -> Option<String> {
-        let restarts = &self
-            .project_state_for_root(project_root)?
-            .pm_fallback_restarts;
-        let left = restarts.left_behind.as_ref().filter(|left| left.goes_on)?;
-        Some(left.session.clone())
+        let state = self.project_state_for_root(project_root)?;
+        state.pm_fallback_restarts.goes_on().map(str::to_string)
     }
 
     /// The next PM starts a new conversation and reads the handover of this one.
@@ -4599,7 +4609,8 @@ impl AppRuntime {
                 restart_source,
                 self.project_state_for_root_mut(project_root),
             ) {
-                state.pm_fallback_restarts.deferred_source = Some(source.to_string());
+                let restarts = &mut state.pm_fallback_restarts;
+                restarts.deferred_source = restarts.asked_for.then(|| source.to_string());
             }
             self.hold_pm_for_agent_update(tab_id);
             return Vec::new();
