@@ -12290,7 +12290,7 @@ fn assert_wake_prompt_reports_only_on_change(prompt: &str, label: &str) {
         "{label} must not order a digest unconditionally; got: {prompt}"
     );
     assert!(
-        prompt.contains("issue.monitor.status"),
+        prompt.contains("`pm.round`"),
         "{label} must still drive one full reconcile cycle (FR-3); got: {prompt}"
     );
     assert!(
@@ -12301,26 +12301,24 @@ fn assert_wake_prompt_reports_only_on_change(prompt: &str, label: &str) {
         !prompt.contains("contract's 10-second outer deadline"),
         "{label} must not retain the superseded ten-second ceiling; got: {prompt}"
     );
-    // Issue #3825 AC-1 / AC-4: the supervision tick must not hand the PM a
-    // subscribe that blocks for the whole loop interval. Five seconds is the
-    // ceiling for one call, and the tick never waits on it at all.
+    // pm-agent FR-230: the tick reads once. It hands the PM no subscription to
+    // wait for (#3825) and no reason to write a script.
     for phrase in [
         "contract's 5-second outer deadline",
-        "`params.timeout_seconds:5`",
+        "no script around gwtd",
         "background task",
-        "do not wait for it",
     ] {
         assert!(
             prompt.contains(phrase),
-            "{label} must carry the nonblocking subscribe contract `{phrase}`; got: {prompt}"
+            "{label} must carry `{phrase}`; got: {prompt}"
         );
     }
     assert!(
-        !prompt.contains("`params.timeout_seconds:60`"),
-        "{label} must not restore the 60-second blocking subscribe (#3825); got: {prompt}"
+        !prompt.contains("daemon.subscribe"),
+        "{label} must not ask for a subscription; got: {prompt}"
     );
     assert!(
-        prompt.contains("`pr.list`"),
+        prompt.contains("owner-closed PRs") || prompt.contains("owner-Issue-closed PRs"),
         "{label} must inventory open PRs each cycle (Issue #3781); got: {prompt}"
     );
     assert!(

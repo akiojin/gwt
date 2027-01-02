@@ -102,23 +102,25 @@ pub const PM_AGENT_LEFT_WAKE_SUFFIX: &str =
 /// Canonical periodic instruction shared by delivery and prompt classification.
 /// ASCII punctuation preserves the exact text through Windows terminal input.
 pub const PM_PERIODIC_WAKE_INSTRUCTION: &str =
-    "[gwt] Scheduled supervision tick: reconcile now: read a fresh \
-     `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
-     (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).";
+    "[gwt] Scheduled supervision tick: read `pm.round` once; it names what differs since your \
+     last round. Act on it (stale / SUPERSEDED / owner-Issue-closed PRs: digest escalations, \
+     never auto-close).";
 
 /// The same where gwt saw no change since the last round.
 pub const PM_AGAIN_WAKE_INSTRUCTION: &str =
-    "[gwt] One supervision round; gwt saw no change since the last: read a fresh \
-     `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
-     (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close), then stop.";
+    "[gwt] One supervision round; gwt saw no change since the last: read `pm.round` once, act \
+     on what it names (stale / SUPERSEDED / owner-Issue-closed PRs: digest escalations, never \
+     auto-close), then stop.";
 
 /// What woke the PM follows this, in parentheses.
 pub const PM_ACTIVITY_WAKE_PREFIX: &str = "[gwt] Monitor activity while the PM was idle (";
+pub const PM_ACTIVITY_WAKE_SUFFIX: &str =
+    "). Read `pm.round` once; it names what differs since your last round. Triage new items and \
+     act on the rest (stale/SUPERSEDED/owner-closed PRs: digest, never auto-close).";
 
 /// For open work that stayed the same, while the overall PM is in use.
 pub const PM_STILL_WAKE_INSTRUCTION: &str =
-    "[gwt] Open Issues have not moved for a while: read a fresh `issue.monitor.status` \
-     snapshot, find why each one stands still, and take its next step or tell the user the \
+    "[gwt] Open Issues have not moved for a while: read `pm.round` with `full:true`, find why each one stands still, and take its next step or tell the user the \
      reason and the next step. Do not repeat what you already reported.";
 
 /// Around the names of planned work whose day has come (FR-061).
@@ -131,6 +133,10 @@ pub const PM_DUE_WAKE_SUFFIX: &str =
 pub const PM_REQUEST_TASK_WAKE_CLAUSE: &str =
     "Read `pm.request_tasks.read`; absent or unreadable is unresolved.";
 
+/// The same where the round already read them (pm-agent FR-230).
+pub const PM_ROUND_REQUESTS_CLAUSE: &str =
+    "Its `requests` with `state` absent, or in `could_not_read`, is unresolved.";
+
 /// Issue #8526: only the PM's or a person's queueing starts an Issue, so one
 /// whose work failed waits until the PM decides. The Stop-gate continuation carries this; the PTY
 /// wake prompts have no room for it and name the Issue as `assign:N` instead.
@@ -142,32 +148,22 @@ pub const PM_ASSIGNMENT_WAKE_CLAUSE: &str =
 pub const PM_FIRST_ORDER_WAKE_CLAUSE: &str =
     "Nothing starts here until the user agrees to the first order: read `issue.monitor.start_gate.read`, and unless the question already waits, ask with `issue.monitor.first_order.propose`.";
 
-/// Issue #3776 / SPEC-3431 FR-148 and Issue #3825: compact execution budget
-/// and subscribe-ordering reminder for the Stop-gate continuation. The
-/// generated gwt-pm guidance owns the full retry, readback, and lifecycle
-/// rules; this clause keeps every injected prompt aligned on the five-second,
-/// nonblocking path. The two PTY wake prompts carry
-/// [`PM_GWTD_EXECUTION_WAKE_CLAUSE`] instead, for the byte reason documented
-/// there.
+/// How the PM reads gwt (pm-agent FR-230): one call for a round, no script of
+/// its own around gwtd, and nothing long in the foreground. Nothing subscribes:
+/// gwt wakes the PM for a change, and the next round names it.
 pub const PM_GWTD_EXECUTION_CLAUSE: &str =
-    "Keep the PM turn responsive: run only short read-only gwtd operations directly with the \
-     contract's 5-second outer deadline. Launch `daemon.subscribe` only as one background task \
-     with `params.timeout_seconds:5`; do not wait for it, and immediately reconcile a fresh \
-     `issue.monitor.status` snapshot. Delegate batch mutations, repeated `pane.read`, and every \
-     long-running or hang-risk operation to exactly one background task or in-session sub-agent; \
-     collect the result only from its task-completion notification, and never duplicate an \
-     operation while it is pending.";
+    "Keep the PM turn responsive: `pm.round` reads the whole round in one call, so read nothing \
+     again that it named, subscribe to nothing, and write no script around gwtd. Run other short \
+     read-only gwtd operations directly with the contract's 5-second outer deadline. Delegate \
+     batch mutations, repeated `pane.read`, and every long-running or hang-risk operation to \
+     exactly one background task or in-session sub-agent; collect the result only from its \
+     task-completion notification, and never duplicate an operation while it is pending.";
 
-/// Issue #3825 AC-1 / AC-4: the same execution budget for the two PTY wake
-/// prompts. Kept terse on purpose — those prompts must stay under the
-/// 1024-byte PTY canonical queue (#3868), and the wake text already orders the
-/// fresh `issue.monitor.status` reconcile that the full clause spells out, so
-/// only the per-call ceiling and the "never wait on the subscribe" rule need
-/// repeating here.
+/// The same for the PTY wake prompts, which must stay under the 1024-byte PTY
+/// canonical queue (#3868).
 pub const PM_GWTD_EXECUTION_WAKE_CLAUSE: &str =
-    "Keep the turn responsive: run gwtd reads directly only within the contract's 5-second outer \
-     deadline; start `daemon.subscribe` with `params.timeout_seconds:5` as a background task and \
-     do not wait for it.";
+    "Keep the turn responsive: no script around gwtd, no subscribe; other reads only within the \
+     contract's 5-second outer deadline, longer work as one background task.";
 
 /// Issue #3767 AC-1〜AC-3: compact steering obligation shared by the delta
 /// wake, the periodic wake, the Stop-gate continuation, and the PM's
@@ -177,8 +173,7 @@ pub const PM_GWTD_EXECUTION_WAKE_CLAUSE: &str =
 /// before the running launches were steered.
 pub const PM_STEERING_CLAUSE: &str =
     "Steer every running launch before you judge the cycle unchanged: from its \
-     `last_activity_at` and its latest Board posts decide whether it is stalled (no activity for \
-     more than twice the monitor scan interval), drifting outside its owner Issue's scope, or \
+     `quiet_since` in `pm.round` and its latest Board posts decide whether it is stalled, drifting outside its owner Issue's scope, or \
      waiting for its next action, and give the directive through `board.post` with a mention or \
      `pm.message.send` — the ruling channels only; never inject launch or bootstrap instructions \
      past Issues. A launch left idle without a directive is never a no-change cycle. \
@@ -7293,33 +7288,31 @@ mod tests {
         );
     }
 
-    /// Issue #3825 AC-1 / AC-4: the terse wake clause and the full Stop-gate
-    /// clause must agree that one resident `daemon.subscribe` blocks for at
-    /// most five seconds and is never awaited. The two wordings differ only in
-    /// length, because one of them rides a 1024-byte PTY queue.
+    /// Both wordings send the PM to the one read of a round, and away from
+    /// scripts and subscriptions. They differ only in length, because one of
+    /// them rides a 1024-byte PTY queue.
     #[test]
-    fn execution_clauses_cap_the_resident_subscribe_at_five_seconds() {
+    fn execution_clauses_read_a_round_in_one_call() {
         for clause in [PM_GWTD_EXECUTION_CLAUSE, PM_GWTD_EXECUTION_WAKE_CLAUSE] {
             for phrase in [
                 "contract's 5-second outer deadline",
-                "`daemon.subscribe`",
-                "`params.timeout_seconds:5`",
+                "script around gwtd",
                 "background task",
-                "do not wait for it",
             ] {
                 assert!(
                     clause.contains(phrase),
                     "execution clause is missing {phrase}: {clause}"
                 );
             }
-            assert!(
-                !clause.contains("10-second"),
-                "the superseded ten-second ceiling must not survive: {clause}"
-            );
-            assert!(
-                !clause.contains("`params.timeout_seconds:60`"),
-                "the loop cadence must never become the subscribe budget: {clause}"
-            );
+            assert!(!clause.contains("daemon.subscribe"), "{clause}");
+        }
+        for instruction in [
+            PM_PERIODIC_WAKE_INSTRUCTION,
+            PM_AGAIN_WAKE_INSTRUCTION,
+            PM_STILL_WAKE_INSTRUCTION,
+            PM_ACTIVITY_WAKE_SUFFIX,
+        ] {
+            assert!(instruction.contains("`pm.round`"), "{instruction}");
         }
         // The wake variant exists only to fit the PTY queue; if it ever grew
         // past the full clause it would have no reason to exist.

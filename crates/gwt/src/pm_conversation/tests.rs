@@ -419,22 +419,45 @@ fn a_record_that_was_cut_short_loses_only_its_last_turn() {
 
 #[test]
 fn task_reconciliation_wakes_remain_internal_and_preserve_human_text() {
-    let suffix = format!(
-        " {} {} {}",
-        crate::pm_registry::PM_STEERING_WAKE_CLAUSE,
-        crate::pm_registry::PM_GWTD_EXECUTION_WAKE_CLAUSE,
-        crate::pm_registry::PM_CYCLE_REPORTING_CLAUSE
-    );
+    let suffix = |execution: &str| {
+        format!(
+            " {} {execution} {}",
+            crate::pm_registry::PM_STEERING_WAKE_CLAUSE,
+            crate::pm_registry::PM_CYCLE_REPORTING_CLAUSE
+        )
+    };
     let periodic = crate::pm_registry::PM_PERIODIC_WAKE_INSTRUCTION;
     let still = crate::pm_registry::PM_STILL_WAKE_INSTRUCTION;
     let again = crate::pm_registry::PM_AGAIN_WAKE_INSTRUCTION;
-    let delta = "[gwt] Monitor activity while the PM was idle (needs_human:42). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).";
+    let former_delta = "[gwt] Monitor activity while the PM was idle (needs_human:42). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).";
+    let delta = format!(
+        "{}needs_human:42{}",
+        crate::pm_registry::PM_ACTIVITY_WAKE_PREFIX,
+        crate::pm_registry::PM_ACTIVITY_WAKE_SUFFIX
+    );
     let due = crate::pm_quiet::Reason::Due(vec!["weekly review".into()]).instruction();
-    for base in [periodic, again, still, &due, delta] {
+    // What gwt writes now, and what older conversations hold.
+    let now = [periodic, again, still, &due, &delta].map(|base| {
+        (
+            base,
+            crate::pm_registry::PM_GWTD_EXECUTION_WAKE_CLAUSE,
+            crate::pm_registry::PM_ROUND_REQUESTS_CLAUSE,
+        )
+    });
+    let before = former::INSTRUCTIONS
+        .into_iter()
+        .chain([due.as_str(), former_delta])
+        .map(|base| {
+            (
+                base,
+                former::EXECUTION_WAKE_CLAUSE,
+                "Read `pm.request_tasks.read`; absent or unreadable is unresolved.",
+            )
+        });
+    for (base, execution, requests) in now.into_iter().chain(before) {
+        let suffix = suffix(execution);
         let old = format!("{base}{suffix}");
-        let new = format!(
-            "{base} Read `pm.request_tasks.read`; absent or unreadable is unresolved.{suffix}"
-        );
+        let new = format!("{base} {requests}{suffix}");
         assert!(
             single_internal_prompt(&old),
             "legacy wake must remain internal"
