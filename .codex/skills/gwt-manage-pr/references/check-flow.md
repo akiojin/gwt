@@ -14,7 +14,7 @@
 4. Resolve the current branch PR with JSON operation `pr.current`.
    - Use JSON operation `pr.view` for detailed inspection when a PR exists.
    - Treat the literal line `no current pull request` as the canonical no-PR sentinel.
-   - If the PR reports `mergeable: CONFLICTING`, `DIRTY`, or `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`, route to `FIX` immediately.
+   - If an open PR reports `mergeable: CONFLICTING`, `DIRTY`, or `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`, route to `FIX` immediately.
    - Treat any lower-level GitHub REST lookup as internal transport, not the normal path.
 5. Classify:
    - No PR found --> `NO_PR` + `CREATE_PR`
@@ -97,18 +97,20 @@ if ! pr_response="$("$GWT_BIN" <<'JSON' 2>/tmp/gwt-pr-current.err
 {"schema_version":1,"operation":"pr.current","params":{}}
 JSON
 )"; then
-  status="CHECK_FAILED"; action="MANUAL_CHECK"
+  pr_status="CHECK_FAILED"; action="MANUAL_CHECK"
   reason="$(cat /tmp/gwt-pr-current.err)"
   printf '!! MANUAL CHECK -- Could not determine PR status.\n   Reason: %s\n' "$reason" >&2
   exit 1
 fi
 # gwtd prints one JSON envelope; the text lines are its `output`.
 if ! pr_summary="$(printf '%s' "$pr_response" | jq -er '.output')"; then
-  status="CHECK_FAILED"; action="MANUAL_CHECK"
+  pr_status="CHECK_FAILED"; action="MANUAL_CHECK"
   printf '!! MANUAL CHECK -- Could not determine PR status.\n   Reason: pr.current returned no text output\n' >&2
   exit 1
 fi
-merge_state="$(printf '%s\n' "$pr_summary" | sed -n 's/^mergeable: //p' | head -n1)"
+# The newest PR can be a finished one; only an open PR's merge state routes.
+merge_state="$(printf '%s\n' "$pr_summary" |
+  sed -n '/^PR #[0-9]* \[OPEN\]/,$s/^mergeable: //p' | head -n1)"
 
 # A failed read or a missing row leaves strict unknown, which synchronizes.
 behind_may_stay() {
@@ -121,15 +123,17 @@ behind_may_stay() {
 }
 
 if printf '%s\n' "$pr_summary" | grep -qx 'no current pull request'; then
-  status="NO_PR"; action="CREATE_PR"
+  pr_status="NO_PR"; action="CREATE_PR"
 elif printf '%s\n' "$merge_state" | grep -Eq '^(CONFLICTING|DIRTY)$'; then
-  status="OPEN_PR_BLOCKED"; action="FIX"
+  pr_status="OPEN_PR_BLOCKED"; action="FIX"
 elif [ "$merge_state" = BEHIND ] && ! behind_may_stay; then
-  status="OPEN_PR_BLOCKED"; action="FIX"
-elif printf '%s\n' "$pr_summary" | grep -q '\[OPEN\]'; then
-  status="UNMERGED_PR_EXISTS"; action="PUSH_ONLY"
+  pr_status="OPEN_PR_BLOCKED"; action="FIX"
+elif printf '%s\n' "$pr_summary" | grep -q '^PR #[0-9]* \[OPEN\]'; then
+  pr_status="UNMERGED_PR_EXISTS"; action="PUSH_ONLY"
+elif printf '%s\n' "$pr_summary" | grep -q '^PR #[0-9]* \[CLOSED\]'; then
+  pr_status="CLOSED_UNMERGED_ONLY"; action="CREATE_PR"
 else
-  status="NO_ACTION"; action="NO_ACTION"
+  pr_status="NO_ACTION"; action="NO_ACTION"
 fi
 
 # For checks/reviews/threads, continue with JSON operations:

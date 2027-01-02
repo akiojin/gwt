@@ -216,7 +216,9 @@ if ! pr_summary="$(printf '%s' "$pr_response" | jq -er '.output')"; then
   echo "Failed to resolve current PR: pr.current returned no text output" >&2
   exit 1
 fi
-merge_state="$(printf '%s\n' "$pr_summary" | sed -n 's/^mergeable: //p' | head -n1)"
+# The newest PR can be a finished one; only an open PR's merge state routes.
+merge_state="$(printf '%s\n' "$pr_summary" |
+  sed -n '/^PR #[0-9]* \[OPEN\]/,$s/^mergeable: //p' | head -n1)"
 
 # A failed read or a missing row leaves strict unknown, which synchronizes.
 behind_may_stay() {
@@ -234,7 +236,7 @@ elif printf '%s\n' "$merge_state" | grep -Eq '^(CONFLICTING|DIRTY)$'; then
   action=fix
 elif [ "$merge_state" = BEHIND ] && ! behind_may_stay; then
   action=fix
-elif printf '%s\n' "$pr_summary" | grep -q '\[OPEN\]'; then
+elif printf '%s\n' "$pr_summary" | grep -q '^PR #[0-9]* \[OPEN\]'; then
   action=push_only
 else
   if [ "${commit_count:-0}" -gt 0 ]; then

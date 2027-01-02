@@ -1906,7 +1906,7 @@ fn a_behind_pr_is_synchronized_only_when_the_base_requires_it() {
             assert!(read(file).contains(&outcome), "{host}: {file}: {outcome}");
         }
         for (file, action) in [
-            ("check-flow.md", "status=\"OPEN_PR_BLOCKED\"; action=\"FIX\""),
+            ("check-flow.md", "pr_status=\"OPEN_PR_BLOCKED\"; action=\"FIX\""),
             ("create-flow.md", "action=fix"),
         ] {
             let text = read(file);
@@ -1983,6 +1983,8 @@ fn the_pr_routing_snippets_read_the_response_gwtd_prints() {
         }]))
     };
     let behind = open("BEHIND");
+    // `pr.current` falls back to the branch's newest finished PR.
+    let finished = |state: &str, mergeable: &str| open(mergeable).replace("[OPEN]", state);
     let none = rows(serde_json::json!([]));
     // An empty response stands for a command that failed.
     let cases = [
@@ -2000,6 +2002,9 @@ fn the_pr_routing_snippets_read_the_response_gwtd_prints() {
         ("conflict", &open("CONFLICTING"), strict(false, "leave: base"), "fix"),
         ("dirty", &open("DIRTY"), strict(false, "leave: base"), "fix"),
         ("clean", &open("MERGEABLE"), none.clone(), "push_only"),
+        ("closed, conflict", &finished("[CLOSED]", "CONFLICTING"), none.clone(), "create"),
+        ("closed, behind", &finished("[CLOSED]", "BEHIND"), none.clone(), "create"),
+        ("merged, dirty", &finished("[MERGED] docs: [OPEN]", "DIRTY"), none.clone(), "merged"),
         ("no PR", &current("no current pull request\n"), none.clone(), "create"),
         ("read failed", &String::new(), none.clone(), "stopped"),
         ("no text", &r#"{"ok":true}"#.to_string(), none.clone(), "stopped"),
@@ -2045,8 +2050,14 @@ fn the_pr_routing_snippets_read_the_response_gwtd_prints() {
                 } else {
                     "stopped".to_string()
                 };
+                // After a merge, check-flow leaves new commits to the next step.
+                let expected = match (*expected, file) {
+                    ("merged", "check-flow.md") => "no_action",
+                    ("merged", _) => "create",
+                    (other, _) => other,
+                };
                 assert_eq!(
-                    &routed, expected,
+                    routed, expected,
                     "{host}: {file}: {name}: {}",
                     String::from_utf8_lossy(&output.stderr)
                 );
