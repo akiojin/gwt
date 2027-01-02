@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { Asks, ProjectScreen, justMoved, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
+import { UNREAD } from "../uploads.js";
 
 const NOW = new Date(2026, 11, 26, 18, 0);
 const at = (hour, day = 26) => new Date(2026, 11, day, hour, 5).toISOString();
@@ -1044,22 +1045,48 @@ test("pasted words stay the browser's own, also beside a picture", () => {
   assert.equal(uploads.length, 1);
 });
 
-test("a picture that cannot be pasted says why and what to do, and the words stay", () => {
-  const { screen, asked } = open({ upload: () => new Promise(() => {}) });
+test("a picture that cannot be read or taken holds the message back, and says why and what to do", async () => {
+  const uploads = [];
+  const { screen, asked, settle } = open({ upload: file => new Promise((resolve, reject) => uploads.push({ file, resolve, reject })) });
+  const reasons = () => [...screen.files.querySelectorAll("small")].map(({ textContent }) => textContent);
+  const remove = () => screen.files.querySelector("button[type=button]:last-child").onclick();
   screen.message.value = "Look at";
-  screen.offer([]);
-  paste(screen, { files: [PHOTO()] });
-  assert.match(screen.problem.textContent, /need a newer gwt on your computer/);
-  assert.equal(screen.files.hidden, true, "an earlier gwt gets none");
   screen.offer([], true);
   for (const unread of [{ items: [part(null)] }, { types: ["Files"] }]) {
-    screen.note("message");
     paste(screen, unread);
-    assert.match(screen.problem.textContent, /could not read.*Use \+/);
+    await settle();
+    assert.match(reasons().join(), /could not read.*Use \+ to choose it/);
+    screen.tell();
+    assert.deepEqual([asked, screen.message.value, uploads], [[], "Look at", []], "the words do not go alone");
+    remove();
+    assert.deepEqual([screen.files.hidden, screen.send.disabled], [true, false]);
   }
-  assert.deepEqual([screen.message.value, asked], ["Look at", []]);
+  // One that is read and one that is not.
+  paste(screen, { items: [part(PHOTO()), part(null)] });
+  await settle();
+  assert.deepEqual([uploads.length, screen.kept.files.length], [1, 2]);
+  remove();
+  remove();
+  // The browser named it, and then its bytes did not come.
   paste(screen, { files: [PHOTO()] });
-  assert.equal(screen.problem.hidden, true);
+  uploads[1].reject(new Error(UNREAD));
+  await settle();
+  assert.match(reasons().join(), /could not read.*Use \+ to choose it/);
+  remove();
+
+  screen.offer([]);
+  paste(screen, { files: [PHOTO()] });
+  await settle();
+  assert.match(reasons().join(), /need a newer gwt on your computer/);
+  screen.tell();
+  assert.deepEqual([asked, uploads.length], [[], 2], "an earlier gwt gets none, nor the words alone");
+  // The computer was updated meanwhile.
+  screen.offer([], true);
+  assert.deepEqual([uploads.length, reasons()], [3, ["Adding…"]]);
+  uploads[2].resolve({ upload_id: "u3", filename: "image.png", size: 5 });
+  await settle();
+  screen.tell();
+  assert.deepEqual(asked.map(({ ask }) => [ask.text, ask.files.length]), [["Look at", 1]]);
 });
 
 test("a message shows the names of its files, not where they are", () => {

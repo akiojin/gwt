@@ -10,6 +10,7 @@ import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } fro
 import { Outbox, isHeldBack, reasonOf } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
 import { treeOf, wordsOf } from "./plain-words.js";
+import { UNREAD } from "./uploads.js";
 
 const TABS = [
   ["pm", "PM"],
@@ -32,6 +33,13 @@ const isNow = ({ state, window }) => state === "waiting" || state === "running" 
 const PM_BRANCH = "pm/resident";
 /// The words for a send whose answer never came. It is never sent again by itself.
 const UNSURE = `The connection ended before ${THERE} confirmed this. Check before you send it again.`;
+
+/// Why a file cannot go with a message, and what to do instead.
+const CHOOSE_IT = `This ${HERE} could not read it. Use + to choose it instead.`;
+const NEEDS_NEWER = `Photos and files for the PM need a newer gwt on ${THERE}.`;
+/// Stands for a pasted file that the browser named and did not hand over.
+const NOT_HANDED_OVER = { name: "Pasted file", type: "" };
+const because = reason => Object.assign(new Error(reason), { reason });
 
 /// A time as the phone writes it: the hour today, the day before that.
 export function timeLabel(iso, now = new Date()) {
@@ -131,7 +139,7 @@ export class Asks {
   }
 }
 
-/// The files of what the person pasted, and whether some could not be read.
+/// The files of what the person pasted, also those that could not be read.
 /// mobile-remote-access FR-054: one browser lists them in `files`, another in
 /// `items`, and Safari the same ones in both, so only one of the lists counts.
 function pastedFiles({ files, items, types }) {
@@ -139,7 +147,8 @@ function pastedFiles({ files, items, types }) {
   const parts = [...(items ?? [])].filter(({ kind }) => kind === "file");
   const read = parts.map(part => part.getAsFile()).filter(Boolean);
   const pasted = read.length > listed.length ? read : listed;
-  return { pasted, isUnread: parts.length > pasted.length || (!pasted.length && Boolean(types?.includes("Files"))) };
+  const count = Math.max(parts.length, pasted.length, types?.includes("Files") ? 1 : 0);
+  return [...pasted, ...Array(count - pasted.length).fill(NOT_HANDED_OVER)];
 }
 
 /// What is typed and not yet sent, and whether the terminal in use has this
@@ -185,7 +194,8 @@ export class ProjectScreen {
     // The question that is asked once more, and those whose details are open.
     this.twice = null;
     this.unfoldedMore = new Set();
-    this.pmTakesFiles = false;
+    // Not known before the computer says it.
+    this.pmTakesFiles = null;
     // The page may show no picture that is not its own, so none has a preview
     // here: see `pictures.js`.
     kept.composer ??= createComposerFiles({
@@ -203,7 +213,11 @@ export class ProjectScreen {
       urls: { createObjectURL: () => null, revokeObjectURL() {} },
     });
     kept.upload = async (file, signal) => {
-      const uploaded = await this.upload(file, signal);
+      if (file === NOT_HANDED_OVER) throw because(CHOOSE_IT);
+      if (this.pmTakesFiles === false) throw because(NEEDS_NEWER);
+      const uploaded = await this.upload(file, signal).catch(error => {
+        throw error?.message === UNREAD ? because(CHOOSE_IT) : error;
+      });
       this.pictures.take(uploaded.upload_id, file);
       return uploaded;
     };
@@ -360,6 +374,8 @@ export class ProjectScreen {
     this.tabs.at(-1).tab.hidden = !screens.length;
     this.pmTakesFiles = pmTakesFiles;
     this.attach.hidden = !pmTakesFiles;
+    // The computer was updated meanwhile.
+    if (pmTakesFiles) for (const { id, error } of this.kept.files) if (error === NEEDS_NEWER) this.kept.composer.retry(null, id);
     // An earlier gwt has less, and what is missing is not left unsaid.
     this.older.hidden = pmTakesFiles && Boolean(screens.length);
     this.older.textContent = `${screens.length ? "Photos and files for the PM" : "Photos, files and gwt's other screens"} need a newer gwt on ${THERE}.`;
@@ -770,16 +786,15 @@ export class ProjectScreen {
   }
 
   /// A picture or a file that is pasted joins those chosen with "+". Words, also
-  /// those beside it, stay the browser's to put in.
+  /// those beside it, stay the browser's to put in. One that cannot go holds the
+  /// message back until the person takes it out, so the words never go alone.
   paste(event) {
     const { clipboardData: data } = event;
     if (!data) return;
-    const { pasted, isUnread } = pastedFiles(data);
-    if (!pasted.length && !isUnread) return;
+    const pasted = pastedFiles(data);
+    if (!pasted.length) return;
     if (!data.getData("text/plain")) event.preventDefault();
-    if (!this.pmTakesFiles) return this.note("message", `Photos and files for the PM need a newer gwt on ${THERE}.`);
-    const problem = pasted.length ? this.kept.composer.choose(null, pasted) : "";
-    this.note("message", problem || (isUnread ? `This ${HERE} could not read what you pasted. Use + to choose it instead.` : ""));
+    this.note("message", this.kept.composer.choose(null, pasted));
   }
 
   /// It stands in the talk at once, and the field is free for the next one.
