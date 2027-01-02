@@ -699,6 +699,22 @@ test("the overall PM's words can be replied to, and its new conversation is told
   assert.equal(send.text, "> Alpha is done.\n\nStart the next one");
 });
 
+// pm-conversation-home FR-046.
+test("a reply to a project's PM keeps its name and waits while the overall PM's chat is there", async () => {
+  for (const [role, name] of [["user", "you in Alpha"], ["assistant", "Alpha PM"]]) {
+    const home = fixture();
+    const projects = [projectView(ALPHA, "Alpha", [], [{ id: "x-1", role, text: "Keep it", timestamp: at(30) }]), projectView(BETA, "Beta")];
+    await home.load(projects);
+    await click(home.$(`[data-home-reply="${ALPHA}:x-1"]`));
+    await home.type("Sure?");
+    await home.load(projects, overall([fromPm("m-1", 10, "All good.")]));
+    assert.equal(home.$("[data-home-replychip] span").textContent, `Replying to ${name}`);
+    await home.submit();
+    assert.deepEqual(home.sent("home_pm_send"), []);
+    assert.match(home.$(".gwt-home__composer-status").textContent, /^The chat you are replying to is not here right now\./);
+  }
+});
+
 // pm-conversation-home FR-046, AC-079.
 test("an own message in the chat with the overall PM can be replied to once it is passed on, and not when it was cancelled", async () => {
   const home = fixture();

@@ -11,7 +11,7 @@ import { formatClockTime } from "./time-format.js";
 import { RECENT_MS, isPast } from "./recent.js";
 import { overallNotice, pmState } from "./pm-notices.js";
 import { Outbox, isHeldBack, isUnsure, reasonOf } from "./outbox.js";
-import { BOX_IS_TAKEN, hasQuote, putBack, readReplies, withQuote } from "./pm-reply.js";
+import { BOX_IS_TAKEN, hasQuote, putBack, quotesIn, readReplies, withQuote } from "./pm-reply.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). Rendered by the React surface `HomeConversation`
@@ -1215,7 +1215,7 @@ export function createHomeConversation({
       files.again("box", item.files.map(({ id }) => id));
       forget(item.projectKey, item.name);
       showOutbox();
-      return { text: back.text, projectKey: item.projectKey };
+      return { text: back.text, projectKey: item.projectKey, isQuoting: hasQuote(item.text), quotes: quotesIn(back.text) };
     },
     addProject: source => onAddProject(source),
     openProjects: () => onOpenProjects(),

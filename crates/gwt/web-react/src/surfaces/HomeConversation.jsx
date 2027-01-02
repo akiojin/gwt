@@ -242,9 +242,10 @@ function continues(before, topic) {
 
 // Whose words a reply answers. Beside several projects it goes to one of them,
 // and nothing else in the box says which.
-function whoseWords(view, { mine, message, project }) {
-  const where = message && !view.overall ? project : "";
-  if (mine) return where && view.composer.projects.length > 1 ? `you in ${where}` : "you";
+function whoseWords(view, { mine, message, project, projectKey }) {
+  const isOverall = view.overall && view.composer.projects[0].key === projectKey;
+  const where = message && !isOverall ? project : "";
+  if (mine) return where && (view.overall || view.composer.projects.length > 1) ? `you in ${where}` : "you";
   return where ? `${where} PM` : view.pm.name;
 }
 
@@ -470,6 +471,8 @@ function Ended({ topic, named, busy, highlighted, place, actions }) {
   );
 }
 
+const NO_QUOTES = Object.freeze({ projectKey: "", lines: [], isIn: false });
+
 // `drafts` keeps what was typed while a project's page shows its other tab.
 export function HomeConversation({ store, actions, drafts, side = null }) {
   const view = useStoreSelector(store, selectView);
@@ -477,9 +480,10 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
   const [draft, setDraft] = useState(restored?.draft ?? "");
   const [chosenProject, setChosenProject] = useState("");
-  // The project of a message that came back with its quote. While there is a
-  // quote in the box, what is written goes nowhere else.
-  const [quotedFrom, setQuotedFrom] = useState("");
+  // The quotes that came back with a message, and their project. While one is in
+  // the box, also cut short or typed in front of, all goes there or nowhere.
+  const [cited, setCited] = useState(NO_QUOTES);
+  const isCited = cited.lines.some(line => `${draft}\n`.includes(`${line}\n`)) || (cited.isIn && hasQuote(draft));
   const [refused, setRefused] = useState("");
   const [highlight, setHighlight] = useState(null);
   const logRef = useRef(null);
@@ -561,6 +565,7 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
     if (composer.sentCount !== clearedCount.current) {
       clearedCount.current = composer.sentCount;
       setDraft("");
+      setCited(NO_QUOTES);
     }
   }, [composer.sentCount]);
 
@@ -606,18 +611,20 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
     if (!back) return;
     setRefused(back.notice ?? "");
     if (back.notice) return;
-    if (!draft.trim()) setChosenProject(back.projectKey);
-    if (hasQuote(back.text)) setQuotedFrom(back.projectKey);
+    if (back.isQuoting && !draft.trim()) setChosenProject(back.projectKey);
+    if (back.quotes.length) {
+      setCited(now => ({ projectKey: back.projectKey, lines: now.projectKey === back.projectKey ? [...now.lines, ...back.quotes] : back.quotes, isIn: true }));
+    }
     setDraft(typed => [typed, back.text].filter(Boolean).join("\n\n"));
     focusElement(draftRef.current);
   };
 
-  useEffect(() => { if (!hasQuote(draft)) setQuotedFrom(""); }, [draft]);
+  useEffect(() => setCited(now => now.isIn === isCited ? now : { ...now, isIn: isCited }), [isCited]);
 
   // Where a new message goes: the project it quotes, else the one it names, else
   // the one chosen, else the only open project. Never a silent pick among several.
   const projects = composer.projects;
-  const bound = hasQuote(draft) ? quotedFrom : "";
+  const bound = isCited ? cited.projectKey : "";
   const mentioned = mentionProject(draft, projects);
   // An answer goes to a decision, a reply to the PM that wrote the message.
   const answering = Boolean(composer.replyTo && !composer.replyTo.message);

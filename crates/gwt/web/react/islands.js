@@ -221,6 +221,7 @@ __export(pm_reply_exports, {
   hasQuote: () => hasQuote,
   putBack: () => putBack,
   quoteOf: () => quoteOf,
+  quotesIn: () => quotesIn,
   readReplies: () => readReplies,
   splitQuote: () => splitQuote,
   withQuote: () => withQuote
@@ -274,7 +275,8 @@ function readReplies(messages) {
     return { text, quote, cite: words && { mine, words, line: name ? `**${name}:** ${words}` : words } };
   });
 }
-const hasQuote = (text) => /^> /m.test(text);
+const quotesIn = (text) => text.match(/^> .*$/gm) ?? [];
+const hasQuote = (text) => quotesIn(text).length > 0;
 const BOX_IS_TAKEN = "Send or clear your current message and reply first.";
 function putBack({ text, reply, draft, isAnswer = false, isElsewhere = false, replyTo }) {
   const isBelow = isAnswer || draft.trim() !== "";
@@ -8232,9 +8234,10 @@ function continues(before, topic) {
   const [from, to] = [before, topic].map(({ sortAt, createdAt }) => Date.parse(sortAt ?? createdAt));
   return !(Math.abs(to - from) > CONTINUES_MS);
 }
-function whoseWords(view, { mine, message, project }) {
-  const where = message && !view.overall ? project : "";
-  if (mine) return where && view.composer.projects.length > 1 ? `you in ${where}` : "you";
+function whoseWords(view, { mine, message, project, projectKey }) {
+  const isOverall = view.overall && view.composer.projects[0].key === projectKey;
+  const where = message && !isOverall ? project : "";
+  if (mine) return where && (view.overall || view.composer.projects.length > 1) ? `you in ${where}` : "you";
   return where ? `${where} PM` : view.pm.name;
 }
 function Quote({ quote, name, onJump }) {
@@ -8519,13 +8522,17 @@ function Ended({ topic, named, busy, highlighted, place, actions }) {
     ) : null
   ] });
 }
+const NO_QUOTES = Object.freeze({ projectKey: "", lines: [], isIn: false });
 function HomeConversation({ store, actions, drafts, side = null }) {
   const view = (0, import_useStoreSelector.useStoreSelector)(store, selectView);
   const kept = drafts?.current;
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
   const [draft, setDraft] = (0, import_react.useState)(restored?.draft ?? "");
   const [chosenProject, setChosenProject] = (0, import_react.useState)("");
-  const [quotedFrom, setQuotedFrom] = (0, import_react.useState)("");
+  const [cited, setCited] = (0, import_react.useState)(NO_QUOTES);
+  const isCited = cited.lines.some((line) => `${draft}
+`.includes(`${line}
+`)) || cited.isIn && (0, import_pm_reply.hasQuote)(draft);
   const [refused, setRefused] = (0, import_react.useState)("");
   const [highlight, setHighlight] = (0, import_react.useState)(null);
   const logRef = (0, import_react.useRef)(null);
@@ -8598,6 +8605,7 @@ function HomeConversation({ store, actions, drafts, side = null }) {
     if (composer.sentCount !== clearedCount.current) {
       clearedCount.current = composer.sentCount;
       setDraft("");
+      setCited(NO_QUOTES);
     }
   }, [composer.sentCount]);
   const quoted = (0, import_react.useRef)(kept?.quote);
@@ -8637,16 +8645,16 @@ function HomeConversation({ store, actions, drafts, side = null }) {
     if (!back) return;
     setRefused(back.notice ?? "");
     if (back.notice) return;
-    if (!draft.trim()) setChosenProject(back.projectKey);
-    if ((0, import_pm_reply.hasQuote)(back.text)) setQuotedFrom(back.projectKey);
+    if (back.isQuoting && !draft.trim()) setChosenProject(back.projectKey);
+    if (back.quotes.length) {
+      setCited((now) => ({ projectKey: back.projectKey, lines: now.projectKey === back.projectKey ? [...now.lines, ...back.quotes] : back.quotes, isIn: true }));
+    }
     setDraft((typed) => [typed, back.text].filter(Boolean).join("\n\n"));
     (0, import_focus.focusElement)(draftRef.current);
   };
-  (0, import_react.useEffect)(() => {
-    if (!(0, import_pm_reply.hasQuote)(draft)) setQuotedFrom("");
-  }, [draft]);
+  (0, import_react.useEffect)(() => setCited((now) => now.isIn === isCited ? now : { ...now, isIn: isCited }), [isCited]);
   const projects = composer.projects;
-  const bound = (0, import_pm_reply.hasQuote)(draft) ? quotedFrom : "";
+  const bound = isCited ? cited.projectKey : "";
   const mentioned = mentionProject(draft, projects);
   const answering = Boolean(composer.replyTo && !composer.replyTo.message);
   const isSplit = Boolean(bound && composer.replyTo && composer.replyTo.projectKey !== bound);

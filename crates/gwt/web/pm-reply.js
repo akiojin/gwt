@@ -71,8 +71,9 @@ export function readReplies(messages) {
   });
 }
 
-// Whether there is a quote, or a line of the person's own like one, anywhere.
-export const hasQuote = text => /^> /m.test(text);
+// Every quote, and every line of the person's own like one, anywhere.
+export const quotesIn = text => text.match(/^> .*$/gm) ?? [];
+export const hasQuote = text => quotesIn(text).length > 0;
 
 export const BOX_IS_TAKEN = "Send or clear your current message and reply first.";
 

@@ -711,6 +711,32 @@ test("a name in one's own words does not take a quote that came back to another 
   }
 });
 
+test("a quote that came back stays with its project however the box is edited", async () => {
+  const quote = "> **Me:** Keep it", answer = "Do it like @Beta does";
+  const edits = {
+    "typed in front of": [`H${quote}\n\n${answer}`, `Hi\n${quote}\n\n${answer}`],
+    "cut and put back": [answer, `${quote}\n\n${answer}`],
+    "all cut and put back": ["", `${quote}\n\n${answer}`],
+    "shortened": [`> **Me:** Keep\n\n${answer}`],
+  };
+  for (const [how, steps] of Object.entries(edits)) {
+    const page = await replying("user", "Keep it", { answer });
+    await page.failed(false);
+    await page.press("[data-home-edit]");
+    for (const step of steps) await page.type(step);
+    await page.open(beta);
+    await page.send();
+    assert.equal(page.told().length, 1, how);
+    await page.open(alpha, beta);
+    await page.send();
+    assert.deepEqual(page.told().slice(1), [[alpha.project_key, `${steps.at(-1)}\r`]], how);
+    await page.accept();
+    await page.type(`${quote}\n\nTell @Beta`);
+    await page.send();
+    assert.equal(page.told()[2][0], beta.project_key, how);
+  }
+});
+
 test("without the quote that came back, the project can be chosen again", async () => {
   for (const isClosed of [false, true]) {
     const page = await replying("user", "Keep it");
@@ -752,6 +778,19 @@ test("a message without a quote that comes back below a reply does not choose a 
   await page.press(".gwt-home__replychip-clear");
   await page.send();
   assert.deepEqual(page.told().slice(1), [[beta.project_key, "Hello\n\nSure?\r"]]);
+});
+
+test("a message without a quote that comes back leaves the chosen project", async () => {
+  const page = await replying("user", "Keep it");
+  await page.pick(alpha);
+  await page.type("Sure?");
+  await page.send();
+  await page.refuse();
+  await page.type("");
+  await page.pick(beta);
+  await page.press("[data-home-edit]");
+  await page.send();
+  assert.deepEqual(page.told().slice(1), [[beta.project_key, "Sure?\r"]]);
 });
 
 test("a message that did not go comes back for its own project", async () => {
