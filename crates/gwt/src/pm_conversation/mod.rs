@@ -1100,7 +1100,11 @@ pub(crate) fn written_into_a_turn(line: &str) -> Option<WrittenIntoATurn> {
     if !line.contains("\"queued_command\"") && !line.contains("\"input_text\"") {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
+    // Codex does not always write an id, and nobody asks for it here.
+    if value["payload"].is_object() && value["payload"]["id"].as_str().is_none_or(str::is_empty) {
+        value["payload"]["id"] = "none".into();
+    }
     let waited = &value["attachment"];
     let text = if value["type"] == "attachment" {
         (waited["type"] == "queued_command"
