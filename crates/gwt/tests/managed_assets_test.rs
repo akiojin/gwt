@@ -1130,7 +1130,7 @@ fn pm_guidance_mirrors_match_the_canonical_nonblocking_loop() {
             "Provider approval prompts may be forwarded or answered only with explicit applicable instruction or approval scoped to the actual target and action",
             "Without applicable authority, do not call `pm.message.send` or any other input operation to select an option; only the human may resolve that prompt in the pane",
             "For an authorized response, use `pm.operation.execute` with `operation:\"pm.message.send\"` and the exact target `id` and response `text` in `params`. `pane.send` remains forbidden",
-            "On PM startup, on a new human turn, and in every resident cycle",
+            "On PM startup and in every resident cycle, read `pm.request_tasks.read`",
             "`absent` does not prove zero requests or completion",
             "Do not apply mutations while enumerating pages",
             "Never use `Capture` or claim an Intake actor",

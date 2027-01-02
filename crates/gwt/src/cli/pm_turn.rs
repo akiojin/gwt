@@ -15,9 +15,9 @@ use gwt_github::{ApiError, SpecOpsError};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::{
+use super::{self as pm, PmCommand};
+use crate::cli::{
     hook::pm_reporting::{self, TurnMessage},
-    pm::{self, PmCommand},
     CliEnv, CliParseError,
 };
 use crate::themes::ThemeDecision;
@@ -140,7 +140,7 @@ impl Work {
     }
 }
 
-pub(super) fn parse(params: &Map<String, Value>) -> Result<TurnRecord, CliParseError> {
+pub(in crate::cli) fn parse(params: &Map<String, Value>) -> Result<TurnRecord, CliParseError> {
     let invalid = |error: String| CliParseError::InvalidJson(format!("pm.turn.record: {error}"));
     let mut decision = params.clone();
     let mut take = |key: &str| decision.remove(key).filter(|value| !value.is_null());

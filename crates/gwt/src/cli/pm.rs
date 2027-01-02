@@ -15,6 +15,9 @@
 //! unrestorable, which is what stops the resident loop, without depending on a
 //! running GUI or a live pane connection.
 
+#[path = "pm_turn.rs"]
+pub(super) mod turn;
+
 use std::{
     io,
     path::{Path, PathBuf},
@@ -50,7 +53,7 @@ pub enum PmCommand {
     },
     /// What the PM records about the user's messages of this turn, in one call.
     TurnRecord {
-        record: Box<super::pm_turn::TurnRecord>,
+        record: Box<turn::TurnRecord>,
     },
     RequestTasksCapture {
         request: Box<NativeCaptureRequest>,
@@ -587,7 +590,7 @@ pub(super) fn run<E: CliEnv>(
         PmCommand::RequestTasksApply { request } => {
             request_tasks(env.repo_path(), RequestTasksCall::Apply(&request), out)
         }
-        PmCommand::TurnRecord { record } => super::pm_turn::run(env, *record, out),
+        PmCommand::TurnRecord { record } => turn::run(env, *record, out),
         PmCommand::RequestTasksCapture { request } => {
             request_tasks(env.repo_path(), RequestTasksCall::Capture(&request), out)
         }
