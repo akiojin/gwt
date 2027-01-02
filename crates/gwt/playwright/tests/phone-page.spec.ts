@@ -1319,9 +1319,24 @@ test("the names and the list of terminals are whole beside each other", async ({
       inside: box.left >= 0 && box.right <= innerWidth,
       reached: [0.1, 0.5, 0.9].every(part => document.elementFromPoint(box.left + box.width * part, box.top + box.height / 2) === list),
       over: notice.height > 0 && notice.top < box.bottom && notice.bottom > box.top,
-      below: document.querySelector(".terminal-view")!.getBoundingClientRect().height,
     };
   });
+  // The line of the terminal that came last, and the field below it.
+  const lastLine = () => page.evaluate(() => {
+    const view = document.querySelector(".terminal-view")!.getBoundingClientRect();
+    const last = [...document.querySelectorAll(".xterm-rows > div")].filter(row => row.textContent!.trim()).at(-1);
+    // A terminal that is drawn anew has none for a moment.
+    if (!last) return null;
+    const row = last.getBoundingClientRect();
+    const field = document.querySelector('[aria-label="Text to send"]')!;
+    const box = field.getBoundingClientRect();
+    return {
+      text: last.textContent!.trim(),
+      inside: row.top >= view.top - 1 && row.bottom <= view.bottom + 1,
+      field: box.top >= view.bottom - 1 && box.bottom <= visualViewport!.height && document.elementFromPoint(box.left + 20, box.top + box.height / 2) === field,
+    };
+  });
+  const seenWhole = { text: "the last line", inside: true, field: true };
   const sizes = [[320, 568], [568, 320], [360, 780], [390, 844], [844, 390], [412, 915], [915, 412]];
   const everySize = async (when: string) => {
     for (const [width, height] of sizes) {
@@ -1333,7 +1348,7 @@ test("the names and the list of terminals are whole beside each other", async ({
       expect.soft(seen.height, `${at}: a finger finds the list`).toBeGreaterThanOrEqual(44);
       expect.soft(seen.inside && seen.reached, `${at}: nothing lies over the list`).toBe(true);
       expect.soft(seen.over, `${at}: the note leaves the list free`).toBe(false);
-      expect.soft(seen.below, `${at}: the terminal is still there`).toBeGreaterThan(60);
+      await expect.soft.poll(async () => (await lastLine())?.field, `${at}: the field is free`).toBe(true);
       const shot = info.outputPath(`phone-names-${when}-${width}x${height}.png`);
       await page.screenshot({ path: shot });
       await info.attach(`phone-names-${when}-${width}x${height}`, { path: shot, contentType: "image/png" });
@@ -1348,6 +1363,22 @@ test("the names and the list of terminals are whole beside each other", async ({
   await expect(line).not.toHaveValue("half written");
   await list.selectOption("w1");
   await expect(line).toHaveValue("half written");
+  await page.evaluate(() => (window as any).phone.receive({ kind: "terminal_output", id: "w1", data_base64: btoa(Array.from({ length: 120 }, (_, line) => `line ${line}.\r\n`).join("") + "the last line") }));
+  // With the keyboard of the smallest phone open. The browser of the tests has none.
+  await expect.poll(lastLine, "the last line and the field are seen").toEqual(seenWhole);
+  await line.focus();
+  const keyboard = (height: number | null) => page.evaluate(height => {
+    if (height) Object.defineProperty(visualViewport!, "height", { value: height, configurable: true });
+    else delete (visualViewport as any).height;
+    visualViewport!.dispatchEvent(new Event("resize"));
+  }, height);
+  await keyboard(315);
+  await expect.poll(lastLine, "above the keyboard the last line and the field are seen").toEqual(seenWhole);
+  const low = info.outputPath("phone-names-keyboard-320x568.png");
+  await page.screenshot({ path: low });
+  await info.attach("phone-names-keyboard-320x568", { path: low, contentType: "image/png" });
+  await keyboard(null);
+
   await everySize("connected");
   await expect(line).toHaveValue("half written");
 
