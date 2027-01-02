@@ -1,7 +1,7 @@
 use super::{
     app_js, index_html, project_route_response, root_js_module_assets, root_js_module_response,
-    static_asset_response, static_asset_text, static_assets, with_pictures, AssetBody,
-    CSS_CONTENT_TYPE, STATIC_ASSETS,
+    static_asset_response, static_asset_text, static_assets, with_pictures, words_in, AssetBody,
+    CSS_CONTENT_TYPE, ENGLISH_WORDS, STATIC_ASSETS,
 };
 
 fn root_js_module_source(path: &str) -> &'static str {
