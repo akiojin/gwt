@@ -4956,6 +4956,9 @@ fn check_pm_restart(
                 runtime.startup_pm_ensure_slice(&mut budget);
             }
             assert_eq!(runtime.pm_start_in_flight(&context), !closed);
+            // Nor does a later look take up what was asked before.
+            let trigger = runtime.queued_pm_ensure_trigger("tab-1");
+            assert!(trigger == PmEnsureTrigger::Automatic);
             if !closed {
                 drain_pm_worktree_preparation(&mut runtime, &recorded_events);
                 let launches = runtime.pending_launch_completions.values();
