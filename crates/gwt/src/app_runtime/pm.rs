@@ -199,6 +199,13 @@ impl PmFallbackRestarts {
         self.not_before = None;
     }
 
+    /// As if `by` had gone by.
+    #[cfg(test)]
+    pub(super) fn let_time_pass(&mut self, by: Duration) {
+        self.last = self.last.and_then(|at| at.checked_sub(by));
+        self.not_before = self.not_before.and_then(|at| at.checked_sub(by));
+    }
+
     pub(super) fn left_behind(&self) -> Option<&str> {
         Some(&self.left_behind.as_ref()?.session)
     }
@@ -209,7 +216,7 @@ impl PmFallbackRestarts {
         Some(&left.session)
     }
 
-    fn is_waiting(&self, now: Instant) -> bool {
+    pub(super) fn is_waiting(&self, now: Instant) -> bool {
         self.not_before.is_some_and(|at| now < at)
     }
 }
@@ -579,9 +586,14 @@ fn pm_place_may_be_taken(detail: &str) -> bool {
 /// Whether `detail` passes by itself, or after a step of the person. It says
 /// nothing against the conversation.
 pub(super) fn pm_refusal_is_for_now(detail: &str) -> bool {
-    pm_launch_refusal_is_transient(detail)
-        || pm_place_may_be_taken(detail)
-        || AppRuntime::a_step_comes_first(detail)
+    pm_launch_refusal_is_transient(detail) || pm_refusal_started_nothing(detail)
+}
+
+/// Whether `detail` refused a start before anything of it ran. Another look
+/// starts no second PM then, also where the owner cannot confirm the cleanup:
+/// it has nothing to clean up.
+pub(super) fn pm_refusal_started_nothing(detail: &str) -> bool {
+    pm_place_may_be_taken(detail) || AppRuntime::a_step_comes_first(detail)
 }
 
 /// Who asked for the PM.

@@ -186,7 +186,14 @@ impl AppRuntime {
         self.tabs.iter().find(|tab| tab.is_overall_pm_home())
     }
 
-    fn keep_overall_pm_running(&mut self, switched_on: bool) -> Vec<OutboundEvent> {
+    /// As if `by` had gone by since its last start.
+    #[cfg(test)]
+    pub(super) fn let_overall_pm_time_pass(&mut self, by: Duration) {
+        let asked = &mut self.overall_pm.start_asked;
+        *asked = asked.and_then(|at| at.checked_sub(by));
+    }
+
+    pub(super) fn keep_overall_pm_running(&mut self, switched_on: bool) -> Vec<OutboundEvent> {
         self.overall_pm.first_start |= switched_on;
         let paused = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() < START_PAUSE);
         let Some(tab) = self.overall_pm_tab() else {
@@ -211,8 +218,13 @@ impl AppRuntime {
             .project_state_for_root(&root)
             .is_some_and(|state| !state.pending_pm_launches.is_empty());
         let first_start = std::mem::take(&mut self.overall_pm.first_start);
-        // It starts with the answer it waits for.
-        let waits = self.pms_without_an_answer.tabs.contains(&tab_id);
+        // It starts with the answer it waits for, or with the next look at a
+        // place that is still taken.
+        let waits = self.pms_without_an_answer.tabs.contains(&tab_id)
+            || !first_start
+                && self
+                    .project_state_for_root(&root)
+                    .is_some_and(|state| state.pm_place_looks.is_waiting(Instant::now()));
         if running || starting || waits {
             return Vec::new();
         }

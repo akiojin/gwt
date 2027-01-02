@@ -19046,6 +19046,7 @@ impl AppRuntime {
             // A move to another account opens a copy instead of resuming.
             if (pending_pm_restart_resume || moves_the_conversation)
                 && result.is_err()
+                && !pm::pm_refusal_started_nothing(detail)
                 && !cancel_ack
                     .try_lock()
                     .is_ok_and(|ack| matches!(ack.acknowledgement, Some(Ok(()))))

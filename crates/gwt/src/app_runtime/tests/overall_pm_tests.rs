@@ -340,6 +340,69 @@ fn it_starts_as_soon_as_its_place_is_open() {
     assert_ne!(shown["all"]["pm_hold"]["why"], "stopped", "{shown}");
 }
 
+/// pm-agent AS-PM-RESTART-FAST-EXIT: another gwt holds its place. Nothing tells
+/// when that one leaves, so the looks go on, but less and less often. The look
+/// that keeps it running every minute does not come in between.
+#[test]
+fn a_place_that_another_gwt_holds_is_looked_at_less_and_less_often() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    turn_on();
+    look(&mut runtime);
+    let tab = runtime.tabs.iter().find(|tab| tab.is_overall_pm_home());
+    let (tab, root) = tab
+        .map(|tab| (tab.id.clone(), tab.project_root.clone()))
+        .unwrap();
+    let context = runtime.project_context(&tab).unwrap();
+    let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&root);
+    fs::create_dir_all(&worktree).unwrap();
+    let mut session = gwt_agent::Session::new(&worktree, "", gwt_agent::AgentId::ClaudeCode);
+    session.agent_session_id = Some("conversation".into());
+    session.update_status(gwt_agent::AgentStatus::Stopped);
+    session.save(&runtime.sessions_dir).unwrap();
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&root);
+    let registration = pm_registration_fixture(&session.id, &worktree);
+    gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    // gwt has been running for a while: this is no first start.
+    runtime.keep_overall_pm_running(false);
+    let taken = "The saved Session worktree already has a live or pending owner pane";
+    let refuse = |runtime: &mut AppRuntime| {
+        let state = runtime.project_state_mut(&context).unwrap();
+        state.pending_pm_worktree_preparations.clear();
+        state.pending_pm_launches.clear();
+        runtime.pending_startup_pm_tabs.clear();
+        assert!(!runtime.pm_start_in_flight(&context));
+        runtime.record_pm_launch_failure(&context, &format!("{tab}::pm"), taken);
+    };
+    assert!(runtime.pm_start_in_flight(&context));
+    refuse(&mut runtime);
+
+    let step = Duration::from_secs(30);
+    let mut starts = Vec::new();
+    for at in 0..=40 {
+        runtime.retry_transient_pm_launch_failures();
+        let mut budget = super::super::GuiSliceBudget::production();
+        runtime.startup_pm_ensure_slice(&mut budget);
+        runtime.keep_overall_pm_running(false);
+        if runtime.pm_start_in_flight(&context) {
+            starts.push(at * 30);
+            // Each of these looks asks for one start, not for two.
+            let state = runtime.project_state(&context).unwrap();
+            assert_eq!(state.pending_pm_worktree_preparations.len(), 1);
+            refuse(&mut runtime);
+        }
+        let state = runtime.project_state_mut(&context).unwrap();
+        state.pm_place_looks.let_time_pass(step);
+        runtime.let_overall_pm_time_pass(step);
+    }
+    assert_eq!(starts, [0, 30, 150, 450, 750, 1050]);
+}
+
 /// pm-conversation-home FR-065: Home says why it is not running, and the
 /// person starts it again without waiting for the pause a failed start leaves.
 #[test]
