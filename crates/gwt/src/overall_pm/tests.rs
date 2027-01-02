@@ -88,6 +88,65 @@ impl Fixture {
     }
 }
 
+#[test]
+fn project_conversation_evidence_respects_current_delivery_and_preserves_quotes() {
+    let fixture = Fixture::on(&["apples", "pears"]);
+    let apples = fixture.key("apples");
+    let pears = fixture.key("pears");
+    let owner_text = "公開は火曜日にしてください。\n午前中でお願いします。";
+    let reply_text = "火曜日の午前に公開します。";
+    let owner = fixture.said(owner_text);
+
+    let mut other_part = fixture.to("pears");
+    other_part.part = Some("the other project's notes".into());
+    conversation::forward(vec![owner.clone()], vec![fixture.to("apples"), other_part], |_| true)
+        .unwrap();
+    deliver();
+    begin_turn(&fixture.pm("apples"), "pm-apples", owner_text).unwrap();
+    answer(&fixture.pm("apples"), "pm-apples", reply_text);
+
+    let withdrawn = conversation::say("withdrawn original", None).unwrap().id;
+    let moved = conversation::say("moved original", None).unwrap().id;
+    let unrelated = conversation::say("other project original", None).unwrap().id;
+    conversation::forward(vec![withdrawn.clone(), moved.clone()], vec![fixture.to("apples")], |_| true)
+        .unwrap();
+    conversation::forward(vec![unrelated.clone()], vec![fixture.to("pears")], |_| true)
+        .unwrap();
+
+    for (id, text) in [
+        (withdrawn.as_str(), "withdrawn reply"),
+        (moved.as_str(), "moved reply"),
+        (unrelated.as_str(), "reply referring to another project"),
+    ] {
+        conversation::report_outcome(&apples, vec![id.to_owned()], text).unwrap();
+    }
+    let token = "github_pat_synthetic_fixture_token_12345";
+    conversation::report_outcome(&apples, vec![owner.clone()], &format!("Stored token {token}"))
+        .unwrap();
+    conversation::report_outcome(&pears, vec![unrelated], "other project's reply").unwrap();
+    conversation::cancel(&withdrawn).unwrap();
+    conversation::move_message(&moved, vec![pears]).unwrap();
+
+    let saved = record::conversation().unwrap();
+    let saved_reply = &saved.outcomes[0];
+    let latest = conversation::read_project_page(&apples, None, 1).unwrap();
+    assert_eq!(latest.answers.len(), 1);
+    assert!(latest.answers[0].text.contains("***redacted***"));
+    assert!(!latest.answers[0].text.contains(token));
+    let older = conversation::read_project_page(&apples, latest.before.as_deref(), 4).unwrap();
+    assert!(older.before.is_none());
+    assert_eq!(older.answers.as_slice(), std::slice::from_ref(saved_reply));
+    assert_eq!(older.answers[0].text, reply_text);
+    assert_eq!(older.answers[0].at, saved_reply.at);
+    assert_eq!(older.messages.len(), 1);
+    let quote = &older.messages[0];
+    assert_eq!(quote.id, owner);
+    assert_eq!(quote.text, owner_text);
+    assert_eq!(quote.author, Author::Owner);
+    assert_eq!(quote.at, saved.message(&owner).unwrap().at);
+    assert_eq!(quote.sent_to, [fixture.to("apples")]);
+}
+
 fn tab(name: &str, root: PathBuf) -> PersistedSessionTabState {
     PersistedSessionTabState {
         id: format!("tab-{name}"),

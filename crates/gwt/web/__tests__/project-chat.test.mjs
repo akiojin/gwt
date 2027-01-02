@@ -359,6 +359,9 @@ test("a message of a conversation the PM left is read from its own Session", asy
   assert.doesNotMatch(text, /Before 1[0-6]\.|Before 27\./, "only the part around it");
   assert.ok(text.indexOf("Before 26.") < text.indexOf("This part is from an earlier conversation"));
   assert.ok(text.indexOf("This part is from an earlier conversation") < text.indexOf("Said today"));
+  // FR-062, Issue #9954: also a message that was gone to says when it was.
+  const at = new Map([...chatHost.querySelectorAll(".gwt-home__msg")].map(node => [node.querySelector(".gwt-home__words").textContent, node.querySelector("time")?.getAttribute("dateTime")]));
+  assert.deepEqual(["Before 20.", "Before 21.", "Said today"].map(words => at.get(words)), ["2026-12-20T09:20:00Z", "2026-12-20T09:21:00Z", "2026-12-26T09:00:00Z"]);
 
   // The Session goes on in the present conversation: the chat itself is read.
   chat.setHost("chat", null);

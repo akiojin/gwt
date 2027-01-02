@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 49
+version: 50
 revision: 1
 status: current
 depends_on:
@@ -240,7 +240,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-027（PM 契約の SPEC 整合）**: gwt-pm guidance は SPEC の FR と矛盾してはならない。特に FR-016（PM 後勝ち）、FR-015（並び順の説明責任）、FR-017（節目 digest）を契約本文に反映し、否定 assertion で回帰を固定する。（2026-12-27：FR-016 は「PM 後勝ち」から「人が並べた順は、人に聞いてから変える」に変わった）
 - **FR-028（PM は権限確認を挟まない）**: PM は常に skip-permissions で起動する（Claude Code は `--dangerously-skip-permissions`、Codex は `--yolo`）。FR-012 のとおり PM はユーザー発話が無い状態で購読・照合・Issue 登録・起動指示を行うため、そのループ中の権限プロンプトは誰も見ていないデッドロックになる。Issue Monitor の無人起動が `force_skip_permissions_for_autonomous` で同じ扱いをしているのと同一の理由による。プロジェクト単位の選択肢にはしない（ハングするよう設定できる PM は、いずれハングするため）。ユーザー裁定 2026-08-06。
 - **FR-029（実装エージェントの安全な provider failover）**: PM は Issue 番号を指定し、Issue Monitor が所有する canonical lifecycle operation を通じて、現在の実装エージェントを停止・requeue・保存済み launch profile で再起動できる。raw `pane.close`、pane input、Issue Monitor state file 編集は使用しない。（補足、原典「2026-08-15 Corrective Addendum: Issue #3578 — PM safe stop and stalled recovery」の「Classification and decision」の文面: This addendum explicitly supersedes only the restart timing and legacy idempotence details of FR-029–031 / AS-PM-LC-001 and T-080/T-081/T-092: failover is no longer runnable immediately after local revocation. It waits for exact old-pane/materializer teardown and old-claim release. It also supersedes T-086/T-087b's Issue-number-only repeated-stop shortcut with receipt-bound replay. FR-033 / AS-PM-LC-002 remain authoritative for stop's held/non-requeue outcome. The existing `pane.close`/`WindowClosed` path is the teardown acknowledgement; no second GUI destruction channel or new daemon-to-GUI close handshake is introduced.）
-- **FR-030（exact launch identity と単一起動）**: failover は Issue 番号だけでなく現在の claim / delivery / launched window identity を照合し、古い通知や並行 scan を fail closed にする。成功後に active pane は対象 Issue ごとに 1 つだけで、旧 provider の session は再利用せず、新 provider の新規 conversation とする。
+- **FR-030（exact launch identity と単一起動）**: failover は Issue 番号だけでなく現在の claim / delivery / launched window identity を照合し、古い通知や並行 scan を fail closed にする。成功後に active pane は対象 Issue ごとに 1 つだけで、旧 provider の session は再利用せず、新 provider の新規 conversation とする。（2026-12-31、#9844：failover が成功した時、元の担当のプロセスがまだ動いていれば、それを持つ gwt が、控えておいたそのプロセスだけを終わらせ、枠を空ける。PM が窓を閉じるのを待たない。起動がまだ済んでいない担当など、どのプロセスか確かめられない時は、交代は進め、そのわけと、窓を閉じるまで枠が埋まったままな事を返す）
 - **FR-031（監査可能な失敗処理）**: rate limit、provider unavailable、operator-requested switch を理由として記録し、停止不能・identity 不一致・再起動失敗は `needs_human` または診断可能な inbox error として可視化する。途中状態で無限 retry しない。
 - **FR-032（detached PM の Work mutation）**: PM 専用 detached worktree からの `workspace.update` は、branch 名ではなく生存 PM registration・Session ledger・repo/project/worktree identity で canonical Work を一意に解決する。foreign / stale / ambiguous identity は引き続き fail closed とする（Issue #3477）。
 - **FR-033（PM-owned safe stop-only lifecycle）**: PM は Issue 番号を指定し、Monitor-owned canonical lifecycle operation の stop_only mode で実装 agent を停止できる。operation は issue / active claim / delivery / launched window identity の完全一致を必須とし、不一致は何も閉じず fail closed。成功時は effect authority と active slot を失効し、terminal/held を永続化し、requeue/relaunch しない。他 Issue/pane に触れない。stop failure、delayed window_closed、stale/foreign identity は bounded failure として NeedsHuman/inbox error に出す。operation 自身の実装に raw pane.close を用いない（identity 照合を迂回するため）。failover_restart は FR-029〜031 の stop→requeue→saved-profile restart で、同じ identity boundary を共有しても lifecycle result を混同しない。FR-066 の bounded `pane.close` は本要件を満たさず、診断・非常用の停止手段として併存させるが、stop_only の実装・受け入れの代替にはしない。（Refinement、Issue #4357: trusted canonical ECR が Completed な exact launch の停止は durable released terminal row を記録し、requeue は completion warning 付きで拒否され force:true 明示時のみ許可される。）
@@ -558,7 +558,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-013**（原典 AS-PM-RUN-002）: human-only question/visual verification は exact Issue/session の NeedsHuman/Paused item になり、slot を解放し、回答後に重複なしで resume する。
 - **AC-014**（原典 AS-PM-RUN-003）: PM observer subscribe は GUI/materializer と区別され、launch request/notice を drain しない。
 - **AC-015**（原典 AS-PM-RUN-004）: launch_now は target reservation と launchability preflight を持ち、対象不能時に無関係な Issue を起動しない。
-- **AC-016**（原典 AS-PM-LC-001）: failover_restart は exact claim/delivery/window を stop→requeue→saved profile launch へ一体化し、active pane は 1 つだけ。
+- **AC-016**（原典 AS-PM-LC-001）: failover_restart は exact claim/delivery/window を stop→requeue→saved profile launch へ一体化し、active pane は 1 つだけ。元の担当のプロセスが動いたままでも、failover の後に枠が空く（2026-12-31、#9844。検証方法：自動テスト）。
 - **AC-017**（原典 AS-PM-LC-002）: stop_only は exact target の authority/slot を revoke して terminal/held にし、requeue/relaunch せず repeated request は idempotent。
 - **AC-018**（原典 AS-PM-SCOPE-001）: nested/fresh-home/別 GUI instance でも同じ project の既存 PM/agent/claim を検出し、pane 非表示を不在と誤認しない。
 - **AC-019**（原典 AS-PM-IDEMP-001）: at-least-once event と crash resume でも Issue create、priority、NeedsHuman reply、milestone report の effect は at-most-once または同値である。
@@ -1342,7 +1342,8 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 
 ## 変更履歴
 
-- v49 r1（2027-01-02、#9895）：意味変更。見回りの途中に届いた利用者の言葉へ先に答える事と、待たせている時に gwt が PM に伝える事を足した（FR-225、AC-149）。
+- v50 r1（2027-01-02、#9895）：意味変更。見回りの途中に届いた利用者の言葉へ先に答える事と、待たせている時に gwt が PM に伝える事を足した（FR-225、AC-149）。
+- v49 r1（2027-01-02、#9844）：意味変更。FR-030 と AC-016 に、failover が元の担当のプロセスを終わらせて枠を空けることを足した。前は、成功と返っても、PM が窓を閉じるまで枠が埋まったままだった。
 - v48 r1（2027-01-02、#9895）：意味変更。止まったままの担当を gwt が覚え、PM に 3 回まで言い直す FR-224、AC-148 を足した。
 - v47 r1（2027-01-02、#9895）：意味変更。PM への案内を、いつも持つ短い核と、必要な時だけ読む手順に分けた（FR-223、AC-147）。利用者に聞く事に、費用、安全を弱める事、非公開の物を公開する事を足した。
 - v46 r1（2026-12-31、#8121）：意味変更。AS-PM-RESTART-FAST-EXIT に、会話がツールの側に残っていない時の起動と、連続クラッシュの数の引き継ぎを足した。前は、無い会話を約 1 秒ごとに開き直し続けていた。

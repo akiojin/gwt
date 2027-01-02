@@ -1612,6 +1612,7 @@ fn project_execution_observations(
 ) -> BTreeMap<u64, crate::scheduler::SchedulerExecutionObservation> {
     use crate::cli::execution_state::{
         diagnose_owner, ExecutionControlStatus, ExecutionOwnerKey, ExecutionOwnerKind,
+        OwnerDiagnosisPass,
     };
     let sessions_dir = gwt_core::paths::gwt_sessions_dir();
     // The execution ledger is keyed by the repository, not the layout
@@ -1629,6 +1630,7 @@ fn project_execution_observations(
             .unwrap_or_default()
     });
     let normalized = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let diagnosis_pass = OwnerDiagnosisPass::new(project_root);
     // Every Issue asks which Hosts ran its holder; one reading answers all.
     let _sidecars = gwt_agent::runtime_sidecars::RuntimeSidecarPass::enter();
     issue_numbers
@@ -1656,7 +1658,7 @@ fn project_execution_observations(
                 kind: ExecutionOwnerKind::Issue,
                 number: *issue_number,
             };
-            let mut diagnosis = diagnose_owner(project_root, owner);
+            let mut diagnosis = diagnosis_pass.diagnose(owner);
             // The holder is not necessarily the only agent in this worktree:
             // an unbound/manual Session can already have a live exact PTY.
             let worktree = diagnosis
