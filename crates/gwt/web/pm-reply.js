@@ -47,14 +47,14 @@ const secondOf = at => {
 
 // One chat from its beginning: what each message says without its quote, and
 // the message that quote means. Every message of the chat has to be in
-// `messages`, also those nobody can reply to: { id, mine, text, files, at }.
-// `isNamed` is false for words in front that nobody here said: the person can
-// have typed them.
+// `messages`, also those nobody can reply to: { id, mine, text, files, at }, and
+// `isReply` for one this page sent as a reply. `isNamed` is false for words in
+// front that nobody here said: the person can have typed them.
 export function readReplies(messages) {
   const said = new Map();
   const keyOf = ({ mine, words }) => `${mine}:${words}`;
-  const read = messages.map(({ id, mine, text, files = [], at }) => {
-    const { quote: line, text: own } = mine ? splitReply(text, files.length > 0, quote => said.has(keyOf(quote))) : { quote: "", text };
+  const read = messages.map(({ id, mine, text, files = [], at, isReply = false }) => {
+    const { quote: line, text: own } = mine ? splitReply(text, files.length > 0, quote => isReply || said.has(keyOf(quote))) : { quote: "", text };
     const quote = line ? readQuote(line) : null;
     const before = quote ? said.get(keyOf(quote)) ?? [] : [];
     // Two that fit as well lead nowhere rather than to the wrong one.
@@ -62,7 +62,7 @@ export function readReplies(messages) {
     const one = { id, mine, words: quoteOf(own) || quoteOf(files.join(", ")), at: secondOf(at) };
     if (said.has(keyOf(one))) said.get(keyOf(one)).push(one);
     else said.set(keyOf(one), [one]);
-    return { one, text: own, quote: quote && { id: fits.length === 1 ? fits[0].id : null, isNamed: quote.isNamed || fits.length > 0, mine: quote.mine, text: quote.words, line } };
+    return { one, text: own, quote: quote && { id: fits.length === 1 ? fits[0].id : null, isNamed: quote.isNamed || isReply || fits.length > 0, mine: quote.mine, text: quote.words, line } };
   });
   return read.map(({ one, text, quote }) => {
     const { mine, words, at } = one, isTwice = said.get(keyOf(one)).length > 1;

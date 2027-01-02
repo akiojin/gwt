@@ -1110,6 +1110,28 @@ test("a reply keeps what was typed when it is changed or ended, and comes back w
   assert.equal(asked.length, 0);
 });
 
+test("a reply that did not go is not quoted twice when the talk no longer has what it answers", async () => {
+  for (const [text, files] of [["", [{ name: "a.png", type: "image/png" }]], ["Sure?", []]]) {
+    const { screen, asked, press, settle } = open({ view: talk(pmSays("p1", 1, "It is fine.")), upload: async file => ({ upload_id: "u", filename: file.name, size: 1 }) });
+    screen.offer([], true);
+    Object.defineProperty(screen.picker, "files", { value: files, configurable: true });
+    if (files.length) screen.picker.onchange();
+    await settle();
+    screen.message.value = text;
+    replyTo(screen, "p1");
+    screen.tell();
+    asked[0].reject(Object.assign(new Error("The PM is away."), { refused: true }));
+    await settle();
+    screen.receive(talk(pmSays("n1", 3, "I am back.")));
+    replyTo(screen, "n1");
+    press("Edit", screen.log);
+    assert.deepEqual([screen.message.value, screen.files.querySelectorAll("li").length, chip(screen)], [text, files.length, "I am back."]);
+    await settle();
+    screen.tell();
+    assert.equal(asked.at(-1).ask.text, `> I am back.\n\n${text}`);
+  }
+});
+
 test("a line in front that the person typed comes back with the rest of it, and is no reply", async () => {
   const typed = "> error: disk full\n\nWhat does this mean?";
   for (const chosen of [null, "p1"]) {

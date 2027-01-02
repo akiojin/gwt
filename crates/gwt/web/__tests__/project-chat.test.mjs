@@ -386,6 +386,27 @@ test("a line in front that the person typed comes back with the rest of it, and 
   }
 });
 
+test("a reply that did not go is not quoted twice when the chat no longer has what it answers", async () => {
+  for (const isOnlyFile of [false, true]) {
+    const shown = await talkOf([pmSays("m-1", 1, "It is fine.")]);
+    const { chat, chatHost } = shown;
+    await replyTo(chatHost, "m-1");
+    if (isOnlyFile) {
+      globalThis.window.__gwtAttachmentUploader = async ({ file }) => ({ upload_id: "id-1", filename: file.name });
+      handlers(chatHost.querySelector(".gwt-home__draft")).onPaste({ clipboardData: { files: [{ name: "one.txt", type: "text/plain" }] }, preventDefault() {} });
+      await settle();
+    }
+    await write(chatHost, isOnlyFile ? "" : "Sure?");
+    chat.receive({ kind: "pane_send_result", request_id: sendsOf(shown).at(-1).request_id, ok: false, error: "No Project Manager is running for this project." });
+    answer(shown, { conversation: { ...conversation([pmSays("n-1", 3, "I am back.")]), conversation_id: "d" } });
+    await settle();
+    await replyTo(chatHost, "n-1");
+    await click(chatHost.querySelector("[data-home-edit]"));
+    assert.equal(handlers(chatHost.querySelector(".gwt-home__draft")).value, isOnlyFile ? "" : "Sure?");
+    assert.match(chatHost.querySelector("[data-home-replychip]").textContent, /I am back\./);
+  }
+});
+
 test("what the PM said in a folded line can be replied to", async () => {
   const { chatHost } = await talkOf([pmSays("m-0", 1, "Ready."), pmSays("m-1", 2, "No change."), pmSays("m-2", 3, "Noted.")]);
   await replyTo(chatHost, "m-2");

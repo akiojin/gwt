@@ -554,7 +554,7 @@ export class ProjectScreen {
       const chat = messages.flatMap((message, index) => (message.item || message.pm || !message.about) && Boolean(message.passed_on) === isPassedOn ? [index] : []);
       const replies = readReplies(chat.map(index => {
         const { item, id, pm, at } = messages[index], { text, files } = parts[index];
-        return { id: item?.name ?? id, mine: !pm, text, files, at: item?.at ?? at };
+        return { id: item?.name ?? id, mine: !pm, text, files, at: item?.at ?? at, isReply: item?.isReply };
       }));
       replies.forEach((reply, place) => read.set(chat[place], reply));
     }
@@ -857,7 +857,7 @@ export class ProjectScreen {
     this.note("message");
     this.fill("", []);
     this.meant = null;
-    kept.outbox.add(withQuote(line, text), files, this.view?.messages);
+    kept.outbox.add(withQuote(line, text), files, this.view?.messages, undefined, { isReply: Boolean(line) });
     this.redraw();
     this.toEnd();
   }

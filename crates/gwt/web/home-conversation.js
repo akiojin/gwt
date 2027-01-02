@@ -543,7 +543,7 @@ function homeConversationView(state, route) {
   const messages = [...unread, ...kept];
   // What this page still has to say of its own is newer than gwt's list.
   const outbox = state.outbox.map(item => {
-    return { id: `sent-${item.name}`, kind: "message", projectKey: item.projectKey, project: item.project, createdAt: item.at, name: item.name, lines: [item.text].filter(Boolean),
+    return { id: `sent-${item.name}`, kind: "message", projectKey: item.projectKey, project: item.project, createdAt: item.at, name: item.name, isReply: item.isReply, lines: [item.text].filter(Boolean),
       attachments: item.files.map(({ id, name, preview }) => ({ id, name, preview })),
       mark: item.state === "not" ? null : item.state === "given" ? "arrived" : "sending",
       ...(item.state === "not" && { error: item.sure ? COPY.notSent(item.why) : COPY.unknown, again: { name: item.name }, edit: item.sure, dismiss: true }) };
@@ -732,8 +732,8 @@ function withReplies(topics, chatOf = topic => topic.projectKey) {
     else chats.set(key, [topic]);
   }
   const read = new Map([...chats.values()].flatMap(chat => {
-    const replies = readReplies(chat.map(({ id, kind, lines, attachments, createdAt }) =>
-      ({ id, mine: kind === "message", text: kind === "message" ? lines[0] ?? "" : lines.join(" "), files: attachments?.map(({ name }) => name), at: createdAt })));
+    const replies = readReplies(chat.map(({ id, kind, lines, attachments, createdAt, isReply }) =>
+      ({ id, mine: kind === "message", text: kind === "message" ? lines[0] ?? "" : lines.join(" "), files: attachments?.map(({ name }) => name), at: createdAt, isReply })));
     return chat.map((topic, index) => [topic, replies[index]]);
   }));
   return topics.map(topic => {
@@ -977,11 +977,11 @@ export function createHomeConversation({
     changed: () => showOutbox(),
   });
   function showOutbox() {
-    state.update(current => ({ ...current, outbox: outbox.items.map(({ name, projectKey, project, text, files, at, state, why, sure }) =>
-      ({ name, projectKey, project, text, files, at, state, why: why ?? "", sure: Boolean(sure) })) }));
+    state.update(current => ({ ...current, outbox: outbox.items.map(({ name, projectKey, project, isReply, text, files, at, state, why, sure }) =>
+      ({ name, projectKey, project, isReply, text, files, at, state, why: why ?? "", sure: Boolean(sure) })) }));
   }
-  function sendToPm(project, text, box = [], name) {
-    outbox.add(text, box, [], name, { projectKey: project.key, project: project.title });
+  function sendToPm(project, text, box = [], isReply = false) {
+    outbox.add(text, box, [], undefined, { projectKey: project.key, project: project.title, isReply });
     const { name: sent, at } = outbox.items.at(-1) ?? {};
     state.update(current => ({ ...current, failure: null, sentTimes: sent ? { ...current.sentTimes, [sent]: at } : current.sentTimes }));
     showOutbox();
@@ -1170,7 +1170,7 @@ export function createHomeConversation({
         : current.projects.find(candidate => candidate.key === projectKey);
       if (!project) return false;
       if (project.key !== OVERALL_PM) {
-        sendToPm(project, words, attachments);
+        sendToPm(project, words, attachments, Boolean(replyTo));
         state.update(now => ({ ...now, sentCount: now.sentCount + 1, files: [], filesError: "", replyTo: now.replyTo?.id === current.replyTo?.id ? null : now.replyTo }));
         return true;
       }
