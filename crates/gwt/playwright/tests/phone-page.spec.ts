@@ -898,6 +898,8 @@ test("a pasted picture reaches the computer once, after Send and over a new conn
   await waiting.evaluate(list => (list.scrollTop = list.scrollHeight));
   await pasteMany(7);
   await expect(waiting.getByText("Add up to 16 files to one message.")).toBeInViewport({ ratio: 1 });
+  const row = waiting.getByRole("listitem").first();
+  expect(await row.evaluate(node => node.scrollHeight - node.clientHeight), "no word of the reason is cut").toBeLessThanOrEqual(0);
   await expect(send).toBeDisabled();
   const tooMany = info.outputPath("phone-pm-too-many-390.png");
   await page.screenshot({ path: tooMany });
