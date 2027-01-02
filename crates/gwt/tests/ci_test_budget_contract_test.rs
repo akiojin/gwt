@@ -824,6 +824,16 @@ fn required_linux_live_job_walks_a_task_from_the_request_to_the_report() {
     assert_eq!(step["run"], format!("node --test {file}"));
     let flows = read(file);
     assert_eq!(flows.matches("  test(\"").count(), 18);
+    // Three more are written once and walked for each row above them: 25 in all.
+    assert_eq!(flows.matches("test(`").count(), 3);
+    for row in [
+        "    [\"the PC goes down\", ",
+        "    [\"an update\", ",
+        "[[\"short\", 1200], [\"long\", 120_000]]",
+        "[[\"\", null], [\", and gwt is killed while it waits\", \"kill\"], [\", and the machine goes down while it waits\", \"powerCut\"]]",
+    ] {
+        assert_eq!(flows.matches(row).count(), 1, "{row}");
+    }
     assert!(!flows.contains(".skip") && !flows.contains(".only"));
 }
 
