@@ -993,6 +993,7 @@ fn scheduled_scan_probes_no_candidate_without_a_launch_profile() {
         std::time::Duration::from_secs(60),
         std::time::Duration::from_secs(30),
         &HashSet::new(),
+        &Arc::new(gwt::daemon_supervisor::DaemonSupervisor::disabled()),
     )
     .expect("scan");
     super::super::wait_scan_generation_reaper(&prefs_path);
@@ -1049,6 +1050,7 @@ fn scheduled_scan_discards_claim_proposals_when_the_completion_probe_expires() {
         std::time::Duration::from_secs(60),
         std::time::Duration::from_secs(30),
         &HashSet::new(),
+        &Arc::new(gwt::daemon_supervisor::DaemonSupervisor::disabled()),
     )
     .expect("an expired probe must not fail the commit");
     super::super::wait_scan_generation_reaper(&prefs_path);
@@ -1130,6 +1132,7 @@ fn scheduled_scan_keeps_fail_open_for_an_ordinary_probe_error() {
         std::time::Duration::from_secs(60),
         std::time::Duration::from_secs(30),
         &HashSet::new(),
+        &Arc::new(gwt::daemon_supervisor::DaemonSupervisor::disabled()),
     )
     .expect("scan");
     super::super::wait_scan_generation_reaper(&prefs_path);
@@ -1195,6 +1198,7 @@ fn scheduled_scan_commits_after_the_read_phase_exhausts_its_budget() {
         std::time::Duration::ZERO,
         std::time::Duration::from_secs(30),
         &HashSet::new(),
+        &Arc::new(gwt::daemon_supervisor::DaemonSupervisor::disabled()),
     )
     .expect("an exhausted read phase must not fail the commit");
     super::super::wait_scan_generation_reaper(&prefs_path);
@@ -1342,6 +1346,7 @@ fn scheduled_scan_returns_while_generation_recovery_is_running() {
                 Duration::from_secs(60),
                 Duration::from_secs(30),
                 &HashSet::new(),
+                &Arc::new(gwt::daemon_supervisor::DaemonSupervisor::disabled()),
             );
             completed_tx.send(outcome).expect("report scan completed");
         });
@@ -1428,6 +1433,7 @@ fn scheduled_scan_reclaims_a_defunct_generation_in_background() {
         std::time::Duration::from_secs(60),
         std::time::Duration::from_secs(30),
         &HashSet::new(),
+        &Arc::new(gwt::daemon_supervisor::DaemonSupervisor::disabled()),
     )
     .expect("scan runs");
     super::super::wait_scan_generation_reaper(&prefs_path);
@@ -1503,6 +1509,7 @@ fn scheduled_scan_reclaims_a_defunct_generation_even_when_a_live_daemon_owns_the
         std::time::Duration::from_secs(60),
         std::time::Duration::from_secs(30),
         &HashSet::new(),
+        &Arc::new(gwt::daemon_supervisor::DaemonSupervisor::disabled()),
     )
     .expect("scan runs");
     super::super::wait_scan_generation_reaper(&prefs_path);
@@ -1519,6 +1526,82 @@ fn scheduled_scan_reclaims_a_defunct_generation_even_when_a_live_daemon_owns_the
         Some(gwt::cli::execution_state::ExecutionControlStatus::Blocked),
         "background recovery must run even when the scan defers to the daemon"
     );
+}
+
+#[test]
+fn issue_9992_periodic_recovery_protects_restart_then_reaps_after_failure() {
+    use gwt::cli::execution_state::{
+        self, ExecutionControlStatus, ExecutionOwnerKey, ExecutionOwnerKind,
+    };
+
+    let _lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let prefs = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(
+        &prefs,
+        &gwt::SchedulerPrefs {
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let daemon = gwt::SchedulerAuthorityFence::current_process();
+    let (_, _lease) = gwt::establish_scheduler_authority_fence(&prefs, &daemon, |_| false).unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let session_id = "periodic-restart";
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let owner = ExecutionOwnerKey {
+        kind: ExecutionOwnerKind::Issue,
+        number: 9992,
+    };
+    seed_defunct_active_owner(
+        &sessions,
+        &repo,
+        &repo,
+        "work/periodic-restart",
+        owner,
+        session_id,
+        gwt_agent::AgentStatus::Running,
+    );
+    let session = gwt_agent::Session::load(&sessions.join(format!("{session_id}.toml"))).unwrap();
+    let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+        .unwrap()
+        .unwrap();
+
+    assert!(gwt_agent::persist_session_running_state_if_execution_identity_matches(
+        &sessions, &identity, 29, 103, std::process::id(), 2,
+    )
+    .unwrap());
+    // The tick is already queued when the update stops this exact owner.
+    runtime.scheduler_scheduled_tick_events_at("2026-09-05T07:00:00Z");
+    runtime.daemon_supervisor.set_update_in_progress(true);
+    assert!(gwt_agent::persist_session_terminal_status_if_execution_identity_matches(
+        &sessions, &identity, 29, gwt_agent::AgentStatus::Interrupted,
+    )
+    .unwrap());
+    let (root, path, at, outcome) = run_scheduled_scan_to_completion(&tasks, &events);
+    assert!(matches!(
+        &outcome,
+        Ok(ScheduledSchedulerScanOutcome::DeferredToLiveDaemon)
+    ));
+    super::super::wait_scan_generation_reaper(&prefs);
+    let status = || execution_state::load(&repo).unwrap().unwrap().status;
+    assert_eq!(status(), ExecutionControlStatus::Active);
+
+    runtime.complete_scheduled_scan_for_test(&root, &path, &at, outcome);
+    runtime.daemon_supervisor.set_update_in_progress(false);
+    runtime.scheduler_scheduled_tick_events_at("2026-09-05T07:01:00Z");
+    run_scheduled_scan_to_completion(&tasks, &events).3.unwrap();
+    super::super::wait_scan_generation_reaper(&prefs);
+    assert_eq!(status(), ExecutionControlStatus::Blocked);
 }
 
 #[test]

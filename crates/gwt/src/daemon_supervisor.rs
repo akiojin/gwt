@@ -26,7 +26,7 @@ use std::{
     process::Child,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, RwLock,
     },
     time::{Duration, Instant},
 };
@@ -250,7 +250,7 @@ pub struct DaemonSupervisor {
     in_flight: Mutex<HashSet<String>>,
     stopped: AtomicBool,
     update_in_progress: AtomicBool,
-    drain_reaper: Mutex<()>,
+    generation_reapers: RwLock<()>,
 }
 
 /// Keeps one project's queued or running ensure pass unique until its task drops.
@@ -281,7 +281,7 @@ impl DaemonSupervisor {
             in_flight: Mutex::new(HashSet::new()),
             stopped: AtomicBool::new(false),
             update_in_progress: AtomicBool::new(false),
-            drain_reaper: Mutex::new(()),
+            generation_reapers: RwLock::new(()),
         }
     }
 
@@ -299,7 +299,7 @@ impl DaemonSupervisor {
             in_flight: Mutex::new(HashSet::new()),
             stopped: AtomicBool::new(false),
             update_in_progress: AtomicBool::new(false),
-            drain_reaper: Mutex::new(()),
+            generation_reapers: RwLock::new(()),
         }
     }
 
@@ -320,7 +320,7 @@ impl DaemonSupervisor {
             in_flight: Mutex::new(HashSet::new()),
             stopped: AtomicBool::new(false),
             update_in_progress: AtomicBool::new(false),
-            drain_reaper: Mutex::new(()),
+            generation_reapers: RwLock::new(()),
         }
     }
 
@@ -332,13 +332,13 @@ impl DaemonSupervisor {
         self.update_in_progress.load(Ordering::SeqCst)
     }
 
-    /// agents-never-stop FR-002: the update drain must not reclaim agents
+    /// agents-never-stop FR-002: background recovery must not reclaim agents
     /// stopped for restore. Test the live flag under the retirement fence,
     /// even when the worker was queued before Restart now.
     pub fn reap_before_update(&self, reap: impl FnOnce()) {
         let _guard = self
-            .drain_reaper
-            .lock()
+            .generation_reapers
+            .read()
             .unwrap_or_else(PoisonError::into_inner);
         if !self.update_in_progress() {
             reap();
@@ -1099,8 +1099,8 @@ impl<'a> UpdateDaemonRetirement<'a> {
         if let Some(supervisor) = self.supervisor {
             drop(
                 supervisor
-                    .drain_reaper
-                    .lock()
+                    .generation_reapers
+                    .write()
                     .unwrap_or_else(PoisonError::into_inner),
             );
         }

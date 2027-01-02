@@ -586,6 +586,7 @@ fn issue_3809_scheduled_scan_preserves_child_activity_after_disk_rebase() {
         std::time::Duration::from_secs(60),
         std::time::Duration::from_secs(30),
         &HashSet::new(),
+        &Arc::new(gwt::daemon_supervisor::DaemonSupervisor::disabled()),
     )
     .expect("scheduled scan");
     super::super::wait_scan_generation_reaper(&prefs_path);
