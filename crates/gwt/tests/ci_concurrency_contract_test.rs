@@ -688,7 +688,7 @@ fn a_release_candidate_waits_for_the_checks_pull_requests_skip() {
 fn an_unrelated_change_skips_only_the_checks_it_cannot_affect() {
     let doc = workflow(TEST_WORKFLOW);
     let gate = job(&doc, CHANGES_JOB);
-    for surface in ["python", "webview"] {
+    for surface in ["python", "webview", "screen"] {
         assert_eq!(
             gate["outputs"][surface].as_str(),
             Some(format!("${{{{ steps.classify.outputs.{surface} }}}}").as_str())
@@ -746,7 +746,7 @@ fn a_late_visual_review_does_not_run_the_browsers_again() {
     for step in steps {
         assert!(step.get("continue-on-error").is_none());
     }
-    let record = &steps[1];
+    let record = &steps[2];
     assert_eq!(
         record["env"]["EVIDENCE_ATTEMPT"].as_str(),
         Some("${{ needs.test-frontend.outputs.evidence_attempt }}")
@@ -763,6 +763,94 @@ fn a_late_visual_review_does_not_run_the_browsers_again() {
     ] {
         assert!(script.contains(part), "missing: {part}");
     }
+}
+
+/// pr-ci-throughput FR-037 / AC-040 (Issue #9104): a develop pull request that
+/// changes a screen and does not say how its look was checked does not merge.
+#[cfg(unix)]
+#[test]
+fn a_screen_change_without_a_record_of_the_visual_check_does_not_merge() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let doc = workflow(TEST_WORKFLOW);
+    let review = job(&doc, "webview-review");
+    let step = &review["steps"][1];
+    assert_eq!(
+        step["name"].as_str(),
+        Some("Require a record of the visual check")
+    );
+    assert_eq!(
+        step["if"].as_str(),
+        Some(
+            "${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && \
+             needs.source-sync.outputs.screen != 'false' }}"
+        )
+    );
+    assert!(step.get("continue-on-error").is_none());
+
+    // The body the run started with, and the body as it stands now.
+    let temp = tempfile::tempdir().unwrap();
+    let gh = temp.path().join("gh");
+    fs::write(
+        &gh,
+        "#!/bin/sh\n[ \"$1\" = api ] && [ \"$2\" = repos/owner/repo/issues/1 ] || exit 1\nprintf '%s\\n' \"${BODY_NOW?}\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        temp.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let run_gate = |started: &str, now: Option<&str>| {
+        gwt_core::process::hidden_command("bash")
+            .args(["-e", "-o", "pipefail", "-c", step["run"].as_str().unwrap()])
+            .env("PATH", &path)
+            .env("GITHUB_REPOSITORY", "owner/repo")
+            .env("PR_NUMBER", "1")
+            .env("PR_BODY", started)
+            .env_remove("BODY_NOW")
+            .envs(now.map(|body| ("BODY_NOW", body)))
+            .output()
+            .unwrap()
+    };
+    for body in [
+        "Summary\r\nAgent Visual Check: pass (WebKit, 390px and 1280px)\r\n",
+        "- Agent Visual Check: pass",
+        "**Agent Visual Check:** n/a (only the order of requests changes)",
+        "**Agent Visual Check**: n/a（見える所は変わらない）",
+        "`Agent Visual Check: pass (WebKit)`",
+        "- [x] Agent Visual Check: pass（390px と 1280px）",
+    ] {
+        assert!(run_gate("", Some(body)).status.success(), "refused: {body}");
+    }
+    for body in [
+        "",
+        "Summary only",
+        "Agent Visual Check: pending (CI headed)",
+        "Agent Visual Check: fail (the button is cut off)",
+        "Agent Visual Check: n/a",
+        "Agent Visual Check: n/a ( )",
+        "Agent Visual Check: n/a (missing closing parenthesis",
+        "Agent Visual Check: pass (Chromium) pending confirmation",
+        "Agent Visual Check: pass | fail(<reason>) | n/a (no UI surface)",
+        "Agent Visual Check: passing is still pending",
+        "We did the Agent Visual Check: pass",
+        // The images were not asked for when the run started.
+        "Headed Evidence: CI",
+    ] {
+        let output = run_gate("", Some(body));
+        assert!(!output.status.success(), "accepted: {body}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Add the line"));
+    }
+    let read_failure = run_gate("", None);
+    assert!(!read_failure.status.success());
+    assert!(String::from_utf8_lossy(&read_failure.stdout)
+        .contains("Could not read the current pull request body"));
+
+    // The next step then waits for the review of the images.
+    let delegated = "Headed Evidence: CI\r\nAgent Visual Check: pending (CI headed)\r\n";
+    assert!(run_gate(delegated, None).status.success());
 }
 
 /// pr-ci-throughput FR-023 / AC-025: the exact jobs a develop pull request

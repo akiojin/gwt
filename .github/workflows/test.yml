@@ -60,10 +60,12 @@ jobs:
       # checks skip too and report under their protected names.
       specs_only: ${{ steps.classify.outputs.specs_only }}
       # pr-ci-throughput FR-026: whether the change can affect the Python
-      # suite and the headed browser suite. Read only on a develop pull
+      # suite and the headless browser suite. Read only on a develop pull
       # request, and only the literal `false` skips anything.
       python: ${{ steps.classify.outputs.python }}
       webview: ${{ steps.classify.outputs.webview }}
+      # pr-ci-throughput FR-037: whether the change can alter what a person sees.
+      screen: ${{ steps.classify.outputs.screen }}
       agent_launch_changed: ${{ steps.classify.outputs.agent_launch_changed }}
       quit_subscriber_changed: ${{ steps.classify.outputs.quit_subscriber_changed }}
     steps:
@@ -1781,6 +1783,35 @@ jobs:
         run: |
           echo "Frontend tests and browser run: $SUITE_RESULT"
           test "$SUITE_RESULT" = success
+      # FR-037 (Issue #9104): a develop pull request that changes a screen says
+      # how its look was checked, or it does not merge. The record is read as it
+      # stands now, so one added late needs only "re-run failed jobs". Only the
+      # literal `false` skips: a classification that failed asks for the record.
+      - name: Require a record of the visual check
+        if: >-
+          ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' &&
+          needs.source-sync.outputs.screen != 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if grep -Fxq 'Headed Evidence: CI' <<<"${PR_BODY//$'\r'/}"; then
+            echo "The next step waits for the review of this run's images."
+            exit 0
+          fi
+          if ! body="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER" --jq '.body // ""')"; then
+            echo "::error::Could not read the current pull request body for the visual check. Re-run the failed job after the read succeeds."
+            exit 1
+          fi
+          # Emphasis, backticks and full-width parentheses are ways to write it.
+          prefix='^[[:blank:]]*(-[[:blank:]]*(\[x\][[:blank:]]*)?)?Agent Visual Check:[[:blank:]]*'
+          reason='(\([[:blank:]]*[^[:blank:])].*\)|（[[:blank:]]*[^[:blank:]）].*）)'
+          if tr -d '*`\r' <<<"$body" | LC_ALL=C.UTF-8 grep -Eiq "${prefix}(pass([[:blank:]]*${reason})?|n/a[[:blank:]]*${reason})[[:blank:]]*$"; then
+            exit 0
+          fi
+          echo "::error::This pull request changes a screen, and its body does not say how the look was checked. Add the line 'Agent Visual Check: pass (what you looked at)' or, when nothing a person sees changes, 'Agent Visual Check: n/a (why)', then re-run the failed jobs. To have this workflow take the images in both themes, add 'Headed Evidence: CI' and push again."
+          exit 1
       # The check stays pending while the producing agent inspects its own PR's
       # artifact. The acknowledgement names the run, the attempt that produced
       # the images, and the head.

@@ -2,14 +2,16 @@
 """Decide which develop pull request checks a change can affect.
 
 pr-ci-throughput FR-026 (Issue #5170). Reads one changed path per line on
-stdin and prints `python=<true|false>` and `webview=<true|false>`:
+stdin and prints `python`, `webview` and `screen`, each `=<true|false>`:
 
 - `python`: `Test (Python runner)` runs the index runner's suite and the tests
   of the CI scripts.
-- `webview`: the headed browser suite loads the frontend sources from the
+- `webview`: the headless browser suite loads the frontend sources from the
   checkout and never compiles or starts a Rust binary.
+- `screen`: the change can alter what a person sees, so its pull request says
+  how the look was checked (FR-037, Issue #9104). Tests of the screens do not.
 
-An empty list answers `true` for both: a listing that failed must not skip a
+An empty list answers `true` for all: a listing that failed must not skip a
 check. The caller lists both the old and the new path of a renamed file.
 """
 
@@ -37,13 +39,23 @@ SURFACES = {
         "crates/gwt/web/",
         "scripts/",
     ),
+    "screen": (
+        "crates/gwt/web-mobile/",
+        "crates/gwt/web-react/src/",
+        "crates/gwt/web/",
+    ),
 }
+SCREEN_TESTS = "/__tests__/"
 
 
 def surfaces(paths: Iterable[str]) -> dict[str, bool]:
     changed = [path.strip() for path in paths if path.strip()]
     return {
-        name: not changed or any(path.startswith(prefixes) for path in changed)
+        name: not changed
+        or any(
+            path.startswith(prefixes) and not (name == "screen" and SCREEN_TESTS in path)
+            for path in changed
+        )
         for name, prefixes in SURFACES.items()
     }
 
