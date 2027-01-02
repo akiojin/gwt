@@ -795,7 +795,7 @@ mod tests {
         for text in [
             "OK",
             "?",
-            "ってか、把握してるか確認したい",
+            "緑の箱を、棚に三つ並べて下さい",
             "a\n\nb",
             "How is it going? Tell me all of it.",
         ] {

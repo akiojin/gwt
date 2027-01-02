@@ -1,0 +1,273 @@
+{
+  "answered": {
+    "kind": "mobile_project",
+    "messages": [
+      {
+        "at": "2026-12-26T09:01:00Z",
+        "id": "m1",
+        "pm": false,
+        "sent": "read",
+        "text": "Line 1 of a long text.\nLine 2 of a long text.\n\nLine 4, after an empty one."
+      },
+      {
+        "at": "2026-12-26T09:02:00Z",
+        "id": "m2",
+        "pm": true,
+        "text": "All is well."
+      },
+      {
+        "at": "2026-12-26T09:11:00Z",
+        "id": "m4",
+        "name": "n2",
+        "pm": false,
+        "sent": "read",
+        "text": "Go on"
+      },
+      {
+        "at": "2026-12-26T09:12:00Z",
+        "id": "m5",
+        "pm": true,
+        "text": "It is **ready** to look at: [the page](https://example.com/settings).\n\n- the first part\n- the second part\n\n1. Open it\n2. Try `Save`\n\n| Task | State | What is left |\n| --- | --- | --- |\n| #2 | merged | nothing |\n| #3 | in review | a word about the long explanation in the last column |\n\n```sh\nnpm test -- --watch=false --reporter=a-name-that-is-longer-than-a-phone-is-wide\n```",
+        "tree": [
+          {
+            "children": [
+              {
+                "text": "It is ",
+                "type": "text"
+              },
+              {
+                "children": [
+                  {
+                    "text": "ready",
+                    "type": "text"
+                  }
+                ],
+                "type": "strong"
+              },
+              {
+                "text": " to look at: ",
+                "type": "text"
+              },
+              {
+                "children": [
+                  {
+                    "text": "the page",
+                    "type": "text"
+                  }
+                ],
+                "href": "https://example.com/settings",
+                "type": "link"
+              },
+              {
+                "text": ".",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "items": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "text": "the first part",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ]
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "text": "the second part",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ]
+              }
+            ],
+            "ordered": false,
+            "type": "list"
+          },
+          {
+            "items": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "text": "Open it",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ]
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "text": "Try ",
+                        "type": "text"
+                      },
+                      {
+                        "text": "Save",
+                        "type": "code"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ]
+              }
+            ],
+            "ordered": true,
+            "type": "list"
+          },
+          {
+            "head": [
+              [
+                {
+                  "text": "Task",
+                  "type": "text"
+                }
+              ],
+              [
+                {
+                  "text": "State",
+                  "type": "text"
+                }
+              ],
+              [
+                {
+                  "text": "What is left",
+                  "type": "text"
+                }
+              ]
+            ],
+            "rows": [
+              [
+                [
+                  {
+                    "text": "#2",
+                    "type": "text"
+                  }
+                ],
+                [
+                  {
+                    "text": "merged",
+                    "type": "text"
+                  }
+                ],
+                [
+                  {
+                    "text": "nothing",
+                    "type": "text"
+                  }
+                ]
+              ],
+              [
+                [
+                  {
+                    "text": "#3",
+                    "type": "text"
+                  }
+                ],
+                [
+                  {
+                    "text": "in review",
+                    "type": "text"
+                  }
+                ],
+                [
+                  {
+                    "text": "a word about the long explanation in the last column",
+                    "type": "text"
+                  }
+                ]
+              ]
+            ],
+            "type": "table"
+          },
+          {
+            "language": "sh",
+            "text": "npm test -- --watch=false --reporter=a-name-that-is-longer-than-a-phone-is-wide\n",
+            "type": "code_block"
+          }
+        ]
+      }
+    ],
+    "pm": {
+      "state": "ready"
+    },
+    "pm_asks": null,
+    "pm_window": "w1",
+    "problem": null,
+    "questions": [],
+    "run": "this-run",
+    "tasks": [],
+    "working": false
+  },
+  "on the way": {
+    "kind": "mobile_project",
+    "messages": [
+      {
+        "at": "2026-12-26T09:01:00Z",
+        "id": "m1",
+        "pm": false,
+        "sent": "read",
+        "text": "Line 1 of a long text.\nLine 2 of a long text.\n\nLine 4, after an empty one."
+      },
+      {
+        "at": "2026-12-26T09:02:00Z",
+        "id": "m2",
+        "pm": true,
+        "text": "All is well."
+      },
+      {
+        "at": "2026-12-26T09:10:00Z",
+        "id": "sent:n1",
+        "name": "n1",
+        "pm": false,
+        "sent": "arrived",
+        "text": "Look around"
+      },
+      {
+        "at": "2026-12-26T09:10:00Z",
+        "id": "sent:n2",
+        "name": "n2",
+        "pm": false,
+        "sent": "refused",
+        "text": "Go on",
+        "why": "The PM is not running."
+      },
+      {
+        "at": "2026-12-26T09:10:00Z",
+        "id": "sent:n3",
+        "name": "n3",
+        "pm": false,
+        "sent": "sending",
+        "text": "And this"
+      }
+    ],
+    "pm": {
+      "state": "ready"
+    },
+    "pm_asks": null,
+    "pm_window": "w1",
+    "problem": null,
+    "questions": [],
+    "run": "this-run",
+    "tasks": [],
+    "working": true
+  }
+}

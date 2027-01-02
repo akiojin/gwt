@@ -47,10 +47,13 @@ fn every_pull_request_rust_cache_disables_pr_cache_saves() {
                     .unwrap_or_default()
                     .starts_with(RUST_CACHE_ACTION)
                 {
-                    // Only the warm job may publish the complete macOS graph.
-                    let expected = if step["with"]["shared-key"]
-                        .as_str()
-                        .is_some_and(|key| key.starts_with("macos-workspace"))
+                    // Only the warm job may publish the complete macOS graph. The
+                    // newest tools are code that nobody here has looked at, so
+                    // what their job leaves behind goes into no cache.
+                    let expected = if name == "test-linux-real-tools"
+                        || step["with"]["shared-key"]
+                            .as_str()
+                            .is_some_and(|key| key.starts_with("macos-workspace"))
                     {
                         "false"
                     } else {
