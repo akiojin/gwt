@@ -576,7 +576,10 @@ function homeConversationView(state, route) {
   // of a turn that can still answer (FR-020).
   const working = state.projects.filter(project => project.pmWorking && project.pmAvailable && !project.pmHold && !project.pmLimit);
   const waits = [...messages, ...outbox].some(({ mark, projectKey }) => mark === "arrived" && working.some(({ key }) => key === projectKey));
-  const replyWaiting = working.length ? [{ id: "reply-waiting", kind: "reply-waiting", waits }] : [];
+  // One that was read and has no answer yet looks forgotten.
+  const last = recent.filter(({ kind, projectKey }) => ["message", "pm-message"].includes(kind) && working.some(({ key }) => key === projectKey))
+    .sort((a, b) => (a.sortAt ?? a.createdAt ?? "").localeCompare(b.sortAt ?? b.createdAt ?? "")).at(-1);
+  const replyWaiting = working.length ? [{ id: "reply-waiting", kind: "reply-waiting", waits, isRead: last?.mark === "read" }] : [];
   const initialMessage = route.project && route.message ? topicId(route.project, route.message) : null;
   const topics = route.decisions ? waiting : foldNothingNew(withReplies([...history, ...newestBeginning(recent
     .sort((a, b) => (a.sortAt ?? a.createdAt ?? "").localeCompare(b.sortAt ?? b.createdAt ?? ""))), ...replyWaiting])

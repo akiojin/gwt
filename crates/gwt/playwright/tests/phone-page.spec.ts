@@ -669,6 +669,13 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await page.getByRole("button", { name: "Send" }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { asked: object[] }).asked.pop())).toEqual({ ask: "tell", text: "", files: [{ upload_id: "u1", filename: "shot.png", size: 1 }] });
   await expect(chosen).toBeHidden();
+  // pm-conversation-home FR-020, AC-075
+  const wrote = { id: "5", pm: false, text: "Pictures cannot be pasted here.", at: "2026-12-26T08:58:00Z", sent: "read" };
+  const atWork = { ...VIEW, pm: { state: "ready" }, working: true, messages: [...VIEW.messages, wrote] };
+  await page.evaluate(view => (window as any).project.receive(view), atWork);
+  await expect(page.getByText("It read your message and is at work.")).toBeInViewport({ ratio: 1 });
+  await shoot("pm-at-work");
+  await page.evaluate(view => (window as any).project.receive(view), VIEW);
 
   await tabs.getByRole("button", { name: "Needs you" }).click();
   await expect(tabs.getByRole("button", { name: "Needs you" })).toContainText("2");

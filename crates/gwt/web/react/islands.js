@@ -7926,6 +7926,7 @@ const COPY = {
   you: "You",
   replyWaiting: "The Project Manager is thinking",
   replyWaitsFor: "Still at work. It reads your message next.",
+  replyComes: "It read your message and is at work. The answer comes next.",
   marks: { sending: "Sending", arrived: "Arrived", read: "Read" },
   sendAgain: "Send again",
   dismiss: "Dismiss",
@@ -7991,6 +7992,7 @@ const COPY = {
   report: (project) => `Open ${project} report`,
   present: { next: "Then", ask: "Needs from you", updated: "Updated" }
 };
+const replyState = ({ waits, isRead }) => waits ? COPY.replyWaitsFor : isRead ? COPY.replyComes : null;
 const maxRouteButtons = 3;
 function Time({ iso }) {
   const label = (0, import_time_labels.relativeTimeLabel)(iso);
@@ -8614,7 +8616,7 @@ function HomeConversation({ store, actions, drafts, side = null }) {
         Message,
         {
           role: "status",
-          "aria-label": topic.waits ? COPY.replyWaitsFor : COPY.replyWaiting,
+          "aria-label": replyState(topic) ?? COPY.replyWaiting,
           avatar: view.pm.avatar,
           name: view.pm.name,
           stance: "watch",
@@ -8626,7 +8628,7 @@ function HomeConversation({ store, actions, drafts, side = null }) {
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {}),
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {})
             ] }),
-            topic.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: COPY.replyWaitsFor }) : null
+            replyState(topic) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: replyState(topic) }) : null
           ] })
         },
         topic.id
