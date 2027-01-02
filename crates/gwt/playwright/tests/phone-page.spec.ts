@@ -656,6 +656,15 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
 
   await expect(page.getByText("The PM has reached its usage limit until")).toBeVisible();
   await shoot("pm");
+  // pm-conversation-home FR-020, AC-075
+  const wrote = { id: "5", pm: false, text: "Pictures cannot be pasted here.", at: "2026-12-26T08:58:00Z", sent: "read" };
+  const atWork = { ...VIEW, pm: { state: "ready" }, working: true, messages: [...VIEW.messages, wrote] };
+  await page.evaluate(view => (window as any).project.receive(view), atWork);
+  const sign = page.getByText("It read your message and is at work.");
+  await sign.scrollIntoViewIfNeeded();
+  await expect(sign).toBeInViewport({ ratio: 1 });
+  await shoot("pm-at-work");
+  await page.evaluate(view => (window as any).project.receive(view), VIEW);
   // mobile-remote-access FR-054, AC-059
   await expect(page.getByRole("button", { name: "Attach photos or files" })).toBeInViewport({ ratio: 1 });
   const long = "A recording of the whole screen with a name that is much longer than a phone is wide.mov";
