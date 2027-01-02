@@ -851,6 +851,15 @@ fn a_screen_change_without_a_record_of_the_visual_check_does_not_merge() {
     // The next step then waits for the review of the images.
     let delegated = "Headed Evidence: CI\r\nAgent Visual Check: pending (CI headed)\r\n";
     assert!(run_gate(delegated, None).status.success());
+
+    // PR #9994 put both lines in a list. Editing the live body afterward
+    // cannot supply a delegation missing from the event that started the run.
+    let listed = "- Headed Evidence: CI\n- Agent Visual Check: pending (CI headed)\n";
+    for current in [listed, delegated] {
+        let output = run_gate(listed, Some(current));
+        assert_eq!(output.status.code(), Some(1), "accepted: {current}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Add the line"));
+    }
 }
 
 /// pr-ci-throughput FR-023 / AC-025: the exact jobs a develop pull request
