@@ -76,8 +76,9 @@ const COPY = {
   chooseProject: "Choose a project…",
   noProject: "Open a project first. Its Project Manager reads what you write here.",
   needProject: "Choose the project this is for, or name it with @Project name.",
-  replyNotOpen: "The project you are replying to is not open. To send what you wrote as a new message instead, close the reply.",
-  quoteNotOpen: project => `The project you wrote this for is not open. Take out the quoted words to send the rest to ${project}.`,
+  replyNotHere: "The chat you are replying to is not here right now. To send what you wrote as a new message instead, close the reply.",
+  quoteNotHere: "The chat the quoted words are from is not here right now. Take them out to send the rest.",
+  quoteElsewhere: "The quoted words are from another project. Take them out, or close the reply.",
   noPm: project => `No Project Manager is running for ${project}. Open the project to start one.`,
   guide: {
     github: { label: "Import from GitHub", hint: "Pick a repository and it becomes a project." },
@@ -476,6 +477,9 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
   const [draft, setDraft] = useState(restored?.draft ?? "");
   const [chosenProject, setChosenProject] = useState("");
+  // The project of a message that came back with its quote. While there is a
+  // quote in the box, what is written goes nowhere else.
+  const [quotedFrom, setQuotedFrom] = useState("");
   const [refused, setRefused] = useState("");
   const [highlight, setHighlight] = useState(null);
   const logRef = useRef(null);
@@ -602,27 +606,29 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
     if (!back) return;
     setRefused(back.notice ?? "");
     if (back.notice) return;
-    // Also where the reply or the words already lead there: those can go, and
-    // the quote stays.
-    if (!draft.trim() || back.projectKey === target?.key) setChosenProject(back.projectKey);
+    if (!draft.trim()) setChosenProject(back.projectKey);
+    if (hasQuote(back.text)) setQuotedFrom(back.projectKey);
     setDraft(typed => [typed, back.text].filter(Boolean).join("\n\n"));
     focusElement(draftRef.current);
   };
 
-  // Where a new message goes: the project it names, else the one chosen, else
-  // the only open project. Never a silent pick among several, nor the one that
-  // is left for a quote from a project that was closed.
+  useEffect(() => { if (!hasQuote(draft)) setQuotedFrom(""); }, [draft]);
+
+  // Where a new message goes: the project it quotes, else the one it names, else
+  // the one chosen, else the only open project. Never a silent pick among several.
   const projects = composer.projects;
-  const isLeft = projects.length === 1 && Boolean(chosenProject) && projects[0].key !== chosenProject && hasQuote(draft);
+  const bound = hasQuote(draft) ? quotedFrom : "";
   const mentioned = mentionProject(draft, projects);
   // An answer goes to a decision, a reply to the PM that wrote the message.
   const answering = Boolean(composer.replyTo && !composer.replyTo.message);
-  const target = answering ? { key: composer.replyTo.projectKey }
+  const isSplit = Boolean(bound && composer.replyTo && composer.replyTo.projectKey !== bound);
+  const target = isSplit ? null : answering ? { key: composer.replyTo.projectKey }
     : composer.replyTo ? projects.find(project => project.key === composer.replyTo.projectKey) ?? null
-    : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 && !isLeft ? projects[0] : null);
-  const needsProject = !composer.replyTo && !target && projects.length > 1 && (draft.trim() !== "" || composer.files.length > 0);
+    : bound ? projects.find(project => project.key === bound) ?? null
+    : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
+  const needsProject = !composer.replyTo && !bound && !target && projects.length > 1 && (draft.trim() !== "" || composer.files.length > 0);
   // The answer to a decision goes to the project's queue, which needs no PM.
-  const pmHint = answering ? "" : composer.replyTo && !target ? COPY.replyNotOpen : isLeft && !target ? COPY.quoteNotOpen(projects[0].title) : !projects.length ? ((draft.trim() || composer.files.length) && !view.overall ? COPY.noProject : "") : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const pmHint = isSplit ? COPY.quoteElsewhere : answering ? "" : composer.replyTo && !target ? COPY.replyNotHere : bound && !target ? COPY.quoteNotHere : !projects.length ? ((draft.trim() || composer.files.length) && !view.overall ? COPY.noProject : "") : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
   const reachable = answering || Boolean(target?.pmAvailable && target.sendable);
   const files = answering ? [] : composer.files;
   const written = Boolean(draft.trim() || files.length);
@@ -755,8 +761,8 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
                   className="gwt-home__project"
                   aria-label={COPY.project}
                   data-home-project
-                  value={mentioned ? mentioned.key : chosenProject}
-                  disabled={Boolean(mentioned)}
+                  value={bound ? target?.key ?? "" : mentioned ? mentioned.key : chosenProject}
+                  disabled={Boolean(bound || mentioned)}
                   onChange={event => setChosenProject(event.target.value)}
                 >
                   <option value="">{COPY.chooseProject}</option>
