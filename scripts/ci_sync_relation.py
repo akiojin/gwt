@@ -197,11 +197,14 @@ def cancellation_decision(repo, event, runs, current_run_id):
     for run in runs:
         if run["id"] == current_run_id or run.get("status") == "completed":
             continue
-        if run.get("pr_membership") == "unproven":
+        # A branch can carry several PRs, so only GitHub's own link to this one
+        # PR proves that a run is its predecessor; an order that ties does not.
+        if (run.get("pr_membership", "explicit_pr_association") != "explicit_pr_association"
+                or current and run_order(run) == run_order(current)):
             unproven.append(run["id"])
             continue
         # Never let a delayed classifier compare against a newer execution.
-        if current and run_order(run) >= run_order(current):
+        if current and run_order(run) > run_order(current):
             continue
         proof = classify(repo, run["head_sha"], result["head"], result["base"])
         if not current and proof["classification"] == "divergent_or_behind":
@@ -234,7 +237,8 @@ def cancellation_decision(repo, event, runs, current_run_id):
 
 def cancellation_audit(repo, runs, base):
     """Count source-related successors, not an actor GitHub never supplies."""
-    ordered = sorted({run["id"]: run for run in runs}.values(), key=run_order)
+    ordered = sorted({run["id"]: run for run in runs
+                      if run.get("pr_membership") != "unproven"}.values(), key=run_order)
     report = {
         "attribution": "inferred_from_successor_source_relation",
         "base_sync_successor_cancelled_runs": 0,
@@ -328,7 +332,6 @@ def main():
              "-f", "per_page=100", "--paginate", "--slurp"], cwd=args.repo,
         ))
         runs, membership = runs_for_pr(run_pages(pages), pr)
-        runs = [run for run in runs if run["pr_membership"] != "unproven"]
         result = cancellation_audit(args.repo, runs, args.base)
         result["run_membership"] = membership
         result.update(pr=args.audit_pr, branch=pr["head"]["ref"])
@@ -349,9 +352,9 @@ def main():
                 # Past cancellations are counted by --audit-pr only. Each one
                 # fetches blobs here, and every job waits for this step
                 # (pr-ci-throughput FR-036).
-            except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
-                # A response of any other shape is an unreadable history too:
-                # every job waits for this step's outputs, so always write them.
+            except Exception as error:
+                # Whatever is wrong with the history, it authorizes nothing, and
+                # every job waits for this step's outputs: report it and go on.
                 result["run_history"] = {
                     "status": "unavailable", "diagnostic": f"{type(error).__name__}: {error}",
                 }

@@ -213,6 +213,7 @@ class SyncRelationTests(unittest.TestCase):
               "base": {"sha": self.original}}
         run = {"head_branch": "feature", "head_repository": {"id": 10}, "pull_requests": [],
                "head_sha": self.before, "updated_at": "2026-10-05T17:09:00Z"}
+        run["pull_requests"] = [{"number": 7}]
         runs = [dict(run, id=1, status="completed", conclusion="cancelled",
                      created_at="2026-10-05T17:01:00Z"),
                 dict(run, id=2, status="in_progress", conclusion=None,
@@ -274,6 +275,8 @@ class SyncRelationTests(unittest.TestCase):
                 active, created_at="2026-10-05T17:00:00Z", pull_requests=[]),
             "this PR and another PR": dict(
                 active, pull_requests=[{"number": 8}, {"number": 7}]),
+            # Two PRs can share a branch, so its name does not tell them apart.
+            "no association": dict(active, pull_requests=[]),
         }.items():
             with self.subTest(name):
                 report, output = self.gate(event, history(run), 2)
@@ -289,7 +292,8 @@ class SyncRelationTests(unittest.TestCase):
                            "association without a number": history(
                                dict(active, pull_requests=[{}])),
                            "null run": history(None),
-                           "null page": "[null]"}.items():
+                           "null page": "[null]",
+                           "too deep to parse": "[" * 200_000}.items():
             with self.subTest(name):
                 report, output = self.gate(event, text, 2)
                 self.assertEqual(output, keep)
@@ -311,10 +315,15 @@ class SyncRelationTests(unittest.TestCase):
                   "pull_requests": [{"number": 7}], "created_at": "2026-10-05T17:01:00Z"}
         current = dict(proven, id=3, head_sha=head, created_at="2026-10-05T17:03:00Z")
         unplaced = dict(proven, id=1, head_sha=self.original, created_at="2026-10-05T17:00:00Z")
-        for status, cancel in [("in_progress", "false"), ("completed", "true")]:
-            with self.subTest(status):
+        # Nor does a run whose order against the current one is unknown.
+        tied = dict(unplaced, created_at=current["created_at"])
+        for name, run, cancel in [
+            ("unplaced", unplaced, "false"), ("tied", tied, "false"),
+            ("unplaced, completed", dict(unplaced, status="completed"), "true"),
+        ]:
+            with self.subTest(name):
                 _, output = self.gate(event, json.dumps([{"workflow_runs": [
-                    dict(unplaced, status=status), proven, current]}]), 3)
+                    run, proven, current]}]), 3)
                 self.assertEqual(output, f"base_only=true\ncancel_running={cancel}\n")
 
     def test_same_second_run_order_does_not_cancel_for_a_newer_base_sync(self):
@@ -412,6 +421,9 @@ class SyncRelationTests(unittest.TestCase):
         ambiguous = audit(self.repo, runs, self.base)
         self.assertEqual(ambiguous["base_sync_successor_cancelled_runs"], 0)
         self.assertEqual(ambiguous["unknown_cancelled_runs"], 2)
+        # A run nobody can tie to the PR is not one of its cancellations.
+        runs[2]["pr_membership"] = "unproven"
+        self.assertEqual(audit(self.repo, runs, self.base)["unknown_cancelled_runs"], 1)
 
 
 if __name__ == "__main__":
