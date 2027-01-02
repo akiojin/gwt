@@ -3483,8 +3483,23 @@ fn run_monitor_launch_instruction<E: CliEnv>(
                 .to_string(),
         );
     }
+    // github-api-budget FR-006: report every window, but refuse a registered
+    // task only if no read route remains. Registration itself may need writes.
     if !github_backoff.is_empty() {
-        admission_exclusions.push("github_refusal_window".to_string());
+        use gwt_core::github_budget::{BudgetLedger, ThrottlePolicy};
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let registered = prefs
+            .terminal_queues
+            .get(&crate::process::current_hostname())
+            .is_some_and(|terminal| terminal.entries.iter().any(|entry| entry.number == number));
+        if !registered
+            || BudgetLedger::global()
+                .snapshot(now)
+                .launch_read_quota(&ThrottlePolicy::current(), now)
+                .is_none()
+        {
+            admission_exclusions.push("github_refusal_window".to_string());
+        }
     }
     // Cached runtime blockers need a current, explicitly non-aborted
     // publication. Current authoritative holds still refuse immediately.
@@ -13941,6 +13956,7 @@ esac
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
+        let _pm = launch_request_pm(&repo);
         let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         crate::save_scheduler_prefs(
             &prefs_path,
@@ -13992,6 +14008,7 @@ esac
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
+        let _pm = launch_request_pm(&repo);
         let path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let mut monitor = crate::SchedulerState::with_prefs(
             crate::SchedulerConfig::default(),
@@ -14203,6 +14220,7 @@ esac
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
+        let _pm = launch_request_pm(&repo);
         let path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let mut monitor = crate::SchedulerState::with_prefs(
             crate::SchedulerConfig::default(),
@@ -15846,6 +15864,13 @@ esac
         }
     }
 
+    // Admission tests exercise an authorized manual request regardless of
+    // whether the test runner itself was launched from an agent session.
+    fn launch_request_pm(repo: &Path) -> gwt_core::test_support::ScopedEnvOverride {
+        register_test_pm(repo, "launch-pm");
+        gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "launch-pm")
+    }
+
     fn register_test_pm(project: &Path, session: &str) {
         crate::pm_registry::try_register_pm(
             &crate::pm_registry::pm_prefs_path_for_repo_path(project),
@@ -16693,6 +16718,7 @@ esac
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
+        let _pm = launch_request_pm(&repo);
         let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         crate::save_scheduler_prefs(
             &prefs_path,
@@ -16761,6 +16787,7 @@ esac
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
+        let _pm = launch_request_pm(&repo);
         let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         crate::save_scheduler_prefs(
             &prefs_path,
@@ -16840,6 +16867,7 @@ esac
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
+        let _pm = launch_request_pm(&repo);
         let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         crate::save_scheduler_prefs(
             &prefs_path,

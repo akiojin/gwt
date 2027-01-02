@@ -611,6 +611,8 @@ pub(crate) struct CandidateSnapshot {
     pub generation: u64,
     pub repository: String,
     pub queue: Vec<u64>,
+    // Fences order changes between selection and durable claim.
+    queue_version: String,
     pub rows: BTreeMap<u64, crate::issue_cache::MonitorWorkingSetRow>,
     pub confirmed: BTreeSet<u64>,
     pub deferred: Option<u64>,
@@ -621,11 +623,10 @@ pub(crate) struct CandidateSnapshot {
 }
 
 impl CandidateSnapshot {
-    fn valid(
+    pub(crate) fn valid(
         row: &crate::issue_cache::MonitorWorkingSetRow,
         number: u64,
         prefs: &crate::SchedulerPrefs,
-        version: &str,
         now: gwt_core::timestamp::UtcTimestamp,
     ) -> bool {
         let (Some(launch), Some(linked)) = (&row.evidence.launch, &row.evidence.linked_prs) else {
@@ -647,8 +648,8 @@ impl CandidateSnapshot {
             && row.open == (issue.state == SchedulerIssueState::Open)
             && launch.is_current(&row.updated_at, now)
             && linked.is_current(&row.updated_at, now)
-            && v.queue_version == version
             && v.authority == prefs.effect_authority_epoch
+            && v.queue_version == launch_evidence_version(prefs, number)
             && v.completed == linked_pr_completion_is_fresh_for_issue(issue, &linked.value)
             && (!row.open
                 || !row.labels.iter().any(|l| l.eq_ignore_ascii_case("urgent"))
@@ -703,11 +704,10 @@ impl CandidateSnapshot {
             .filter(|number| set.absent.contains(number))
             .copied()
             .collect();
-        let version = working_set_queue_version(prefs);
+        result.queue_version = working_set_queue_version(prefs);
         for number in &targets.head {
             let Some(row) = set.rows.get(number).filter(|row| {
-                row.scope == MonitorWorkingSetScope::Head
-                    && Self::valid(row, *number, prefs, &version, now)
+                row.scope == MonitorWorkingSetScope::Head && Self::valid(row, *number, prefs, now)
             }) else {
                 result.deferred = Some(*number);
                 break;
@@ -719,7 +719,7 @@ impl CandidateSnapshot {
                     && !set
                         .rows
                         .get(member)
-                        .is_some_and(|row| Self::valid(row, *member, prefs, &version, now))
+                        .is_some_and(|row| Self::valid(row, *member, prefs, now))
             };
             if row.open && crate::issue_cache::bundled_with(row).iter().any(unread) {
                 result.deferred = Some(*number);
@@ -745,7 +745,7 @@ impl CandidateSnapshot {
                 matches!(
                     r.scope,
                     MonitorWorkingSetScope::Active | MonitorWorkingSetScope::Named
-                ) && Self::valid(r, *number, prefs, &version, now)
+                ) && Self::valid(r, *number, prefs, now)
             }) {
                 result.rows.insert(*number, row.clone());
             }
@@ -785,7 +785,9 @@ impl CandidateSnapshot {
     ) -> bool {
         // A fresh release can make an earlier row eligible even though the
         // proposed row is unchanged. Replan instead of minting a claim here.
-        let version = working_set_queue_version(prefs);
+        if self.queue_version != working_set_queue_version(prefs) {
+            return false;
+        }
         for predecessor in self.queue.iter().take_while(|n| **n != number) {
             let Some(old) = self
                 .rows
@@ -797,7 +799,7 @@ impl CandidateSnapshot {
             let Some(row) = set.rows.get(predecessor) else {
                 return false;
             };
-            if row.scope != old.scope || !Self::valid(row, *predecessor, prefs, &version, now) {
+            if row.scope != old.scope || !Self::valid(row, *predecessor, prefs, now) {
                 return false;
             }
             if row.open
@@ -816,8 +818,7 @@ impl CandidateSnapshot {
             && set.queue == self.queue
             && self.confirmed.contains(&number)
             && self.rows.get(&number).is_some_and(|row| {
-                set.rows.get(&number) == Some(row)
-                    && Self::valid(row, number, prefs, &working_set_queue_version(prefs), now)
+                set.rows.get(&number) == Some(row) && Self::valid(row, number, prefs, now)
             })
     }
 
@@ -3006,6 +3007,36 @@ pub(crate) fn working_set_queue_version(prefs: &crate::SchedulerPrefs) -> String
     )
 }
 
+// scheduler FR-8651-12. Evidence belongs to one registration. The full
+// queue version still wakes the reader and fences a pending claim.
+pub(crate) fn launch_evidence_version(prefs: &crate::SchedulerPrefs, number: u64) -> String {
+    use sha2::{Digest, Sha256};
+    let host = crate::process::current_hostname();
+    let entry = prefs
+        .terminal_queues
+        .get(&host)
+        .and_then(|q| q.entries.iter().find(|entry| entry.number == number));
+    let held_pr = prefs
+        .open_pr_observations
+        .get(&number)
+        .and_then(|observation| observation.hold.as_ref())
+        .map(|hold| hold.pr_number);
+    format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::json!([
+                host,
+                number,
+                entry,
+                held_pr,
+                prefs.autonomous_mode,
+                prefs.agent_registry_revision
+            ])
+            .to_string()
+        )
+    )
+}
+
 /// Why the launch evidence of an Issue could not be read.
 #[derive(Debug)]
 pub(crate) enum LaunchEvidenceError {
@@ -3153,7 +3184,7 @@ pub(crate) fn read_launch_evidence(
         urgent,
         protection,
         authority: prefs.effect_authority_epoch,
-        queue_version: working_set_queue_version(prefs),
+        queue_version: launch_evidence_version(prefs, number),
     })
 }
 

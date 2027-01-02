@@ -595,15 +595,39 @@ test("Issue #5603 GitHub API read limit says why the queue waits, then clears", 
   const rule = page.locator('[data-role="run-note"]');
   const failure = page.locator('.issue-bridge-root [data-action="monitor-diagnostics"]');
   await reportPm(page, false);
-  await page.evaluate(() => (window as any).__queueStatus({
-    enabled: true, state: "idle", active_count: 0, last_error: null,
-    github_budget: { core: { throttled: true,
-      reason: "budget_reserve: resource=core remaining=0 reserve=1000",
-      backoff_until: "2026-10-16T01:59:53Z" } },
-  }));
+  const budget = (github_budget: object) => page.evaluate(
+    value => (window as any).__queueStatus({ enabled: true, state: "idle", active_count: 0,
+      last_error: null, github_budget: value }), github_budget);
+  const capture = async (name: string) => {
+    const output = test.info().outputPath(`${name}.png`);
+    await page.locator(".tasks-screen .task-run").screenshot({ path: output });
+    await test.info().attach(name, { path: output, contentType: "image/png" });
+  };
+  const reset = "2027-10-16T01:59:53Z";
+  const blocked = { throttled: true, backoff_until: reset };
+  const available = { throttled: false };
+  for (const [name, other] of [["graphql", "core"], ["core", "graphql"]]) {
+    await budget({ [name]: blocked, [other]: available });
+    await expect(rule).toContainText(name === "graphql" ? "GraphQL" : "REST");
+    await expect(rule).not.toHaveAttribute("data-held", "true");
+    await expect(rule).toContainText("Eligible tasks can still start");
+  }
+  await capture("rest-limited");
+  await budget({ graphql: blocked, core: { throttled: true, backoff_until: "2027-10-16T03:59:53Z" } });
   await expect(rule).toContainText("GitHub's request limit is reached. The queue goes on");
   await expect(rule).toHaveAttribute("data-held", "true");
   await expect(failure, "a limit is no failure").toBeHidden();
+  await capture("both-limited");
+  const later = { ...blocked, shared_limit: true, backoff_until: "2027-10-16T03:59:53Z" };
+  await budget({ graphql: available, core: later });
+  await expect(rule).toContainText("Reset time unknown");
+  await expect(rule).toHaveAttribute("data-held", "true");
+  await budget({ graphql: { throttled: true }, core: { throttled: true } });
+  await expect(rule).toContainText("Reset time unknown");
+  await budget({ graphql: available, core: blocked });
+  await expect(rule).toContainText("REST");
+  await expect(rule).not.toContainText("Reset time unknown");
+  await expect(rule).not.toHaveAttribute("data-held", "true");
 
   await page.evaluate(() => (window as any).__queueStatus({ state: "error", last_error: "unrelated scan fault" }));
   await expect(failure).toBeVisible();

@@ -362,6 +362,20 @@ test("AC-049: an issue in the queue says why it does not start, and says nothing
     assert.match(note(), text);
     assert.match(detail(), text);
   }
+  const early = { throttled: true, backoff_until: "2026-12-25T14:00:00Z" };
+  const late = { throttled: true, backoff_until: "2026-12-25T15:00:00Z" };
+  status({ github_budget: { core: late, graphql: early } });
+  assert.match(note(), /today 14:00/);
+  status({ github_budget: { core: { throttled: false }, graphql: early } });
+  assert.match(note(), /GraphQL.*today 14:00/);
+  status({ github_budget: { core: { ...late, shared_limit: true }, graphql: early } });
+  assert.match(note(), /today 15:00/);
+  status({ github_budget: { core: { ...late, shared_limit: true }, graphql: { throttled: false } } });
+  assert.match(note(), /Reset time unknown.*today 15:00/);
+  status({ github_budget: { core: { throttled: true }, graphql: early } });
+  assert.match(note(), /Reset time unknown/);
+  status({ github_budget: { core: { throttled: false }, graphql: { throttled: false } } });
+  assert.doesNotMatch(note(), /GitHub/);
   started = false;
   status({ enabled: false, state: "disabled" });
   assert.equal(note(), "Stopped. Turn it on, and the queue goes on from the top.");

@@ -1801,8 +1801,8 @@ fn dedupe_launch_profile_pool(pool: Vec<SchedulerLaunchProfile>) -> Vec<Schedule
 pub(crate) struct SharedPrefs {
     /// [`SchedulerState::prefs`].
     prefs: std::cell::OnceCell<SchedulerPrefs>,
-    /// When GitHub answers this machine again, while it refuses.
-    github_refused_until: std::cell::OnceCell<Option<gwt_core::timestamp::UtcTimestamp>>,
+    /// Project-wide wait when every launch read route is unavailable.
+    github_wait: std::cell::OnceCell<Option<IssueStartWait>>,
     /// Why each Issue cannot start by the schedule. The planner asks for every
     /// queued Issue, and so does each row that explains itself (Issue #8121).
     exclusions: std::cell::RefCell<BTreeMap<u64, Option<String>>>,
