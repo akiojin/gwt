@@ -176,7 +176,7 @@ async function lookAfter() {
   try {
     while (!(await connection.isThere(LATE_MS, true)) && !isMoot()) {
       // The answer stands in line on a slow network, however long that takes.
-      const isSlow = connection.isMoving(QUIET_MS);
+      const isSlow = connection.isMoving();
       if (isAway && !isSlow) return connection.close();
       if (isAway === !isSlow) continue;
       // It gets one more chance, and the person knows meanwhile.

@@ -22,6 +22,9 @@ const LEFT_MS = 100;
 /// What a computer sends is marked at least this often, so what comes longer
 /// after its mark stood in line on the way.
 const LINE_MS = 2_000;
+/// How long a slow way may take for the next packet. What takes longer cannot
+/// be told from a dead one within the time the person waits.
+const STALL_MS = 6_000;
 /// A piece of something long. Less is the browser's own small talk, or a short
 /// word that leaves the page though nobody takes it.
 const PIECE_BYTES = 600;
@@ -624,11 +627,10 @@ export class Connection {
     this.pieceAt = -Infinity;
     /// How much the computer got from this page.
     this.got = 0;
-    /// Until when, in this page's time, all that the computer sent is here; what
-    /// its time is less than this page's; and the first question without answer.
+    /// Until when, in this page's time, all that the computer sent is here, and
+    /// what its time is less than this page's.
     this.sentTo = -Infinity;
     this.behind = Infinity;
-    this.askedAt = null;
     /// Whether this computer answers `are_you_there`. An earlier gwt does not.
     this.answers = false;
     /// How often it answered this page.
@@ -664,8 +666,8 @@ export class Connection {
   /// within this time. Both ways keep their order, so a slow one is no dead one
   /// however long it takes. What others write just now is no such thing: it came
   /// past any answer.
-  isMoving(ms) {
-    return performance.now() - this.movedAt < ms;
+  isMoving(ms = STALL_MS) {
+    return performance.now() - Math.max(this.movedAt, this.pieceAt) < ms;
   }
 
   /// See whether more of what stands here left, or came of what is not whole.
@@ -675,28 +677,23 @@ export class Connection {
     if (this.waiting - bufferedAmount >= PIECE_BYTES) this.movedAt = now;
     this.waiting = bufferedAmount;
     if (received === null) return;
-    if (this.received !== null && received - this.received >= PIECE_BYTES) {
-      // One alone may be something whole that the page is about to get.
-      if (now - this.pieceAt < 2 * LINE_MS) this.movedAt = now;
-      this.pieceAt = now;
-    }
+    if (this.received !== null && received - this.received >= PIECE_BYTES) this.pieceAt = now;
     this.received = received;
   }
 
   /// The computer said when it sent this, in its own time. The least that ever
-  /// lay between is the difference of the clocks; an answer corrects it, as
-  /// the clock of a page may stand still while nobody looks at it.
-  sentAtTheirs(at, isAnswer) {
+  /// lay between is the difference of the clocks. As they do not go alike, an
+  /// answer corrects it: it was sent after the question that it names.
+  sentAtTheirs(at, asked) {
     if (!Number.isFinite(at)) return;
-    const now = performance.now();
-    this.behind = Math.min(this.behind, now - at);
-    if (isAnswer && this.askedAt !== null) this.behind = Math.max(this.behind, this.askedAt - at);
+    this.behind = Math.min(this.behind, performance.now() - at);
+    if (Number.isFinite(asked)) this.behind = Math.max(this.behind, asked - at);
     this.sentTo = at + this.behind;
   }
 
   ask(type) {
-    if (type === "are_you_there") this.askedAt ??= performance.now();
-    this.pass({ type });
+    // The answer brings this page's time back: older ones may still be on their way.
+    this.pass(type === "are_you_there" ? { type, at: Math.floor(performance.now()) } : { type });
   }
 
   /// Whether the computer still answers. A phone stops a page that nobody looks
@@ -707,8 +704,9 @@ export class Connection {
   async isThere(ms = THERE_MS, onlyByWord = false) {
     const { answers } = this;
     let counts = Boolean(this.peer.getStats);
-    if (!answers && !counts) return true;
     const byCount = !(answers && onlyByWord);
+    // Who came back is not cut off for what this browser cannot tell.
+    if (byCount && !counts) return true;
     // Of each pair of addresses, as the browser forgets those it gave up.
     const received = async longest => {
       if (!counts) return null;
@@ -723,7 +721,7 @@ export class Connection {
       if (!answers) throw error;
     });
     // A browser that does not even tell this says nothing about the computer.
-    if (!answers && !before?.size) return true;
+    if (byCount && !before?.size) return true;
     // Nor does it get better at it, and each time takes a while.
     if (!before?.size) counts = false;
     const { words, sentAt } = this;
@@ -786,9 +784,9 @@ export class Connection {
   /// See what this tells of both ways. `event` is null for a part of one.
   place(event) {
     const isAnswer = event?.type === "here";
-    if (isAnswer || event?.type === "sent") this.sentAtTheirs(event.at, isAnswer);
-    if (isAnswer) this.askedAt = null;
+    if (isAnswer || event?.type === "sent") this.sentAtTheirs(event.at, event.asked);
     const now = performance.now();
+    // What came is whole now, and its own time says more than its pieces did.
     this.pieceAt = -Infinity;
     this.received = null;
     if (now - this.sentTo >= LINE_MS) this.movedAt = now;

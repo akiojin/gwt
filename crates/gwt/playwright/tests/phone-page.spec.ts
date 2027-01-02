@@ -231,7 +231,7 @@ async function serveKnown(page: Page, atDesk = false) {
               if (frame.type === "terminal_input") (phone.typed ??= []).push([frame.data, over]);
               if (frame.type !== "are_you_there" || phone.silent === over) return;
               asked = true;
-              setTimeout(() => say({ type: "here", at: Date.now() - began }), phone.answersIn);
+              setTimeout(() => say({ type: "here", at: Date.now() - began, asked: frame.at }), phone.answersIn);
             });
           },
         };
@@ -557,7 +557,8 @@ test("a computer that is only slow, or that nobody uses, stays connected", async
   await send("slow");
   await page.clock.runFor(30_000);
   expect(await connects(), "a late answer is one").toBe(1);
-
+  // The person may be told meanwhile, and no longer once it is there.
+  await expect(notice).toBeHidden();
   expect(problems).toEqual([]);
 });
 
@@ -597,12 +598,17 @@ for (const [down, size] of [[5_000, 1_500], [1_000, 9_000]]) {
       phone.peer.getStats = async () => new Map([["pair", { id: "pair", type: "candidate-pair", bytesReceived: phone.came }]]);
     });
     await change({ down });
+    // More than gets through, so that the line never ends.
+    await write("x".repeat(size));
     await write("x".repeat(size));
     await page.evaluate(size => { for (let all = 0; all < 128_000; all += size) (window as any).phone.put("x".repeat(size)); }, size);
-    for (let times = 0; times < 8; times++) {
+    // Also while the answer to an earlier key is still on its way.
+    for (const [times, seconds] of [5, 23, 1, 4, 17, 20, 20, 30].entries()) {
       await send(`key ${times}`);
-      await page.clock.runFor(5_000);
-      await expect(notice).toBeHidden();
+      for (let second = 0; second < seconds; second++) {
+        await page.clock.runFor(1_000);
+        await expect(notice).toBeHidden();
+      }
     }
     await page.clock.runFor(60_000);
     await expect(notice).toBeHidden();
@@ -635,8 +641,11 @@ test("a connection that is replaced while it is asked leaves the new one alone",
 });
 
 // mobile-remote-access FR-062, AC-091
-test("a page that is put away while it asks connects anew once, when it is looked at again", async ({ page }) => {
+for (const [stats, most] of [["stand still", 4_000], ["are missing", 10_000]] as const) test(`a page that is put away while it asks connects anew once, when it is looked at again and the browser's numbers ${stats}`, async ({ page }) => {
   const { change, connects, typed, problems, line, send } = await serveAnswering(page);
+  if (stats === "stand still") await page.evaluate(() => {
+    (window as any).phone.peer.getStats = async () => new Map([["pair", { id: "pair", type: "candidate-pair", bytesReceived: 5 }]]);
+  });
   const look = (state: string) => page.evaluate(state => {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
     document.dispatchEvent(new Event("visibilitychange"));
@@ -649,7 +658,7 @@ test("a page that is put away while it asks connects anew once, when it is looke
   await page.clock.runFor(30_000);
   expect(await connects(), "nobody looks").toBe(1);
   await look("visible");
-  await page.clock.runFor(4_000);
+  await page.clock.runFor(most);
   expect(await connects()).toBe(2);
   await expect(line).toHaveValue("half written");
   await page.clock.runFor(30_000);

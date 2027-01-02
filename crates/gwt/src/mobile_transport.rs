@@ -1029,7 +1029,10 @@ struct AskResult<'a> {
 pub enum MobileCommand {
     SnapshotResync,
     /// The page wants to know whether this connection still carries its words.
-    AreYouThere,
+    /// The answer repeats `at`, the page's own time.
+    AreYouThere {
+        at: u64,
+    },
     /// The phone's page shows the project's talk, questions and tasks.
     ProjectOpen,
     /// The page shows the terminals, or something else for now.
@@ -1095,7 +1098,9 @@ pub struct InvalidMobileCommand;
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum WireCommand {
     SnapshotResync {},
-    AreYouThere {},
+    AreYouThere {
+        at: u64,
+    },
     ProjectOpen {},
     Terminals {
         on: bool,
@@ -1163,7 +1168,7 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
 
     match serde_json::from_slice(frame).map_err(|_| InvalidMobileCommand)? {
         WireCommand::SnapshotResync {} => Ok(MobileCommand::SnapshotResync),
-        WireCommand::AreYouThere {} => Ok(MobileCommand::AreYouThere),
+        WireCommand::AreYouThere { at } => Ok(MobileCommand::AreYouThere { at }),
         WireCommand::ProjectOpen {} => Ok(MobileCommand::ProjectOpen),
         WireCommand::Terminals { on } => Ok(MobileCommand::Terminals { on }),
         WireCommand::TerminalWatch { window } => Ok(MobileCommand::TerminalWatch { window }),
@@ -1223,7 +1228,9 @@ pub enum MobileInbound {
     /// Send the authorized Project snapshot again.
     SnapshotResync,
     /// Say at once that the PC is there, before all that waits to be sent.
-    AreYouThere,
+    AreYouThere {
+        at: u64,
+    },
     /// Send the Project's talk, questions and tasks from now on.
     ProjectOpen,
     /// Send the terminals from now on, or not.
@@ -1315,7 +1322,7 @@ pub fn admit_command(
         .with_authorized_read(project, &binding, now, || {
             Ok(client.while_current(project, || match command {
                 MobileCommand::SnapshotResync => Some(MobileInbound::SnapshotResync),
-                MobileCommand::AreYouThere => Some(MobileInbound::AreYouThere),
+                MobileCommand::AreYouThere { at } => Some(MobileInbound::AreYouThere { at }),
                 MobileCommand::ProjectOpen => Some(MobileInbound::ProjectOpen),
                 MobileCommand::Terminals { on } => Some(MobileInbound::Terminals { on }),
                 MobileCommand::TerminalWatch { window } => Some(MobileInbound::TerminalWatch {
@@ -2066,12 +2073,14 @@ fn send_renewal(
 /// stays `owed`: one answer is enough, however often the phone asked.
 pub(crate) fn say_here(
     peer: &mut HostWebRtcPeer,
-    owed: &mut bool,
+    owed: &mut Option<u64>,
     time: u64,
 ) -> Result<(), MobileSessionEnd> {
-    if *owed {
-        let sent = peer.try_send_text(&format!(r#"{{"type":"here","at":{time}}}"#));
-        *owed = !sent.map_err(|_| MobileSessionEnd::PeerClosed)?;
+    if let Some(asked) = *owed {
+        let sent = peer.try_send_text(&format!(r#"{{"type":"here","at":{time},"asked":{asked}}}"#));
+        if sent.map_err(|_| MobileSessionEnd::PeerClosed)? {
+            *owed = None;
+        }
     }
     Ok(())
 }
@@ -2110,7 +2119,7 @@ async fn run_session(
     let mut view: Option<mpsc::Receiver<MobileProjectView>> = None;
     let mut updating = hub.updating();
     let mut said_updating = false;
-    let mut owes_here = false;
+    let mut owes_here = None;
     loop {
         if *stop.borrow_and_update() {
             return MobileSessionEnd::Stopped;
@@ -2258,8 +2267,8 @@ async fn run_session(
                             }
                         }
                         Ok(MobileInbound::SnapshotResync) => resync = true,
-                        Ok(MobileInbound::AreYouThere) => {
-                            owes_here = true;
+                        Ok(MobileInbound::AreYouThere { at }) => {
+                            owes_here = Some(at);
                             pump.marks.is_asked = true;
                             if let Err(end) = say_here(peer, &mut owes_here, pump.marks.time()) {
                                 return end;

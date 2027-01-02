@@ -885,11 +885,11 @@ mod tests {
                     // report its full buffer without accepting another frame.
                     assert!((0..64).any(|_| !host.try_send_text(exact).unwrap()));
                     assert_eq!(host.try_send_text(exact), Ok(false));
-                    // mobile-remote-access FR-062: the word is not lost.
+                    // mobile-remote-access FR-062: the word is still owed then.
                     while host.try_send_text("x").unwrap() {}
-                    let mut owed = true;
+                    let mut owed = Some(7);
                     crate::mobile_transport::say_here(host, &mut owed, 0).unwrap();
-                    assert!(owed, "it waits for room");
+                    assert_eq!(owed, Some(7), "it waits for room");
                 }
                 None
             },
@@ -2152,10 +2152,11 @@ mod tests {
         );
         // mobile-remote-access AC-091: it says at once that it is there.
         let mut last = 0;
-        for _ in 0..3 {
-            write(json!({"type": "are_you_there"}));
+        for asked in 0..3 {
+            write(json!({"type": "are_you_there", "at": asked}));
             let word = next().await;
             assert_eq!(word["type"], "here");
+            assert_eq!(word["asked"], asked);
             let at = word["at"].as_u64().unwrap();
             assert!(at >= last, "its time goes on");
             last = at;

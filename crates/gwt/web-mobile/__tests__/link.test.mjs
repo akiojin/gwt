@@ -389,7 +389,7 @@ test("a computer that can answer is judged by its answer, whatever the browser c
     sent.length = 0;
     hear({ kind: "terminal_output", id: "w1", data_base64: "" });
     assert.equal(await connection.isThere(300, true), false, `${what}: no answer came`);
-    assert.deepEqual(sent, [{ type: "are_you_there" }]);
+    assert.deepEqual(sent.map(({ type }) => type), ["are_you_there"]);
     channel.sends = () => setTimeout(hear, 150, { type: "here" });
     assert.equal(await connection.isThere(3_000, true), true, `${what}: it answered`);
     assert.ok(!heard.some(({ type }) => type === "here"), "the page has no use for it");
@@ -401,7 +401,7 @@ test("a computer that can answer is judged by its answer, whatever the browser c
   // Who looks again is not held up by an answer behind a long screen.
   const back = open(counted).connection;
   assert.equal(await back.isThere(300), true);
-  assert.equal(await open(undefined).connection.isThere(300), false, "nothing tells that it is there");
+  assert.equal(await open(undefined).connection.isThere(300), true, "a browser that counts nothing says nothing, and who looks on finds out");
 
   const behind = open(undefined);
   behind.channel.sends = () => setTimeout(behind.hear, 150, { kind: "terminal_output", id: "w1", data_base64: "" });
@@ -445,7 +445,7 @@ test("a slow way is told from a dead one by what still gets through", async cont
     /// What the computer sent `late` ms ago, with all it had got until then.
     const sent = (late, got = 0) => hear({ type: "sent", at: Math.round(performance.now() - began - late), got });
     const write = () => hear({ kind: "terminal_output", id: "w2", data_base64: "" });
-    return { connection, channel, hear, sent, write, events };
+    return { connection, channel, hear, sent, write, events, began };
   };
   const moves = async ({ connection }, ms = 500) => {
     assert.equal(await connection.isThere(ms, true), false, "no answer came");
@@ -475,6 +475,15 @@ test("a slow way is told from a dead one by what still gets through", async cont
   assert.equal(await moves(down), true, "a long screen is on its way");
   down.isFresh = true;
   assert.equal(await moves(down), false, "it is through, and no answer was behind it");
+
+  // An answer that stood in line tells nothing of a question after it.
+  const late = open();
+  late.hear({ type: "here", at: 0, asked: 0 });
+  assert.equal(await late.connection.isThere(300, true), false);
+  const ago = performance.now() - 20_000;
+  late.hear({ type: "here", at: Math.round(ago - late.began), asked: Math.floor(ago) });
+  every(100, () => (late.sent(20_000), late.write()));
+  assert.equal(await moves(late), true, "the line is as long as before");
 
   // What was sent just now came past every answer: there is none.
   const dead = open();
