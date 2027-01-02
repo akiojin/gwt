@@ -962,14 +962,15 @@ mod tests {
         (code, String::from_utf8(env.stdout.clone()).unwrap())
     }
 
-    /// Fill the owner branch with earlier merged deliveries up to `count`.
+    /// Fill the owner branch up to `count` with merged PRs newer than #9001, so
+    /// a newest-first page that is full no longer reaches the delivery.
     fn seed_branch_history(env: &mut TestEnv, count: u64) {
-        for number in 1..count {
-            let mut earlier = env.completion_prs[&9001].clone();
-            earlier.inventory.number = number;
-            earlier.inventory.url = format!("https://github.com/o/r/pull/{number}");
-            earlier.head_sha = format!("earlier-slice-{number}");
-            env.completion_prs.insert(number, earlier);
+        for number in 9002..9001 + count {
+            let mut newer = env.completion_prs[&9001].clone();
+            newer.inventory.number = number;
+            newer.inventory.url = format!("https://github.com/o/r/pull/{number}");
+            newer.head_sha = format!("newer-slice-{number}");
+            env.completion_prs.insert(number, newer);
         }
         assert_eq!(env.completion_prs.len() as u64, count);
     }
@@ -987,7 +988,7 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         prepare(other.path(), "completion-pr-other-execution");
         let other_record = execution::record_contents(other.path()).unwrap();
-        for count in [99, 100, 104] {
+        for count in [99, 100, 101, 104] {
             let repo = tempfile::tempdir().unwrap();
             prepare(repo.path(), session_id);
             // The Work already ended and no build lifecycle was ever started.
@@ -1056,16 +1057,16 @@ mod tests {
         seed_pr(&mut env, false, PrState::Merged);
         seed_branch_history(&mut env, 104);
         env.completion_prs
-            .get_mut(&2)
+            .get_mut(&9003)
             .unwrap()
             .inventory
             .head_ref_name = "other-branch".into();
         let active = execution::record_contents(repo.path()).unwrap();
-        // 1: not the verified head. 2: another branch. 7777: not a PR of this
+        // 9002: not the verified head. 9003: another branch. 7777: not a PR of this
         // repository, which the read answers with no candidate.
         for (number, reason) in [
-            (1, "PR head differs from the verified HEAD"),
-            (2, "does not belong to the execution branch/repository"),
+            (9002, "PR head differs from the verified HEAD"),
+            (9003, "does not belong to the execution branch/repository"),
             (7777, "does not belong to the execution branch/repository"),
         ] {
             let (code, out) = complete(&mut env, serde_json::json!({"pr": number}));

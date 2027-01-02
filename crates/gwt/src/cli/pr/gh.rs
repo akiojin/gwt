@@ -1770,7 +1770,7 @@ mod tests {
     #[test]
     fn completion_candidate_page_is_complete_only_below_the_limit() {
         assert!(super::require_complete_candidate_page(99).is_ok());
-        for len in [100, 104] {
+        for len in [100, 101, 104] {
             let error = super::require_complete_candidate_page(len).unwrap_err();
             assert!(error.to_string().contains("may be truncated"), "{error}");
         }
