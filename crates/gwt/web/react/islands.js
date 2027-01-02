@@ -1518,7 +1518,8 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_useInSight = require("src/hosts/useInSight.js");
 var import_TaskMark = require("src/components/TaskMark.jsx");
-const Person = ({ trade, does = "wait", children, ...told }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-person", "data-trade": trade, "data-does": does, ...told, children });
+const cellsOf = (count) => Array.from({ length: count }, (_, pose) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-pose" }, pose));
+const Person = ({ trade, does = "wait", cells = 6, roams = false, ...told }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-person", "data-trade": trade, "data-does": does, ...told, children: roams ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-act", children: cellsOf(16) }) : cellsOf(cells) });
 const doingOf = ({ trade, busy }) => busy ? trade === "carrier" ? "walk" : "work" : "wait";
 function Worker({ trade, busy, whole = false }) {
   const ref = (0, import_useInSight.useInSight)();
@@ -1526,7 +1527,7 @@ function Worker({ trade, busy, whole = false }) {
 }
 function PmFigure({ stance = "still", told }) {
   const ref = (0, import_useInSight.useInSight)();
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-window", "aria-hidden": "true", ref, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "foreman", does: stance === "still" ? "wait" : "work", "data-told": told ? "waves" : void 0 }, `${stance} ${told ?? ""}`) });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-window", "aria-hidden": "true", ref, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "foreman", does: stance === "still" ? "wait" : "work", cells: told ? 0 : 6, "data-told": told ? "waves" : void 0 }, `${stance} ${told ?? ""}`) });
 }
 const CELL = 96, at = (row, stage) => ({ "--row": row, "--stage": stage });
 const HOUSE = { lines: { 2: [62, 44, 33], 3: [66, 53, 42], 4: [53, 31, 18] }, scaffold: { 2: [59, 58], 3: [59, 58], 4: [59, 58] } };
@@ -1574,12 +1575,12 @@ function Site({ site }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "site__ground", "aria-hidden": "true", ref, children: [
       site.beside ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site__beside", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house: site.beside }) }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "site__core", "data-scaffold": scaffold ? "" : void 0, "data-low": height < 2 || void 0, "data-done": height === 5 || void 0, style: scaffold ? { "--sx": scaffold[0], "--sy": scaffold[1] } : void 0, children: [
-        running && height > 0 && trade !== "repairer" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "carrier", does: "walk", ...told.carries ? { "data-told": "carries" } : { "data-walks": "" } }) : null,
+        running && height > 0 && trade !== "repairer" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "carrier", does: "walk", roams: true, ...told.carries ? { "data-told": "carries" } : { "data-walks": "" } }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "site__building", "data-told": told.shakes ? "shakes" : void 0, children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-told": rises ? "rises" : void 0, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house }) }),
           rises ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-told": "goes", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house: from.house }) }) : null
         ] }),
-        crew.filter((name) => name !== "carrier").map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: name, does: does(name), "data-slow": name !== trade || void 0, "data-paces": running && ["architect", "inspector"].includes(name) || void 0, "data-leads": running && name === "foreman" || void 0, "data-told": deed(name) }, name)),
+        crew.filter((name) => name !== "carrier").map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: name, does: does(name), roams: true, "data-slow": name !== trade || void 0, "data-paces": running && ["architect", "inspector"].includes(name) || void 0, "data-leads": running && name === "foreman" || void 0, "data-told": deed(name) }, name)),
         state === "waiting" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-bit": "question" }) : null,
         state === "error" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-bit": "rubble" }),
@@ -1629,7 +1630,7 @@ function Town({ town: { count, members, built, total, today, size, url } }) {
       ] }) : null
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "town__street", ref, children: [
-      members.some(({ state }) => state === "running") ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "carrier", does: "walk", "aria-hidden": "true", children: Array.from({ length: 6 }, (_, pose) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-pose" }, pose)) }) : null,
+      members.some(({ state }) => state === "running") ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "carrier", does: "walk", "aria-hidden": "true" }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: members.map(({ id, url: to, issue, name, tool, worker, house, state, stateLabel, project }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { "data-state": state, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", { href: to, title: `${issue == null ? "" : `#${issue} `}${name} · ${project}`, children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "town__plot", "aria-hidden": "true", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house }),

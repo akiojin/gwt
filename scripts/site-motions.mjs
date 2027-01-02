@@ -32,38 +32,65 @@ const MOTIONS = {
 };
 const ONCE = new Set(["arrives", "carries", "joy"]);
 
-function keyframes(name, beats, frameProperty = "background-position-x") {
+function keyframes(name, beats) {
   const moves = beats.some(({ x, back }) => x || back), hides = beats.some(beat => beat.hidden), lines = [];
   let last = "";
   beats.forEach(({ frame, x, back, hidden: away }, index) => {
-    const says = [`${frameProperty}: calc(${-frame} * var(--cell));`, ...(moves ? [`translate: calc(${x} * var(--dot));`, `scale: ${back ? "-1 1" : "none"};`] : []), ...(hides || ONCE.has(name) && name === "carries" ? [`visibility: ${away ? "hidden" : "visible"};`] : [])].join(" ");
+    const says = [`background-position-x: calc(${-frame} * var(--cell));`, ...(moves ? [`translate: calc(${x} * var(--dot));`, `scale: ${back ? "-1 1" : "none"};`] : []), ...(hides || ONCE.has(name) && name === "carries" ? [`visibility: ${away ? "hidden" : "visible"};`] : [])].join(" ");
     if (says !== last) lines.push(`  ${Number((index / beats.length * 100).toFixed(3))}% { ${says} }`);
     last = says;
   });
   return `@keyframes site-${name} {\n${lines.join("\n")}\n}`;
 }
 
-function stripMotions() {
-  // Standing figures can move the full strip behind a fixed one-cell clip.
-  const strips = ["walks", "works", "waits"].flatMap(name => {
-    const beats = MOTIONS[name];
-    return [
-      keyframes(`${name}-strip`, beats, "translate"),
-      `.site-person { --${name}-strip: site-${name}-strip ${beats.length * BEAT}ms step-end; }`,
-    ];
+// A figure that goes on and on is not drawn again for each pose (task-site
+// NF-004): a cell for each pose lies where its picture would be, and the one in
+// turn is shown when the page is put together. The first cell is the pose of a
+// figure that stands still. Who only changes pose does so in a round of 48 beats
+// or more, because the page is woken once at the end of every round.
+const CELLS = 16, ROUND = 48;
+const STANDS = ["works", "works-slowly", "walks", "waits", "rests", "troubled"];
+// Who walks about the site, and the pose in which each of them stands still.
+const ROAMS = { comes: WALK[0], "looks-over": WORK[0], "looks-round": WORK[0], leads: WORK[0] };
+// The moments of `keyframes`, to the same thousandth of a round.
+const moment = (index, length, rounds) => Number(((Math.floor(index / length) * 100 + Number((index % length / length * 100).toFixed(3))) / rounds).toFixed(6));
+
+function cells(name, beats, first = beats[0].frame) {
+  const rounds = name in ROAMS ? 1 : Math.ceil(ROUND / beats.length), long = beats.length * rounds * BEAT;
+  const frames = [first, ...new Set(beats.map(({ frame }) => frame).filter(frame => frame !== first))];
+  if (frames.length > CELLS) throw new Error(`site-${name} has ${frames.length} poses, and a figure has ${CELLS} cells`);
+  return frames.map((frame, cell) => {
+    // When it comes into sight, and when it goes.
+    const moments = [[], []];
+    let last = null;
+    for (let index = 0; index < beats.length * rounds; index += 1) {
+      const shown = beats[index % beats.length].frame === frame ? 1 : 0;
+      if (shown !== last) moments[shown].push(`${moment(index, beats.length, rounds)}%`);
+      last = shown;
+    }
+    const lines = [1, 0].filter(shown => moments[shown].length).map(shown => `  ${moments[shown].join(", ")} { opacity: ${shown}; }`);
+    return { cell: cell + 1, says: `--${name}-frame: ${frame}; --${name}-pose: site-${name}-pose-${cell + 1} ${long}ms step-end;`, keyframes: `@keyframes site-${name}-pose-${cell + 1} {\n${lines.join("\n")}\n}` };
   });
-  const carrier = WALK.flatMap((frame, index) => {
-    const name = `town-walk-${index + 1}`;
-    const lines = [`  0% { opacity: ${index === 0 ? 1 : 0}; }`];
-    const at = beat => Number((beat / WALK.length * 100).toFixed(3));
-    if (index > 0) lines.push(`  ${at(index)}% { opacity: 1; }`);
-    lines.push(`  ${at(index + 1)}% { opacity: 0; }`);
-    return [
-      `@keyframes site-${name} {\n${lines.join("\n")}\n}`,
-      `.site-pose:nth-child(${index + 1}) { --pose-frame: ${frame}; --walk-pose: site-${name} ${WALK.length * BEAT}ms step-end; }`,
-    ];
+}
+
+// Where a figure of the site is, which way it looks and whether it is there:
+// all of it can be done when the page is put together.
+function path(name, beats) {
+  const hides = beats.some(beat => beat.hidden), lines = [];
+  let last = "";
+  beats.forEach(({ x, back, hidden: away }, index) => {
+    const says = [`translate: calc(${x} * var(--dot));`, `scale: ${back ? "-1 1" : "none"};`, ...(hides ? [`opacity: ${away ? 0 : 1};`] : [])].join(" ");
+    if (says !== last) lines.push(`  ${moment(index, beats.length, 1)}% { ${says} }`);
+    last = says;
   });
-  return [...strips, ...carrier].join("\n");
+  return `@keyframes site-${name}-path {\n${lines.join("\n")}\n}\n.site-person { --${name}-path: site-${name}-path ${beats.length * BEAT}ms step-end; }`;
+}
+
+function cellMotions() {
+  const all = [...STANDS.map(name => cells(name, MOTIONS[name])), ...Object.entries(ROAMS).map(([name, first]) => cells(name, MOTIONS[name], first))].flat();
+  const said = Array.from({ length: CELLS }, (_, index) => all.filter(({ cell }) => cell === index + 1).map(({ says }) => says).join(" "));
+  return [...all.map(({ keyframes: lines }) => lines), ...Object.keys(ROAMS).map(name => path(name, MOTIONS[name])),
+    ...said.map((says, index) => `.site-pose:nth-child(${index + 1}) { ${says} }`)].join("\n");
 }
 
 export function styleOf() {
@@ -71,7 +98,7 @@ export function styleOf() {
 :root { --site-beat: ${BEAT}ms; }
 ${Object.entries(MOTIONS).map(([name, beats]) => keyframes(name, beats)).join("\n")}
 ${Object.entries(MOTIONS).map(([name, beats]) => `.site-person { --${name}: site-${name} ${beats.length * BEAT}ms step-end; --${name}-long: ${beats.length * BEAT}ms; }`).join("\n")}
-${stripMotions()}
+${cellMotions()}
 `;
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
