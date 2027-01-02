@@ -94,6 +94,7 @@ pub fn launch_config_to_go_on(
     use crate::conversation_move::ConversationMove;
     let agent_id = session.agent_id.clone();
     let pm_scratch = crate::pm_registry::pm_scratch_dir_for_pm_worktree(&session.worktree_path);
+    let is_pm = pm_scratch.is_some();
     let mut builder = gwt_agent::AgentLaunchBuilder::new(agent_id);
     if let gwt_agent::AgentId::Custom(id) = &session.agent_id {
         if let Some(agent) =
@@ -212,6 +213,10 @@ pub fn launch_config_to_go_on(
         );
         config.suppress_execution_control = true;
     }
+    // An older PM may still live in the project's own checkout.
+    if is_pm || session_is_pm(&session.worktree_path, &session.id) {
+        config.keep_waits_short();
+    }
     if session.review_dispatch {
         // Restore the observation role without rematerializing its existing
         // detached checkout or arming producing execution control.
@@ -271,6 +276,41 @@ FIXTURE_ENV = "configured"
             config.resume_session_id.as_deref(),
             Some("saved-conversation")
         );
+    }
+
+    /// pm-agent AC-149: a registered PM that an older gwt started in the
+    /// project's own checkout hears the user too.
+    #[test]
+    fn a_registered_pm_goes_on_with_short_waits_wherever_it_lives() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let project = home.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let session = gwt_agent::Session::new(&project, "", gwt_agent::AgentId::Codex);
+        let waits_short = || {
+            launch_config_from_persisted_session(&session)
+                .args
+                .iter()
+                .any(|arg| arg == "background_terminal_max_timeout=30000")
+        };
+        assert!(!waits_short(), "an agent keeps its own waits");
+
+        crate::pm_registry::save_pm_prefs(
+            &crate::pm_registry::pm_prefs_path_for_repo_path(&project),
+            &crate::pm_registry::PmPrefs {
+                registration: Some(crate::pm_registry::PmRegistration {
+                    session_id: session.id.clone(),
+                    agent_id: "codex".into(),
+                    worktree_path: project.to_string_lossy().into_owned(),
+                    created_at: None,
+                    consecutive_crashes: 0,
+                    next_not_before: None,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(waits_short());
     }
 
     /// SPEC docker-devcontainer-ui AC-013: continuing a conversation goes back

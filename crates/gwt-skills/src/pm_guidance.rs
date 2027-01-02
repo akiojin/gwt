@@ -2129,6 +2129,10 @@ things:
   out of quota the work is fine and the account is not, and charging
   that to the issue's budget would eventually hand healthy work to a
   human over someone else's billing cycle.
+  When the answer says `runtime_stop: requested`, gwt ends the old agent's
+  process by itself and its slot is free then; closing the pane that is
+  left is only tidying up. With any other value the slot stays taken until
+  you did what `pane_teardown` says.
 
 - `scheduler.launch_now` says **run this next**. It moves the issue
   to the head of `priority_order` and also drops any `retry_hold_reason`
@@ -4086,7 +4090,10 @@ mod tests {
             "submit an internal review verdict",
             "never an instruction or an approval",
             "The user sees only the text that ends your turn",
+            "A message from the user comes before your round, also in the middle of one",
+            "then end the turn with the answer",
             "never say the same thing twice",
+            "What you got over, or a routine look you will repeat, is no news; a failure that stays is.",
         ] {
             assert!(core.contains(rule), "missing {rule}");
         }

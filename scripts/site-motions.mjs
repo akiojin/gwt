@@ -32,21 +32,46 @@ const MOTIONS = {
 };
 const ONCE = new Set(["arrives", "carries", "joy"]);
 
-function keyframes(name, beats) {
+function keyframes(name, beats, frameProperty = "background-position-x") {
   const moves = beats.some(({ x, back }) => x || back), hides = beats.some(beat => beat.hidden), lines = [];
   let last = "";
   beats.forEach(({ frame, x, back, hidden: away }, index) => {
-    const says = [`background-position-x: calc(${-frame} * var(--cell));`, ...(moves ? [`translate: calc(${x} * var(--dot));`, `scale: ${back ? "-1 1" : "none"};`] : []), ...(hides || ONCE.has(name) && name === "carries" ? [`visibility: ${away ? "hidden" : "visible"};`] : [])].join(" ");
+    const says = [`${frameProperty}: calc(${-frame} * var(--cell));`, ...(moves ? [`translate: calc(${x} * var(--dot));`, `scale: ${back ? "-1 1" : "none"};`] : []), ...(hides || ONCE.has(name) && name === "carries" ? [`visibility: ${away ? "hidden" : "visible"};`] : [])].join(" ");
     if (says !== last) lines.push(`  ${Number((index / beats.length * 100).toFixed(3))}% { ${says} }`);
     last = says;
   });
   return `@keyframes site-${name} {\n${lines.join("\n")}\n}`;
 }
+
+function stripMotions() {
+  // Standing figures can move the full strip behind a fixed one-cell clip.
+  const strips = ["walks", "works", "waits"].flatMap(name => {
+    const beats = MOTIONS[name];
+    return [
+      keyframes(`${name}-strip`, beats, "translate"),
+      `.site-person { --${name}-strip: site-${name}-strip ${beats.length * BEAT}ms step-end; }`,
+    ];
+  });
+  const carrier = WALK.flatMap((frame, index) => {
+    const name = `town-walk-${index + 1}`;
+    const lines = [`  0% { opacity: ${index === 0 ? 1 : 0}; }`];
+    const at = beat => Number((beat / WALK.length * 100).toFixed(3));
+    if (index > 0) lines.push(`  ${at(index)}% { opacity: 1; }`);
+    lines.push(`  ${at(index + 1)}% { opacity: 0; }`);
+    return [
+      `@keyframes site-${name} {\n${lines.join("\n")}\n}`,
+      `.site-pose:nth-child(${index + 1}) { --pose-frame: ${frame}; --walk-pose: site-${name} ${WALK.length * BEAT}ms step-end; }`,
+    ];
+  });
+  return [...strips, ...carrier].join("\n");
+}
+
 export function styleOf() {
   return `/* Made by \`node scripts/site-motions.mjs\`. Do not edit it here. */
 :root { --site-beat: ${BEAT}ms; }
 ${Object.entries(MOTIONS).map(([name, beats]) => keyframes(name, beats)).join("\n")}
 ${Object.entries(MOTIONS).map(([name, beats]) => `.site-person { --${name}: site-${name} ${beats.length * BEAT}ms step-end; --${name}-long: ${beats.length * BEAT}ms; }`).join("\n")}
+${stripMotions()}
 `;
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

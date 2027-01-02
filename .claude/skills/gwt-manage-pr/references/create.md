@@ -7,11 +7,11 @@ Detailed logic in [references/create-flow.md](create-flow.md).
 Create mode is entered from the Preflight 2×2 matrix when `N > 0`.
 
 1. **Do not create or switch branches.** Always use the current branch as head.
-2. **If open PR exists and is `CONFLICTING` / `DIRTY` / `BEHIND`** → enter Fix mode before any push-only path.
+2. **If open PR exists and is `CONFLICTING` / `DIRTY`**, or `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:` → enter Fix mode before any push-only path.
 3. **If the work fails the Ready PR Gate** → repair the failure before creating a PR. A Draft cannot bypass the gate.
-4. **If open PR exists and merge state is clean** → push only, return existing PR URL, enter Fix mode. A Ready/non-draft PR still requires the Ready PR Gate.
+4. **If open PR exists and rule 2 does not apply** → push only, return existing PR URL, enter Fix mode. A Ready/non-draft PR still requires the Ready PR Gate.
 5. **If no open PR** → create a Ready PR after the gate passes. Leave auto-merge to the repository.
-6. **Branch sync:** Being behind `origin/$base` alone never requires a merge before PR creation. Probe with `git merge-tree --write-tree HEAD "origin/$base"`; merge `origin/$base` (never rebase) and re-run `verify.plan` / `verify.run` only when it reports a conflict. Otherwise create the PR at the verified HEAD and sync afterwards with `pr.update_branch` when the base is strict (see [references/create-flow.md](create-flow.md) Step 4).
+6. **Branch sync:** Being behind `origin/$base` alone never requires a merge before PR creation. Probe with `git merge-tree --write-tree HEAD "origin/$base"`; merge `origin/$base` (never rebase) and re-run `verify.plan` / `verify.run` only when it reports a conflict. Otherwise create the PR at the verified HEAD and afterwards follow BRANCH-BEHIND in [references/fix-flow.md](fix-flow.md), which decides whether to run `pr.update_branch`.
 
 ### PR Title Rules
 
