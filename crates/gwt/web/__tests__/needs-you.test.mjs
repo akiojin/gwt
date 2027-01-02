@@ -340,17 +340,23 @@ test("a read from before an answer was taken back does not hide the question aga
 });
 
 // pm-conversation-home FR-059 (AC-060).
-test("an answered question stays in the chat, also after a reload, and can be taken back there", async () => {
+test("an answered question stays in the chat, also after a reload, and can be taken back there", async t => {
+  // Local noon keeps b (11:40), e (11:55) and the reload distinct in every time zone.
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 26, 12) });
   const { chat, last, deliver, host, document, press } = await page({ decisions: [] });
   chat.setHost("needs", null);
   chat.setHost("chat", host("chat"));
   const said = (id, minutes, text) => ({ id, role: "assistant", text, timestamp: at(minutes) });
   const row = (id, minutes, answer, extra = {}) => ({ id, issue: 7, question: `Question ${id}?`, can_take_back: true, ...extra, answer: { text: answer, by: "user", answered_at: at(minutes), ...extra.answer } });
-  await deliver({ decisions: [], answered: [row("b", 20, "2. Keep it"), row("c", 15, "Yes", { answer: { by: "pm" } }), row("d", 90, "Old"), row("e", 5, "1. Send it", { can_take_back: false })],
+  const b = row("b", 20, "2. Keep it");
+  await deliver({ decisions: [], answered: [b, row("c", 15, "Yes", { answer: { by: "pm" } }), row("d", 90, "Old"), row("e", 5, "1. Send it", { can_take_back: false })],
     conversation: { conversation_id: "c", has_older: true, messages: [said("m1", 30, "First"), said("m2", 10, "Second")] } });
   const lines = [...document.querySelectorAll(".gwt-home__timeline > article:not([data-home-greeting])")].map(node => node.textContent);
   assert.equal(lines.length, 4, "neither the PM's own answer nor one from before what is read");
-  assert.match(lines[1], /Question b\? #7Answered: Keep it (\w+ \d+, (\d{4}, )?)?\d\d:\d\d(?!\d)/, "with the time of the answer (FR-062)");
+  assert.match(lines[1], /Question b\? #7Answered: Keep it/);
+  const time = document.querySelector("[data-home-answered$=':b'] time");
+  assert.equal(time.getAttribute("dateTime"), b.answer.answered_at, "the saved answer time survives reload (FR-062)");
+  assert.equal(time.textContent, "11:40");
   assert.match(lines[3], /Question e\?.*Answered: Send it/);
   assert.equal(document.querySelectorAll("[data-home-take-back]").length, 1);
   await press(document.querySelector("[data-home-take-back]"));
