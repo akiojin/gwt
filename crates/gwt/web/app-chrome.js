@@ -343,7 +343,6 @@ export function createAppChrome({ document, handlers: ownHandlers = {}, currentK
     setOpenTask: task => sideList.setOpenTask(task),
     // What a task of this project does now, and when that changes.
     taskAsked: {
-      of: number => sideList.stateOf(currentKey, number),
       past: number => sideList.isPast(currentKey, number),
       pastAgent: sideList.isPastAgent,
       town: () => sideList.store.read().town,
@@ -414,7 +413,6 @@ export function createAppChrome({ document, handlers: ownHandlers = {}, currentK
       ...Object.fromEntries(Object.entries(chrome).filter(([name, part]) => name !== "show" && typeof part === "function").map(([name, part]) => [name, until(part)])),
       side: { ...sideList.store, subscribe: watch(sideList.store.subscribe), subscribeFrame: watch(sideList.store.subscribeFrame) },
       taskAsked: {
-        of: number => sideList.stateOf(nextKey, number),
         past: number => sideList.isPast(nextKey, number),
         pastAgent: sideList.isPastAgent,
         town: () => sideList.store.read().town,

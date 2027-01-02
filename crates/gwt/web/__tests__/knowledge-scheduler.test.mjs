@@ -8,6 +8,7 @@ import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
+import { withStandings } from "./task-standings.mjs";
 import { mountStrip, operatorPage, renderSchedulerStatus } from "./operator-page.mjs";
 import { monitorDiagnostic } from "../agent-completion-notifications.js";
 import { createAgentActivityModel } from "../agent-activity-model.js";
@@ -62,7 +63,7 @@ async function makeFixture(options = {}) {
   const notices = [];
   const opened = [];
   const reports = [];
-  const surface = mod.createKnowledgeKanbanSurface({
+  const surface = withStandings(mod.createKnowledgeKanbanSurface({
     scheduleFrame: run => { run(); return () => {}; },
     agentActivityModel: activity.model,
     send: (message) => sent.push(message),
@@ -84,7 +85,7 @@ async function makeFixture(options = {}) {
     reportSurfaceError: error => reports.push(error),
     openSurfaceNotice: key => { opened.push(key); return true; },
     ...options,
-  });
+  }), number => ({ agents: (activity.model.read().byIssue[number] ?? []).map(agent => agent.status ?? "running") }), [activity.model]);
   surface.mountKnowledgeWindow(windowData, body);
   const load = sent.find((message) => message.kind === "load_knowledge_bridge");
   assert.ok(load, "Issue surface requests its cache-backed rows");
@@ -1393,7 +1394,7 @@ test("AC34 a proven local child moves a queued row to Active while retaining ter
   surface.applySchedulerInbox([{issue:{number:5016},state:"launched"}]);
   const activeMember = { ...cached.entries[0], monitor_state:"launched" };
   assert.equal(mod.isIssueInTerminalQueue(activeMember), true);
-  assert.equal(mod.issueQueueColumn(activeMember), 'queued', 'a launch reservation cannot prove a live child');
+  assert.deepEqual(rows("queued"), [5016, 2], "a launch reservation cannot prove a live child");
   setLiveAgents([{ issue_number: 5016 }]);
   surface.renderAllKnowledgeBridgeWindows();
   assert.deepEqual(rows("queued"), [2]);
@@ -1430,7 +1431,7 @@ test("Issue #4862 failed launches leave Active despite stale Work and show the c
     assert.equal(body.querySelector(`[data-group="active"][data-issue-number="${number}"]`), null);
   }
   surface.applySchedulerInbox(inbox.map(({ error_message, ...item }) => item));
-  assert.deepEqual([...body.querySelectorAll('[data-key="reason"]')].map(node => node.textContent), ["Agent failed", "Launch failed"], "omitted failure reasons clear the previous diagnosis");
+  assert.deepEqual([...body.querySelectorAll('[data-key="reason"]')].map(node => node.textContent), ["The agent reported an error without any details.", "The agent could not be started. gwt recorded no reason."], "omitted failure reasons clear the previous diagnosis");
   surface.applySchedulerInbox([{ issue: { number: 43 }, state: "needs_human",
     error_message: "autonomous launch attempts exhausted (3/3) with an unchanging failure: Launch timed out: no window was created within 120s" }]);
   const capped = body.querySelector('[data-group="stopped"][data-issue-number="43"]');

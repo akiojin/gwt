@@ -1368,6 +1368,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         socketReceiveDispatcher?.dispose?.();
         socketReceiveDispatcherGeneration += 1;
         const ownGeneration = socketReceiveDispatcherGeneration;
+        schedulerModel.update(model => ({ ...model, standings: null, standingsGap: false }));
         socketReceiveDispatcher = createSocketReceiveDispatcher({
           receive: (event) => {
             if (ownGeneration !== socketReceiveDispatcherGeneration) {
@@ -3793,6 +3794,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applySchedulerStatus: applyKnowledgeSchedulerStatus,
         applyRepositoryLabels,
         applySchedulerInbox: applyKnowledgeSchedulerInbox,
+        applyTaskStandings,
+        standingOfTask,
         applyPmDecisions,
         applyPmReviewAttention,
         scheduleSchedulerProjectionRefresh,
@@ -3914,6 +3917,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         },
         formatTime: formatObservedTime,
         formatResume: formatClockTime,
+      });
+      schedulerModel.subscribe(model => model.standingsGap, gap => {
+        if (gap && socketProjectKey) connectSocket(true);
       });
       schedulerModel.subscribe(model => model.status, status =>
         updateCtaController.handleSchedulerStatus(status));
@@ -5271,6 +5277,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             applyKnowledgeSchedulerInbox(event.items);
             scheduleSchedulerProjectionRefresh();
             break;
+          case "task_standings":
+            applyTaskStandings(event);
+            break;
           case "issue_monitor_launch_failed":
             scheduleSchedulerProjectionRefresh();
             break;
@@ -5974,7 +5983,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status, statusObserved: schedulerModel.read().statusObserved,
         themeOf: projectThemes.parentTheme, finishedOf: isFinished,
         // Known once the Tasks screen has read its finished tasks; nothing is read for it.
-        askedOf: appChrome.taskAsked.of, town: appChrome.taskAsked.town(),
+        standingOf: standingOfTask, town: appChrome.taskAsked.town(),
         finishedTaskOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number),
         showsSite, toolName: knownToolName, githubStop: githubStopOf(chatNotices.store.read()),
       });

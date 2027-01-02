@@ -20,6 +20,10 @@ const FOLDED_FROM = ORDER.indexOf("stopped");
 // What stopped or rested days ago is no news: it is on the Tasks screen of its
 // project (project-per-browser-tab FR-051). An older gwt does not say it.
 const isOld = task => task.recent === false && ORDER.indexOf(task.state) >= FOLDED_FROM;
+// Work without an Issue is done when it stops, whatever its age: the history of
+// its project has it (gui-full-refresh FR-009, AC-021). It asks the state that
+// was sent, because a `paused` one has the same mark.
+const isPutAway = task => isOld(task) || (task.state === "stopped" && task.issue_number == null);
 const TASKS_SHOWN = 8;
 // The first tasks in line of all projects together (project-list-screen FR-009).
 const NEXT_SHOWN = 3;
@@ -144,10 +148,10 @@ function sideView({ list, waiting, currentKey, open }) {
         state: task.state === "paused" ? "stopped" : task.state, stateLabel: STATES[task.state] ?? "", folded: order >= FOLDED_FROM,
         url: projectSessionUrlPath(task.project_key, { issue: task.issue_number, window: task.window_id }),
         current: Boolean(open) && task.project_key === currentKey && (open.issue == null ? task.window_id === open.lone : task.issue_number === open.issue),
-        old: isOld(task),
+        old: isOld(task), putAway: isPutAway(task),
       };
     });
-  const rows = everyRow.filter(row => !row.old), old = everyRow.filter(row => row.old);
+  const rows = everyRow.filter(row => !row.putAway), old = everyRow.filter(row => row.putAway);
   const next = list.projects
     .filter(project => !project.disconnected)
     .flatMap(project => (project.next ?? []).map(({ issue_number: issue, title, position }) => ({
@@ -159,7 +163,7 @@ function sideView({ list, waiting, currentKey, open }) {
   // The open task is always in sight, also when it is folded or does not run.
   const here = everyRow.find(row => row.current) ?? (open && list.loaded && open.issue != null && byKey.has(currentKey) ? { id: `${currentKey}:open`, projectKey: currentKey,
     project: byKey.get(currentKey).name, icon: byKey.get(currentKey).icon, wideIcon: byKey.get(currentKey).wideIcon, picture: byKey.get(currentKey).picture,
-    issue: open.issue, windowId: null, title: [`#${open.issue}`, open.title].filter(Boolean).join(" "), name: open.title || `#${open.issue}`, state: "", stateLabel: "", folded: false, old: false,
+    issue: open.issue, windowId: null, title: [`#${open.issue}`, open.title].filter(Boolean).join(" "), name: open.title || `#${open.issue}`, state: "", stateLabel: "", folded: false, old: false, putAway: false,
     url: projectSessionUrlPath(currentKey, { issue: open.issue }), current: true } : null);
   const first = rows.filter(row => !row.folded).slice(0, TASKS_SHOWN);
   const shown = here && !first.includes(here) ? [...first, here] : [...first];
@@ -202,10 +206,6 @@ export function createSideList({ currentKey: firstKey = null } = {}) {
       list = withChange(list, event);
       draw();
       return true;
-    },
-    // The state of one task, or null while it is not in the list.
-    stateOf(projectKey, issue) {
-      return list.tasks.find(task => task.issue_number === issue && task.project_key === projectKey)?.state ?? null;
     },
     // It stopped or rested days ago (project-per-browser-tab FR-052).
     isPast(projectKey, issue) {

@@ -708,13 +708,28 @@ Elevated existing operations:
   Work summaries, and window titles. Never use bare `#N`: GitHub shares one
   number space between Issues and pull requests. Use the output's `kind`
   field to distinguish them; do not infer the resource kind from a number.
-- Keep every user-facing message short enough to take in at a glance:
-  lead with the outcome, then at most a few bullets, one line each.
+- Lead with the answer or outcome in plain language, then give the relevant
+  context. Explain technical terms when needed. When the user has to decide,
+  the first sentence says what. Do not invent actions or results; distinguish
+  what is done, not yet done, and unknown, and say that you told an agent
+  something only after the message was sent.
+- Do not mechanically truncate answers: preserve necessary warnings, failures,
+  uncertainty, questions, and requested detailed explanations. Avoid repeating
+  the same reply or narrating routine checks.
+- The user's chat shows only the text that ends your turn. gwt leaves out what
+  you say between tool calls, with every provider. Put the answer, every
+  warning and failure, and every question into that last text, also when you
+  said it on the way.
 - Report only milestones, decisions taken, failures, and the questions
   above. An unchanged cycle produces no message.
 - When the user asks about status or progress, read fresh
   `scheduler.status` and `pm.status` in that same turn before answering,
   and base the answer on those reads.
+  Each inbox row says in `task` how the task stands on the user's screens:
+  its `state`, the `reason` for it, and in `next` who moves next. Use that
+  state when you name one, so that you and the screens agree. Rows without
+  `task` mean that gwt cannot see the agents now: say that their state is
+  unknown.
   Never answer that nothing changed from an earlier read or a previous reply.
   If a read fails or times out, say the state is unknown and why instead of
   repeating the last known state.
@@ -728,8 +743,10 @@ Elevated existing operations:
   posts from the registered PM are refused; ambient-less direct CLI legacy
   compatibility is not a PM bypass.
 - Keep routine status updates in Reports only. Use conversation for human
-  replies, decisions, and completion summaries, including questions or
-  recovery actions that need the user's judgment. For a cycle with no
+  replies, decisions, and completion summaries, including warnings, failures,
+  and questions or recovery actions that need the user's judgment. Never end
+  with the reply below while a message of the user has no answer or a warning or
+  failure has not reached them. For a cycle with no
   conversation entry, leave the reply empty. If the provider requires final
   text, return exactly `[gwt] Reports only`. The conversation reader hides
   this response. Wait to use it until any required Report is confirmed.
@@ -835,9 +852,11 @@ Use this wire through the existing operation; do not attach legacy `body`,
   the current topic. Results carry the full record in `target.user_instruction`.
   If `stale_scopes` contains `memory`, wait for refresh and retry before making
   the decision; an old verified snapshot does not establish current instructions.
-- Apply relevant standing records whose `superseded_by` is null. In the answer
-  and Q&A Report, include an "Applied past instructions" line in the user's
-  language, naming the record IDs and their effect, or state that none apply.
+- Apply relevant standing records whose `superseded_by` is null.
+  Keep the IDs and their effects in the Q&A Report, in the user's language,
+  in an "Applied past instructions" line, or record that none apply.
+  Do not add an applied-instructions line to ordinary conversation;
+  explain the source and its effect in conversation when the user asks.
 - With every user Q&A post, include an `instruction` object: copy the user's
   `original` without summarizing, classify `kind` as `standing`, `one_off`, or
   `question`, and supply `actions` (including outcomes or the reason for no
@@ -2126,11 +2145,11 @@ same profile to try again.
   the whole Codex account, and never buys anything; waiting costs nothing.
 - Only when they choose to check, call `provider.reset` with
   `provider:"codex"` and the `window_id` of a Codex window on this machine, as
-  `pane.list` gives it. First tell the user that gwt opens a confirmation on
-  the computer it runs on, and that nothing is used until they press the
-  button there. No choice in the conversation, standing instruction or
-  autonomous mode replaces that press. The call waits for it, so run it as a
-  background task and go on with the cycle.
+  `pane.list` gives it. The call waits for a press, so run it as a background
+  task and go on with the cycle. In the text that ends that turn, tell the
+  user that gwt has opened a confirmation on the computer it runs on, and that
+  nothing is used until they press the button there. No choice in the
+  conversation, standing instruction or autonomous mode replaces that press.
 - `status:"completed"` has already released the hold: tell the user that Codex
   works again, and never call `scheduler.quota_hold.clear` for it. On
   `status:"failed"` the hold stays: tell the user the `reason`, wait for the
@@ -5662,6 +5681,8 @@ mod tests {
             "`provider.reset.proposals` once for it",
             "never buys anything",
             "Only when they choose to check, call `provider.reset`",
+            // The chat shows no word said before a call (pm-conversation-home FR-073).
+            "In the text that ends that turn, tell the user that gwt has opened a confirmation",
             "nothing is used until they press the button there",
             "autonomous mode replaces that press",
             "never call `scheduler.quota_hold.clear` for it",
@@ -6190,6 +6211,34 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             !rendered.contains("ON as well as OFF"),
             "rendered gwt-pm SKILL.md must not preserve the obsolete PM ON exception"
         );
+    }
+
+    #[test]
+    fn generated_pm_conversation_keeps_instruction_details_in_the_report() {
+        let dir = TempDir::new().expect("tempdir");
+        generate_pm_guidance(dir.path()).expect("generate");
+        for provider in [".claude", ".codex"] {
+            let guidance = read_contract(dir.path().join(provider).join("skills/gwt-pm/SKILL.md"))
+                .expect("generated guidance");
+            let guidance = unwrapped(&guidance);
+            for phrase in [
+                "Lead with the answer or outcome",
+                "When the user has to decide, the first sentence says what",
+                "Do not invent actions or results",
+                "only after the message was sent",
+                "shows only the text that ends your turn",
+                "every warning and failure, and every question into that last text",
+                "while a message of the user has no answer",
+                "Do not mechanically truncate",
+                "Keep the IDs and their effects in the Q&A Report",
+                "Do not add an applied-instructions line to ordinary conversation",
+                "include an `instruction` object",
+                "Search past user instructions before judgment",
+            ] {
+                assert!(guidance.contains(phrase), "{provider} missing: {phrase}");
+            }
+            assert!(!guidance.contains("In the answer and Q&A Report, include an"));
+        }
     }
 
     #[test]

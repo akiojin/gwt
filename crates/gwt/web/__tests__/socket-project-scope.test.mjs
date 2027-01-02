@@ -30,6 +30,7 @@ function functionSource(name) {
 function fixture({ routeProjectKey = null } = {}) {
   const sockets = [];
   const opened = [];
+  const scheduler = createUiStateStore({ standings: null, standingsGap: false });
   class Socket {
     static OPEN = 1;
     constructor(url) { this.url = url; this.readyState = 0; this.handlers = {}; this.sent = []; sockets.push(this); }
@@ -48,6 +49,8 @@ function fixture({ routeProjectKey = null } = {}) {
     setTimeout(callback) { context.startupTimers.push(callback); return context.startupTimers.length; },
     reconnectCallbacks: [], reconnectDelays: [], connectionStates: [],
     projectRetryDelay: 0, projectReadyAt: null,
+    // The store checks Object.prototype in its own realm, outside the VM.
+    schedulerModel: { read: scheduler.read, update: change => scheduler.update(model => structuredClone(change(model))) },
     socketReceiveDispatcher: null,
     closeResetCount: 0, attentionReportCount: 0,
     agentCompletionNotifier: { reset() {} },
@@ -413,12 +416,15 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   profile.requestProfile("profile");
   profile.requestProfile("foreign-profile");
   context.releaseNotesWindow.openAbout("9.38.0");
+  context.schedulerModel.update(() => ({ standings: { revision: 8, tasks: {} }, standingsGap: true }));
   sockets[1].close();
   assert.equal(context.closeResetCount, 1, "disconnected Project discards its close preview authority");
   context.reconnectCallbacks.at(-1)();
   assert.equal(context.attentionReportCount, 1, "fresh attention is reported for each opened Project connection");
   assert.equal(new URL(sockets.at(-1).url).searchParams.get("repo_hash"), projectA.project_key);
   sockets.at(-1).open();
+  assert.equal(context.schedulerModel.read().standings, null, "a new connection starts with a fresh snapshot");
+  assert.equal(context.schedulerModel.read().standingsGap, false);
   const replacementSearches = sockets.at(-1).sent.filter(message => message.kind === "search_project_index");
   assert.equal(replacementSearches.length, 1, "ordinary reconnect reissues the interrupted Index search exactly once");
   const replacementSearch = replacementSearches[0];

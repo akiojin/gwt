@@ -4371,6 +4371,16 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// How the tasks of this project stand, decided in one place
+    /// (work-item-model-unification FR-018): everything once, then only what
+    /// changed. A task that is not here is closed or nobody has queued it.
+    TaskStandings {
+        revision: u64,
+        full: bool,
+        tasks: std::collections::BTreeMap<u64, crate::task_state::TaskStanding<'static>>,
+        /// The tasks that are no longer listed.
+        removed: Vec<u64>,
+    },
     /// Whether the mark of a project was saved. The mark itself comes with the
     /// list above, to every page.
     ProjectMark {
@@ -6217,6 +6227,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
     BackendEventPolicy::new(
+        "task_standings",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "notice_list",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::PreserveOrder,
@@ -6952,6 +6967,7 @@ impl BackendEvent {
             BackendEvent::HubState { .. } => "hub_state",
             BackendEvent::SideList { .. } => "side_list",
             BackendEvent::PmLook { .. } => "pm_look",
+            BackendEvent::TaskStandings { .. } => "task_standings",
             BackendEvent::NoticeList { .. } => "notice_list",
             BackendEvent::ProjectNotFound { .. } => "project_not_found",
             BackendEvent::WorkspaceState { .. } => "workspace_state",

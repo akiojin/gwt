@@ -499,7 +499,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         B::CloseProjectPreview { .. } | B::CloseProjectError { .. } | B::ProjectViewChallenge { .. }
         | B::ProjectViewClosed { .. } | B::ProjectClosed { .. } | B::ProjectNotification { .. }
         | B::NativeNotificationPermission { .. } | B::NotificationSettings { .. }
-        | B::OrphanDaemonResult { .. } | B::ProjectStartRefused { .. } | B::SideList { .. }
+        | B::OrphanDaemonResult { .. } | B::ProjectStartRefused { .. } | B::SideList { .. } | B::TaskStandings { .. }
         | B::NoticeList { .. } | B::ProjectNotFound { .. } | B::WindowList { .. } | B::FleetPaneList { .. }
         | B::AgentSwitch { .. } | B::AgentSwitchError { .. }
         | B::LandedMetric { .. } | B::RuntimeHealth { .. }

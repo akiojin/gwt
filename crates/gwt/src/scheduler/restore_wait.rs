@@ -1131,6 +1131,7 @@ mod tests {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: Some(SESSION.into()),
+                task_agent: None,
             }
         }
 

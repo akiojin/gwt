@@ -44,6 +44,7 @@ async function open(page: Page, path: string, { built = 0, running = 1 } = {}) {
           autonomous_issues: [{ issue_number: 8231, phase: "implementing", ...row }] } });
         (window as any).__site = { record, ask: () => {
           notes.question = { id: "d1", issue: 8231, question: "Should a finished command keep its tab?", options: ["Keep it", "Close it"], recommendation: "Keep it" };
+          (window as any).__gwtAsked(8231, notes.question);
           this.emit({ kind: "task_notes_changed" });
         } };
         setTimeout(() => {
