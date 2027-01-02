@@ -55,6 +55,8 @@ async function phone(entries, github = () => new Promise(() => {})) {
   const page = document.getElementById("page");
   const open = async () => {
     await import(`../page.js?${pages++}`);
+    // The first one takes its time on a busy computer.
+    for (let wait = 0; wait < 50 && !page.textContent; wait++) await settle();
     await settle();
   };
   const press = async label => {
