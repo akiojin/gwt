@@ -7,14 +7,20 @@ use std::{
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use fs2::FileExt;
-
-use crate::user_instruction::{UserInstruction, UserInstructionKind};
+use crate::{
+    operation_deadline::{lock_exclusive, now, ScopedOperationDeadline},
+    user_instruction::{UserInstruction, UserInstructionKind},
+};
 
 /// A person names each of these. Nothing is dropped to make room.
 const MAX_BRANCHES: usize = 200;
+
+/// A clean-up holds the record while it asks GitHub and deletes. One that hangs
+/// must not stop the others for good.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
 /// Each branch with the id of the instruction that keeps it.
 pub type Retained = BTreeMap<String, String>;
@@ -48,7 +54,7 @@ pub struct Held {
     _lock: fs::File,
 }
 
-/// Waits until no one else holds the record.
+/// Waits until no one else holds the record, for a minute at most.
 pub fn hold(repo: &Path) -> io::Result<Held> {
     let path = store_path(repo);
     fs::create_dir_all(path.parent().expect("record folder"))?;
@@ -57,7 +63,14 @@ pub fn hold(repo: &Path) -> io::Result<Held> {
         .truncate(false)
         .write(true)
         .open(path.with_extension("lock"))?;
-    lock.lock_exclusive()?;
+    let waiting = ScopedOperationDeadline::enter(now() + LONGEST_WAIT);
+    lock_exclusive(&lock).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("the record of the branches the user keeps is in use: {error}"),
+        )
+    })?;
+    drop(waiting);
     Ok(Held {
         retained: load(repo)?,
         path,
@@ -297,5 +310,18 @@ mod tests {
                 .contains("could not be read"));
         }
         assert_eq!(fs::read(store_path(&repo)).unwrap(), b"{");
+    }
+
+    #[test]
+    fn a_record_somebody_else_holds_is_not_waited_for_past_the_deadline() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path().join("home"));
+        let held = hold(home.path()).unwrap();
+        let now = crate::operation_deadline::now();
+        let over = crate::operation_deadline::ScopedOperationDeadline::enter(now);
+        let refused = hold(home.path()).map(drop).unwrap_err().to_string();
+        assert!(refused.contains("in use"), "{refused}");
+        drop((over, held));
+        hold(home.path()).unwrap();
     }
 }
