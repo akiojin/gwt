@@ -319,6 +319,8 @@ class SyncRelationTests(unittest.TestCase):
         tied = dict(unplaced, created_at=current["created_at"])
         for name, run, cancel in [
             ("unplaced", unplaced, "false"), ("tied", tied, "false"),
+            # A number on one side only orders nothing.
+            ("tied, one number", dict(tied, run_number=5), "false"),
             ("unplaced, completed", dict(unplaced, status="completed"), "true"),
         ]:
             with self.subTest(name):
@@ -349,6 +351,17 @@ class SyncRelationTests(unittest.TestCase):
         report = ci_sync_relation.cancellation_audit(self.repo, list(reversed(runs)), base)
         self.assertEqual(report["runs"][0]["successor_run_id"], 2)
         self.assertEqual(report["base_sync_successor_cancelled_runs"], 1)
+        # With one number missing, neither run is known to be the later one.
+        for missing in (0, 1):
+            with self.subTest(missing=missing):
+                partial = [dict(run) for run in runs[:2]]
+                del partial[missing]["run_number"]
+                report = ci_sync_relation.cancellation_audit(self.repo, partial, base)
+                self.assertEqual(report["unknown_cancelled_runs"], 1)
+                partial[0].update(status="in_progress", conclusion=None)
+                decision = ci_sync_relation.cancellation_decision(self.repo, event, partial, 2)
+                self.assertEqual(decision["active_run_comparisons"], [])
+                self.assertEqual(decision["unproven_active_runs"], [1])
 
     def test_product_commit_and_revert_are_not_hidden_by_later_base_sync(self):
         self.commit("feature.txt", "changed\n")

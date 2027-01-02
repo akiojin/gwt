@@ -1983,31 +1983,54 @@ fn the_pr_routing_snippets_read_the_response_gwtd_prints() {
         }]))
     };
     let behind = open("BEHIND");
-    // `pr.current` falls back to the branch's newest finished PR.
+    // `pr.current` returns the branch's newest PR, whatever its state.
     let finished = |state: &str, mergeable: &str| open(mergeable).replace("[OPEN]", state);
     let none = rows(serde_json::json!([]));
+    let no_pr = current("no current pull request\n");
+    // `commits` is what the base does not have yet; "" is a count that failed.
     // An empty response stands for a command that failed.
     let cases = [
-        ("strict off", &behind, strict(false, "leave: base"), "push_only"),
-        ("leave", &behind, strict(true, "leave: queue"), "push_only"),
-        ("strict on", &behind, strict(true, "update-branch"), "fix"),
-        ("strict unknown", &behind, rows(serde_json::json!([{"number": 7}])), "fix"),
+        ("strict off", "1", &behind, strict(false, "leave: base"), "push_only"),
+        ("leave", "1", &behind, strict(true, "leave: queue"), "push_only"),
+        ("strict on", "1", &behind, strict(true, "update-branch"), "fix"),
+        ("strict unknown", "1", &behind, rows(serde_json::json!([{"number": 7}])), "fix"),
         (
             "only another PR's row",
+            "1",
             &behind,
             rows(serde_json::json!([{"number": 8, "required_status_checks_strict": false}])),
             "fix",
         ),
-        ("list failed", &behind, String::new(), "fix"),
-        ("conflict", &open("CONFLICTING"), strict(false, "leave: base"), "fix"),
-        ("dirty", &open("DIRTY"), strict(false, "leave: base"), "fix"),
-        ("clean", &open("MERGEABLE"), none.clone(), "push_only"),
-        ("closed, conflict", &finished("[CLOSED]", "CONFLICTING"), none.clone(), "create"),
-        ("closed, behind", &finished("[CLOSED]", "BEHIND"), none.clone(), "create"),
-        ("merged, dirty", &finished("[MERGED] docs: [OPEN]", "DIRTY"), none.clone(), "merged"),
-        ("no PR", &current("no current pull request\n"), none.clone(), "create"),
-        ("read failed", &String::new(), none.clone(), "stopped"),
-        ("no text", &r#"{"ok":true}"#.to_string(), none.clone(), "stopped"),
+        ("list failed", "1", &behind, String::new(), "fix"),
+        ("conflict", "1", &open("CONFLICTING"), strict(false, "leave: base"), "fix"),
+        ("dirty", "1", &open("DIRTY"), strict(false, "leave: base"), "fix"),
+        ("clean", "1", &open("MERGEABLE"), none.clone(), "push_only"),
+        ("not computed yet", "1", &open("UNKNOWN"), none.clone(), "push_only"),
+        ("clean, nothing new", "0", &open("MERGEABLE"), none.clone(), "fix"),
+        ("closed, conflict", "1", &finished("[CLOSED]", "CONFLICTING"), none.clone(), "create"),
+        ("closed, behind", "1", &finished("[CLOSED]", "BEHIND"), none.clone(), "create"),
+        ("closed, nothing new", "0", &finished("[CLOSED]", "DIRTY"), none.clone(), "none"),
+        ("merged", "1", &finished("[MERGED] docs: [OPEN]", "DIRTY"), none.clone(), "create"),
+        ("merged, nothing new", "0", &finished("[MERGED]", "UNKNOWN"), none.clone(), "none"),
+        ("no PR", "1", &no_pr, none.clone(), "create"),
+        ("no PR, nothing new", "0", &no_pr, none.clone(), "none"),
+        // What cannot be read decides nothing, so nothing is written.
+        ("no PR, count failed", "", &no_pr, none.clone(), "stopped"),
+        ("merged, count failed", "", &finished("[MERGED]", "UNKNOWN"), none.clone(), "stopped"),
+        ("clean, count failed", "", &open("MERGEABLE"), none.clone(), "stopped"),
+        ("open, no merge state", "1", &current("PR #7 [OPEN] fix: x\n"), none.clone(), "stopped"),
+        ("unknown state", "1", &finished("[LOCKED]", "MERGEABLE"), none.clone(), "stopped"),
+        ("empty text", "1", &current(""), none.clone(), "stopped"),
+        ("read failed", "1", &String::new(), none.clone(), "stopped"),
+        ("not JSON", "1", &"no current pull request\n".to_string(), none.clone(), "stopped"),
+        ("no text", "1", &r#"{"ok":true}"#.to_string(), none.clone(), "stopped"),
+        (
+            "refused",
+            "1",
+            &no_pr.replace("\"ok\":true", "\"ok\":false"),
+            none.clone(),
+            "stopped",
+        ),
     ];
 
     let root = tempfile::tempdir().expect("tempdir");
@@ -2035,11 +2058,11 @@ fn the_pr_routing_snippets_read_the_response_gwtd_prints() {
             .expect("read the flow");
             let snippet = markdown_block(&text, "if ! pr_", Some(end))
                 .replace("/tmp/", &format!("{}/", root.path().display()));
-            for (name, response, list, expected) in &cases {
+            for (name, commits, response, list, expected) in &cases {
                 fs::write(root.path().join("current"), response).expect("write response");
                 fs::write(root.path().join("list"), list).expect("write rows");
                 let output = hidden_command("bash")
-                    .args(["-c", &format!("commit_count=1\n{snippet}\nprintf %s \"$action\"")])
+                    .args(["-c", &format!("commit_count={commits}\n{snippet}\nprintf %s \"$action\"")])
                     .env("GWT_BIN", &gwtd)
                     .output()
                     .expect("run the snippet");
@@ -2047,17 +2070,12 @@ fn the_pr_routing_snippets_read_the_response_gwtd_prints() {
                     String::from_utf8_lossy(&output.stdout)
                         .to_lowercase()
                         .replace("create_pr", "create")
+                        .replace("no_action", "none")
                 } else {
                     "stopped".to_string()
                 };
-                // After a merge, check-flow leaves new commits to the next step.
-                let expected = match (*expected, file) {
-                    ("merged", "check-flow.md") => "no_action",
-                    ("merged", _) => "create",
-                    (other, _) => other,
-                };
                 assert_eq!(
-                    routed, expected,
+                    routed, *expected,
                     "{host}: {file}: {name}: {}",
                     String::from_utf8_lossy(&output.stderr)
                 );
