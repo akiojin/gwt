@@ -11,7 +11,7 @@ import { formatClockTime } from "./time-format.js";
 import { RECENT_MS, isPast } from "./recent.js";
 import { overallNotice, pmState } from "./pm-notices.js";
 import { Outbox, isHeldBack, isUnsure, reasonOf } from "./outbox.js";
-import { BOX_IS_TAKEN, isQuoting, putBack, readReplies, withQuote } from "./pm-reply.js";
+import { BOX_IS_TAKEN, hasQuote, putBack, readReplies, withQuote } from "./pm-reply.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). Rendered by the React surface `HomeConversation`
@@ -548,7 +548,7 @@ function homeConversationView(state, route) {
     return { id: `sent-${item.name}`, kind: "message", projectKey: item.projectKey, project: item.project, createdAt: item.at, name: item.name, lines: [item.text].filter(Boolean),
       attachments: item.files.map(({ id, name, preview }) => ({ id, name, preview })),
       mark: item.state === "not" ? null : item.state === "given" ? "arrived" : "sending",
-      ...(item.state === "not" && { error: item.sure ? COPY.notSent(item.why) : COPY.unknown, again: { name: item.name }, edit: item.sure && !(isClosed && isQuoting(item.text)), dismiss: true }) };
+      ...(item.state === "not" && { error: item.sure ? COPY.notSent(item.why) : COPY.unknown, again: { name: item.name }, edit: item.sure && !(isClosed && hasQuote(item.text)), dismiss: true }) };
   });
   const ownNames = new Set(outbox.map(({ name }) => name));
   const answered = state.settled.map(entry => answeredTopic(state, { ...entry, answeredAt: isoTime(entry.answeredAt),

@@ -71,8 +71,8 @@ export function readReplies(messages) {
   });
 }
 
-// Whether there is a quote on top, or a line of the person's own like one.
-export const isQuoting = text => Boolean(splitQuote(`${text}\n\n`).quote);
+// Whether there is a quote, or a line of the person's own like one, anywhere.
+export const hasQuote = text => /^> /m.test(text);
 
 export const BOX_IS_TAKEN = "Send or clear your current message and reply first.";
 
@@ -83,11 +83,13 @@ export const BOX_IS_TAKEN = "Send or clear your current message and reply first.
 //
 // A quote is for the words right below it, and one text has room for one on
 // top. So below other words a message keeps its own quote. It stays where it is
-// (null) when it would come right under another quote, in place of one, or
-// among words for another PM (`isElsewhere`). A line in front that nobody here
+// (null) when it would come right under another quote or in place of one. With a
+// quote anywhere, it also does not go with what is for another PM (`isElsewhere`). A line in front that nobody here
 // said can be a quote or the person's own: it counts as one, and stays.
 export function putBack({ text, reply, draft, isAnswer = false, isElsewhere = false, replyTo }) {
   const isBelow = isAnswer || draft.trim() !== "";
-  if (isQuoting(text) && (isBelow ? isElsewhere || /(?:^|\n)> [^\n]*\s*$/.test(draft) : replyTo)) return null;
+  const isQuoting = Boolean(splitQuote(`${text}\n\n`).quote);
+  if (isQuoting && (isBelow ? /(?:^|\n)> [^\n]*\s*$/.test(draft) : replyTo)) return null;
+  if (isElsewhere && (isBelow || replyTo) && hasQuote(text)) return null;
   return !isBelow && reply ? reply : { text, replyTo };
 }

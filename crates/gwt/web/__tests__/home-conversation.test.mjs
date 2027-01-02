@@ -528,19 +528,36 @@ test("a reply that did not go does not come back below words for another project
   assert.equal(draft().value, "Hello Beta\n\n> Alpha is fine.\n\nSure?");
 });
 
+test("a quote further down does not come back among what is for another project either", async () => {
+  const { app, home, load, sends, socket } = fixture();
+  const messages = [{ id: "b-1", role: "assistant", text: "Beta is fine.", timestamp: "2026-12-31T05:11:00Z" }];
+  load([alpha, beta], [project(alpha, []), project(beta, [], { conversation: { messages } })]);
+  app.home.actions.submit("Typing\n\n> Alpha is fine.\n\nSure?", alpha.project_key);
+  socket.deliver({ kind: "pane_send_result", request_id: sends()[0].request_id, ok: false, error: "No Project Manager is running for this project." });
+  await settle();
+  const draft = () => handlers(home().querySelector(".gwt-home__draft"));
+  await click(home().querySelector(`[data-home-reply="${beta.project_key}:b-1"]`));
+  for (const words of ["", "Hello Beta"]) {
+    draft().onChange({ target: { value: words } });
+    await settle();
+    await click(home().querySelector("[data-home-edit]"));
+    assert.equal(draft().value, words);
+  }
+});
+
 test("a reply that did not go is not changed into one for another project when its own is closed", async () => {
   const { app, home, load, sends, socket } = fixture();
   load([alpha, beta], [project(alpha, []), project(beta, [])]);
-  for (const [index, text] of ["> Alpha is fine.\n\nSure?", "Plain"].entries()) {
+  for (const [index, text] of ["> Alpha is fine.\n\nSure?", "Plain", "Typing\n\n> Alpha is fine.\n\nSure?"].entries()) {
     app.home.actions.submit(text, alpha.project_key);
     socket.deliver({ kind: "pane_send_result", request_id: sends()[index].request_id, ok: false, error: "No Project Manager is running for this project." });
     await settle();
   }
   const ways = () => own(home).map(one => one.ways);
-  assert.deepEqual(ways(), [["Send again", "Edit", "Dismiss"], ["Send again", "Edit", "Dismiss"]]);
+  assert.deepEqual(ways(), Array(3).fill(["Send again", "Edit", "Dismiss"]));
   load([beta], [project(beta, [])]);
   await settle();
-  assert.deepEqual(ways(), [["Send again", "Dismiss"], ["Send again", "Edit", "Dismiss"]]);
+  assert.deepEqual(ways(), [["Send again", "Dismiss"], ["Send again", "Edit", "Dismiss"], ["Send again", "Dismiss"]]);
 });
 
 test("a message that did not go comes back for its own project", async () => {

@@ -501,6 +501,25 @@ test("a message with a quote waits where it is until the box has words for the q
   }
 });
 
+test("the notice ends when another message does come back", async () => {
+  const shown = await talkOf([]);
+  const { chatHost } = shown;
+  await write(chatHost, LOST);
+  await refuse(shown);
+  globalThis.window.__gwtAttachmentUploader = async ({ file }) => ({ upload_id: "id-1", filename: file.name });
+  handlers(chatHost.querySelector(".gwt-home__draft")).onPaste({ clipboardData: { files: [{ name: "one.txt", type: "text/plain" }] }, preventDefault() {} });
+  await settle();
+  await write(chatHost, "");
+  await refuse(shown);
+  await typeIn(chatHost, "Look.\n\n> It is fine.");
+  const [quoting, fileOnly] = chatHost.querySelectorAll("[data-home-edit]");
+  await click(quoting);
+  assert.equal(statusOf(chatHost), TAKEN);
+  await click(fileOnly);
+  assert.equal(chatHost.querySelectorAll(".gwt-home__composer [data-file]").length, 1);
+  assert.notEqual(statusOf(chatHost), TAKEN);
+});
+
 test("the words being written and what they answer stay when another that did not go comes back", async () => {
   const shown = await talkOf([pmSays("n-1", 3, "I am back.")]);
   const { chatHost } = shown;

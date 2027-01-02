@@ -8555,7 +8555,8 @@ function HomeConversation({ store, actions, drafts, side = null }) {
   const edit = (id) => {
     const back = actions.takeBack(id, draft, target?.key);
     if (!back) return;
-    if (back.notice) return setRefused(back.notice);
+    setRefused(back.notice ?? "");
+    if (back.notice) return;
     if (!draft.trim()) setChosenProject(back.projectKey);
     setDraft((typed) => [typed, back.text].filter(Boolean).join("\n\n"));
     (0, import_focus.focusElement)(draftRef.current);
