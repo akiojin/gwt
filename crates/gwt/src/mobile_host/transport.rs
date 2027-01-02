@@ -886,6 +886,7 @@ mod tests {
                     assert!((0..64).any(|_| !host.try_send_text(exact).unwrap()));
                     assert_eq!(host.try_send_text(exact), Ok(false));
                     // mobile-remote-access FR-062: the word is not lost.
+                    while host.try_send_text("x").unwrap() {}
                     let mut owed = true;
                     crate::mobile_transport::say_here(host, &mut owed).unwrap();
                     assert!(owed, "it waits for room");
